@@ -53,11 +53,15 @@ SPLITS = (1.5, 2, 3, 4, 5, 10)  # so many times our shares, or as few: perhaps a
 FEW = 5  # a difference of so few shares may look like a split by chance, and matters little either way
 SLICES = 3  # orders, a minute apart, for what enters or leaves in the session: the backtest pays the mean of three minutes
 REPRICE = timedelta(seconds=30)  # an exit or a hedge that the price has left behind waits so long
+HANGS = timedelta(minutes=4)  # and one that does not fill although its limit looks right, perhaps for want of a quote; paper took 212 s
+ASKED = timedelta(seconds=15)  # so long after we asked for an order back it is not asked for again
+MOST_BACK = 8  # exits and hedges taken back in one round: Alpaca takes 200 requests a minute
+OVERDUE = timedelta(minutes=5)  # an exit that has not filled for so long is told
 AGAIN_WITHIN = timedelta(minutes=10)  # earlier tries than this do not make a new one dearer
 QUOTE_AGE = timedelta(seconds=60)  # an older bid or ask is not used
 STUCK = timedelta(seconds=45)  # a market order without a fill for so long: a halt
 TOLD_AFTER = timedelta(seconds=60)  # what a trade of the session waits for is told then: after a start the feeds need a moment
-HEDGES_OUT = time(15, 49, 15)  # from here on the hedge of an exit that is to go at 15:55 may have to go before it: ``hedge``
+HEDGES_OUT = time(15, 49, 15)  # from here on the hedge of an exit that is to go at ``out_close`` may have to go before it: ``hedge``
 REPEAT = timedelta(minutes=5)  # the same alert is not repeated within this
 
 
@@ -143,6 +147,9 @@ class Engine:
         self._waits: datetime | None = None  # since when trades of the session wait for something
         self._ours: set[str] = set()  # orders that we took back ourselves
         self._unwritten = False  # the journal took no orders the last time
+        self._asked: dict[str, datetime] = {}  # orders that we asked back, and when
+        self._due: dict[str, datetime] = {}  # lots that are to leave now, and since when
+        self._hung: set[str] = set()  # lots whose exit did not fill for minutes, for no reason we see: their hedge stays
 
     # ------------------------------------------------------------------- the round
 
@@ -416,13 +423,17 @@ class Engine:
                 and self.at - datetime.fromisoformat(r["made_at"]) < AGAIN_WITHIN for r in self.j.orders(self.session))  # fmt: skip
         n += 2 if self._ending() else 0
         far = (PAYING.hedge if etf else self._part(symbol, PAYING.leave)) * 2 ** min(n, 10)
-        most = PAYING.hedge_most if etf else self._part(symbol, PAYING.leave_most)
+        most = PAYING.hedge_most if etf else self._part(symbol, PAYING.leave_most) * (2 if self._ending() else 1)
         want = self._touch(symbol, side) * (1 + side * far)
         return min(want, p * (1 + most)) if side > 0 else max(want, p * (1 - most))
 
     def _ending(self) -> bool:
         """The last minutes: what does not trade now is held over night."""
-        return self.at >= (self.close - LAST if self.early else self._when(TIMES.out_close))
+        return self.at >= self._end
+
+    @property
+    def _end(self) -> datetime:
+        return self.close - LAST if self.early else self._when(TIMES.out_close)
 
     def _still(self, x: Lot) -> bool:
         """May what the opening auction left be bought in the minutes after it? At the auction's limit, and never dearer than the
@@ -436,15 +447,30 @@ class Engine:
         return getattr(self.px, "opened", lambda _: None)(symbol)
 
     def reprice(self, at: datetime) -> None:
-        """Exits and hedges whose limit the price has left behind are taken back; the next rounds send them again at a new one."""
+        """Exits and hedges whose limit the price has left behind are taken back; the next rounds send them again at a new one. So are
+        those that hang for minutes, for without a quote nobody sees that the price has left; and once when the last minutes begin."""
         entries = self._entries()
         old = [r for r in self.j.open_orders() if r["kind"] == MARKET and r["id"] not in entries and r["lim"] is not None
                and r["status"] != WAITING and at - datetime.fromisoformat(r["made_at"]) >= REPRICE / (2 if self._ending() else 1)]  # fmt: skip
         if old:
             self.latest(r["symbol"] for r in old)
-        for r in old:
-            if r["side"] * (self._touch(r["symbol"], r["side"]) - r["lim"]) > 0:
-                self._cancel_order(r)
+        back = 0
+        for r in sorted(old, key=lambda r: r["made_at"]):
+            made = datetime.fromisoformat(r["made_at"])
+            hangs = at - made >= HANGS or made < self._end <= at
+            behind = r["side"] * (self._touch(r["symbol"], r["side"]) - r["lim"]) > 0
+            if (behind or hangs) and back < MOST_BACK and self._ask_back(r):
+                back += 1
+                if not behind and not r["filled"] and at - made >= HANGS:
+                    self._hung |= {*self.j.parts(r["id"])}
+
+    def _ask_back(self, r: sqlite3.Row) -> bool:
+        """Take an order back, but do not ask again while the broker is at it."""
+        if (last := self._asked.get(r["id"])) and timedelta(0) <= self.at - last < ASKED:
+            return False
+        self._asked[r["id"]] = self.at
+        self._cancel_order(r)
+        return True
 
     # ------------------------------------------------------------------- new trades
 
@@ -618,11 +644,14 @@ class Engine:
         entries = self._entries()
         # on its way to zero at the market, before the rest goes into the closing auction
         final = {w.order for x in self.j.lots() if x.entry == CLOSE for w in x.coming}
+        # what the opening auction left has until a fixed minute, however late the broker told us
+        past = {w.order for x in self.j.lots() if x.entry == OPEN and at >= x.until for w in x.coming}
         for r in self.j.open_orders():
-            old = r["kind"] == MARKET and at - datetime.fromisoformat(r["made_at"]) > FILL_WITHIN
+            old = r["kind"] == MARKET and (at - datetime.fromisoformat(r["made_at"]) > FILL_WITHIN or r["id"] in past)
             if r["id"] in entries and r["kind"] != CLOSE and (old or (shut and r["id"] not in final)):
+                if not self._ask_back(r):
+                    continue
                 self.j.log("info", "not filled in time", id=r["id"], filled=r["filled"], qty=r["qty"])
-                self._cancel_order(r)
                 self.j.give_up(self.j.parts(r["id"]))
 
     def came_back(self, at: datetime) -> None:
@@ -657,7 +686,10 @@ class Engine:
         t, clock = (at - self.bell).total_seconds() / 60, at.time()
         in_open, in_day = clock <= TIMES.send_open, at >= self.bell + FIRST
         ready = self.j.did(self.session, "opening") or clock >= TIMES.ask_until
-        for x in self.j.lots():
+        lots, due_ = self.j.lots(), {}
+        # what enters in the closing auction shuts out the other way in that stock: there what leaves goes through the auction too
+        shared = {x.symbol for x in lots if x.entry == CLOSE and (x.entering or x.want > x.bought and at < x.until)}
+        for x in lots:
             if x.left <= 0 < x.bought and x.exit_session <= self.session and x.exit_at is not None and t >= x.exit_at:
                 continue  # it has left with what it had bought, and does not begin again
             if x.left <= 0 or x.exit_session > self.session:
@@ -676,6 +708,13 @@ class Engine:
             else:
                 both = self.j.did(self.session, "closing") and clock >= TIMES.decide_close
                 how = CLOSE if (both or clock >= TIMES.exits_close) and clock <= TIMES.send_close else None
+                if not TIMES.exits_auction and x.symbol not in shared:
+                    how = None  # it goes from ``out_close`` on
+            if how == MARKET and x.left > sum(w.qty for w in x.going if w.kind == CLOSE):  # what is in the auction is on its way
+                due_[x.id] = since = self._due.get(x.id, at)
+                if at - since >= OVERDUE:
+                    self.say(f"{x.id} should have left {(at - since).total_seconds() / 60:.0f} minutes ago: {x.left} shares are still"
+                             " held (a halt, no quote, or a wide one)", f"overdue {x.symbol}")  # fmt: skip
             if how:
                 _, last = failed(x.id, how)
                 stay = 0
@@ -697,6 +736,7 @@ class Engine:
             n, last = failed(x.id, kind)
             if kind and n < TRIES and not (last and at - last < WAIT) and not (kind == CLOSE and clock > TIMES.send_close):
                 out[x.symbol, kind].append(Want(x.id, x.side * rest, False, x.limit, x.worth))
+        self._due = due_
         return out
 
     def trade(self, at: datetime) -> None:
@@ -736,8 +776,9 @@ class Engine:
             first = kind == CLOSE and held + g.qty == 0 and any(w.qty * side > 0 for w in p.waits)
             how = MARKET if first else kind
             less = held * side < 0
-            limit = g.limit or (self._leave(s, side, how) if g.out or less else self._enter_at(s, side, how, g.parts))
-            if how == MARKET and not (g.out or less) and any(x.id in g.parts and x.entry == OPEN for x in self.j.lots()):
+            # (what enters against shares of another trade is still an entry, and is not sent after the price)
+            limit = g.limit or (self._leave(s, side, how) if g.out else self._enter_at(s, side, how, g.parts))
+            if how == MARKET and not g.out and any(x.id in g.parts and x.entry == OPEN for x in self.j.lots()):
                 limit = (min if side > 0 else max)(limit, self._opened(s) or limit)
             o = Order(self._id(s, how), s, side, abs(g.qty), how, g.limit or self._about(s), less, limit)
             new.append(Ready(o, STOCK, g.parts, EXIT if g.out else ENTRY, g.worth))
@@ -804,12 +845,12 @@ class Engine:
         for x in lots:
             n = x.left
             if final:  # what is about to leave needs none any more, unless it is stuck in a halt
-                n -= sum(w.qty for w in x.going if w.order in there and (w.kind == CLOSE or at - w.made_at < STUCK))
+                n -= sum(w.qty for w in x.going if w.order in there and (w.kind == CLOSE or at - w.made_at < STUCK and x.id not in self._hung))
                 n += sum(w.qty for w in x.coming if w.order in there and w.kind == CLOSE)
             if x.symbol in self.odd:  # the broker holds less than our book says: no hedge for shares that are gone
                 ours, theirs = self.odd[x.symbol]
                 n = math.floor(n * min(max(theirs / ours, 0.0), 1.0)) if ours else n
-            # An exit that is not in the auction goes at 15:55, and its hedge after it. Not if the same ETF is in the auction the
+            # An exit that is not in the auction goes from ``out_close`` on, and its hedge after it. Not if the same ETF is in the auction the
             # other way: Alpaca refuses the second side, so the hedge goes with the auction.
             out = auctions and at >= self._when(HEDGES_OUT) and (x.hedge, -x.side) in auction
             if x.exit_session <= self.session and (out or final and self._unwritten):

@@ -114,7 +114,11 @@ sender. `probe.py` tests the connection with one-share orders.
   - *What the auction leaves* stays wanted at that limit and never dearer than the session opened, until about 09:35. Then it is given up.
   - *Entries of the session, and exits at a minute or by an event:* three orders, one a minute, for the backtest pays the mean of three
     minutes. Entries have a cap of a quarter of a normal day's move (0.25-1%) and are never sent after the price.
-  - *Other exits, and hedges:* a limit beyond the bid or ask, sent again at a new one when the price has left it behind.
+  - *Other exits, and hedges:* a limit beyond the bid or ask, sent again at a new one when the price has left it behind, or after four
+    minutes without a fill (there may be no quote). An exit that is five minutes late is told.
+  - *Exits at the close* go into the auction, as in the backtest, with a limit against senseless prices only (20-50%). What the auction refuses goes
+    at limits near the bid or ask from 15:50. `TIMES.exits_auction = False` sends all of it that way: for the paper account, which has no real
+    auction and may give the shares back after 16:00, when the hedges are gone. Stocks that something enters at the close stay in the auction.
   - *`kill --flatten`* is the one exception: Alpaca closes everything at the market, on the owner's word only.
 - **Orders with a limit of their own (L-04, UD-03) go on after the auction only if the session opened within it:** for the others
   "unfilled" is a right result. On 23 December the paper account gave back three of three one-share orders for the opening auction; all

@@ -252,7 +252,7 @@ def test_a_refused_closing_order_is_tried_again_and_goes_to_the_market_at_the_en
     w.day()
     out = [o for o in w.journal.orders(D) if o["symbol"] == "AAA" and o["filled"]][-1]
     assert w.held == {} and out["kind"] == (MARKET if until is None else CLOSE)
-    assert out["id"].split("-")[1] >= ("1555" if until is None else "1544")
+    assert out["id"].split("-")[1] >= ("1550" if until is None else "1544")
 
 
 @pytest.mark.parametrize("arrived", [True, False])

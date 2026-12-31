@@ -82,7 +82,11 @@ class Times:
     decide_close: time = time(15, 40)
     exits_close: time = time(15, 43)  # what leaves in the closing auction waits this long to be netted with what enters
     send_close: time = time(15, 49, 45)  # Alpaca refuses closing orders from 15:50
-    out_close: time = time(15, 55)  # whatever the auction did not take goes to the market
+    out_close: time = time(15, 50)  # what the auction refused goes at limits near the bid or ask from here on
+    # The backtest leaves in the closing auction, and so does the program. The paper account has no real auction: on 2026-12-31 12 of 15
+    # opening orders without a limit came back unfilled, and at the close that is seen after 16:00 only, when the hedges are gone. With
+    # False what leaves at the close is sold at limits from ``out_close`` on instead, unless something enters the same stock there.
+    exits_auction: bool = True
     # The paper account fills no ETF in the closing auction (2 of 2 expired on 2026-12-23, while 2 of 2 stocks filled), so the
     # hedges are set at the market a little before it. None, for an account with real auctions: they go through the auction.
     hedges_close: time | None = time(15, 57)
