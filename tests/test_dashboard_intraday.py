@@ -137,14 +137,130 @@ def test_an_alphas_page(root, reg, lots):
 def test_the_paper_account(root, reg, lots):
     p = intraday.Alphas(root, reg, lots).paper["alphas"]
     q = p["L-04"]
-    # the trade of the day before the tracking is not in it; the one without a price is counted and in no sum
-    assert (q["n"], q["unknown"], q["open"], q["filled"], q["wanted"]) == (3, 1, 1, 1, 2)
-    assert (q["model"], q["paper"], q["difference"]) == (15.0, 9.0, -6.0) and q["fill"] == 0.5
+    # the trade of the day before the tracking is not in it; the one without a price is counted and in no sum, but its paper result is told
+    assert (q["n"], q["unknown"], q["open"], q["waiting"], q["neither"], q["filled"], q["wanted"]) == (3, 1, 1, 0, 0, 2, 3)
+    assert (q["model"], q["paper"], q["difference"], q["unknown_paper"]) == (15.0, 9.0, -6.0, 3.0) and q["fill"] == pytest.approx(2 / 3, abs=0.01)
     assert q["entry"] + q["exit"] + q["shares"] + q["hedge"] == q["difference"]
-    assert p["ZZ 3d"]["n"] == 0
+    assert p["ZZ 3d"]["n"] == 0 and p["ZZ 3d"]["paper"] is None  # nothing known is not a result of zero
     s = intraday.strategy("both", root, reg, lots)
     assert s["account"]["n"] == 3 and s["account"]["paper"] == 9.0
     assert intraday.strategy("both", root, reg, root / "none.parquet")["account"] is None
+
+
+def test_every_kind_of_decision_is_counted_once(root, reg, lots):
+    x = pl.read_parquet(lots)
+    none = {"model": None, "paper": None, "difference": None}
+    kinds = [{"state": "neither", "filled": 0, "model": 0.0, "paper": 0.0, "difference": 0.0}, none | {"state": "open", "filled": None}, {"state": "open"}, {"state": "closed"}]
+    one = x.row(0, named=True)
+    pl.DataFrame([one | k for k in kinds], schema=x.schema).write_parquet(lots)
+    q = intraday.paper(lots, {"L-04": SINCE})["alphas"]["L-04"]
+    assert [q[k] for k in ("n", "neither", "waiting", "open", "unknown", "filled", "wanted")] == [4, 1, 1, 1, 0, 2, 2]
+    assert q["paper"] == 18.0 and q["unknown_paper"] is None
+    pl.DataFrame([one | kinds[0]], schema=x.schema).write_parquet(lots)
+    q = intraday.paper(lots, {"L-04": SINCE})["alphas"]["L-04"]
+    assert q["n"] == 1 and q["wanted"] == 0 and all(q[k] is None for k in ("paper", "model", "difference", "fill"))
+
+
+PAGE = """# Our system against the paper account, 2025-01-03
+
+| since 2024-12-24 | dollars |
+|---|---|
+| all trades of the paper account, open and unknown ones too | -$304.43 |
+| hedge remainder: hedges are bought in one order | +$4.36 |
+| stray shares that belong to no trade | -$0.68 |
+| **together** | **-$1,300.74** |
+
+## Not traded
+
+| number |  | reason | trades | in the backtests? |
+|---|---|---|---|---|
+| 3 | missed | late | L-04 2 | yes |
+| 2 | skipped | too small | L-04 2 | no |
+| 1 | refused | not shortable | ZZ 3d 1 | yes |
+
+## Every trade
+"""
+
+
+def test_the_whole_account(root, reg, lots, tmp_path):
+    assert intraday.whole_account(tmp_path) is None
+    (tmp_path / "2025-01-02.md").write_text("an older page", encoding="utf-8")
+    assert intraday.whole_account(tmp_path) == {"day": "2025-01-02", "remainder": None, "stray": None, "together": None, "missed": None}
+    (tmp_path / "2025-01-03.md").write_text(PAGE, encoding="utf-8")
+    w = intraday.whole_account(tmp_path)
+    assert w == {"day": "2025-01-03", "remainder": 4.36, "stray": -0.68, "together": -1300.74, "missed": 4}
+    assert intraday.strategy("both", root, reg, lots)["account"]["whole"] == w
+    reg["strategies"][0]["alphas"] = ["L-04"]  # the account holds more than this strategy
+    assert intraday.strategy("both", root, reg, lots)["account"]["whole"] is None
+
+
+def test_the_comparisons_own_page_is_understood():
+    """The labels that ``whole_account`` looks for are those that the live program writes."""
+    src = (intraday.config.PROJECT_ROOT / "live_trading" / "veyra_live" / "compare.py").read_text(encoding="utf-8")
+    for label in ("hedge remainder", "stray shares", "**together**", "## Not traded"):
+        assert label in src
+
+
+@pytest.mark.parametrize("n", [1, 2, 19, 20])
+def test_few_sessions_have_sums_and_no_ratios(root, reg, lots, n):
+    days = pl.read_parquet(root / "daily_tilt.parquet")["date"].sort()
+    since = days[-n]
+    for x in (*reg["alphas"], *reg["strategies"], reg):
+        x["tracked_since"] = str(since)
+    a = intraday.Alphas(root, reg, lots).stats["L-04"]["tracked"]
+    (b,) = intraday.strategy("both", root, reg, lots)["sizings"]
+    s = b["stats"]["tracked"]
+    assert a["days"] == s["days"] == n and a["net_usd"] is not None and s["sum_net"] is not None and s["trades"] == 40
+    assert ("sr_net" in a, "net_year" in a, "a_year" in a, "sr_net" in s, "ret_net" in s, "plus5" in s) == (n >= 20,) * 6
+    if n < 20:
+        assert a.get("t") is None and a.get("factor") is None
+
+
+def test_2024_26_ends_before_the_tracking(root, reg, lots):
+    a = pl.read_parquet(root / "alphas_tilt.parquet")
+    q = a.filter((pl.col("trade") == "L-04") & (pl.col("date") >= date(2024, 1, 1)) & (pl.col("date") < SINCE))["net"]
+    r = intraday.strategy_table(root, "tilt", SINCE)[0]["ho"]
+    assert r["ret"] == pytest.approx(q.mean() * 252) and "size" not in r  # an older build does not say how many trades there were
+    a.with_columns(n=pl.lit(2), usd=pl.lit(30_000.0)).write_parquet(root / "alphas_tilt.parquet")
+    r = intraday.strategy_table(root, "tilt", SINCE)[0]["ho"]
+    assert r["size"] == 15_000 and r["a_year"] == pytest.approx(504)
+    # nothing is tracked yet: as the builder wrote it
+    assert intraday.strategy_table(root, "tilt", date(2025, 6, 1))[0]["ho"]["ret"] == 0.01
+
+
+def test_a_trade_carried_into_the_tracking(root, reg, lots):
+    p = root / "alone_trades.parquet"
+    z = pl.read_parquet(p)
+    last = z.filter((pl.col("trade") == "L-04") & (pl.col("session") < SINCE))["session"].max()
+    z.with_columns(x_session=pl.when(pl.col("session") == last).then(SINCE).otherwise("x_session")).write_parquet(p)
+    s = intraday.Alphas(root, reg, lots).stats
+    assert s["L-04"]["tracked"]["carried"] == 1 and s["ZZ 3d"]["tracked"]["carried"] == 0
+
+
+def test_shared_trades(root, reg, lots):
+    reg["alphas"][0]["gives_way_to"] = "ZZ 3d"
+    p = root / "alone_trades.parquet"
+    z = pl.read_parquet(p)
+    twin = z.filter(pl.col("trade") == "L-04").head(7).with_columns(trade=pl.lit("ZZ 3d"))
+    pl.concat([z, twin]).write_parquet(p)
+    w = intraday.Alphas(root, reg, lots).page("L-04")["without"]
+    assert w["to"] == "ZZ 3d" and w["shared"] == 7 and w["before_with"]["n"] - w["before_without"]["n"] == 7
+    assert w["ho_with"] == w["ho_without"]
+
+
+def test_an_alpha_without_results_is_listed(root, reg, lots):
+    reg["alphas"].append(reg["alphas"][0] | {"name": "NEW"})
+    a = intraday.Alphas(root, reg, lots)
+    assert a.row(reg["alphas"][-1])["missing"] and a.page("NEW")["missing"] and a.page("nope") is None and a.names == list(NAMES)
+
+
+def test_the_builders_periods_follow_the_data(monkeypatch):
+    from veyra.research.intraday import r3, strategy
+
+    assert strategy.SPANS["ho"] == (2024, 2025, 2026)
+    monkeypatch.setattr(r3, "calendar", lambda: pl.DataFrame({"date": [date(2012, 1, 3), date(2027, 3, 1)]}))
+    s = strategy.spans()
+    assert s["all"][-1] == 2027 and s["ho"] == (2024, 2025, 2026)
 
 
 def test_the_strategys_page(root, reg, lots):
@@ -174,7 +290,7 @@ def test_nothing_tracked_yet(root, reg, lots):
         a["tracked_since"] = "2025-06-01"
     a = intraday.Alphas(root, reg, root / "none.parquet")
     row = a.row(reg["alphas"][0])
-    assert row["stats"]["tracked"] == {"days": 0, "n": 0} and row["paper"] is None and row["spark"]["from"] == len(row["spark"]["v"])
+    assert row["stats"]["tracked"] == {"days": 0, "n": 0, "carried": 0} and row["paper"] is None and row["spark"]["from"] == len(row["spark"]["v"])
     json.dumps(a.page("L-04"), allow_nan=False)
 
 
@@ -224,3 +340,24 @@ def test_missing_files_give_a_message(site, root):
     (root / "alone_daily.parquet").unlink()
     code, body = site("/api/intraday")
     assert code == 500 and "intraday.alone" in json.loads(body)["error"]
+
+
+def test_a_broken_strategy_leaves_the_alphas(site, root):
+    p = root / "alphas_tilt.parquet"
+    p.write_bytes(p.read_bytes()[:200])  # half a file
+    code, body = site("/api/intraday")
+    d = json.loads(body)
+    assert code == 200 and len(d["alphas"]) == 2 and d["strategies"][0]["error"] and d["strategies"][0]["stats"] == {}
+    s = d["alphas"][0]["stats"]["all"]
+    assert s["sr_net"] is not None and s["t"] is None  # how long a trade is held stands in the strategy's table
+    assert site("/api/intraday/strategy?key=both")[0] == 500
+
+
+def test_half_a_file_gives_a_message(site, root):
+    p = root / "alone_daily.parquet"
+    whole = p.read_bytes()
+    p.write_bytes(whole[: len(whole) // 2])
+    code, body = site("/api/intraday")
+    assert code == 500 and json.loads(body)["error"]
+    p.write_bytes(whole)
+    assert site("/api/intraday")[0] == 200  # and it recovers

@@ -1,12 +1,13 @@
 {
  "tracked_since": "2026-12-24",
+ "account": 100000,
  "alphas": [
   {
    "name": "LL25",
    "title": "Smaller peers of an evening reporter",
    "kind": "Peers and links",
    "idea": "When a company reports in the evening, its own price adjusts overnight, but smaller companies in the same business hardly trade before the open. Their opening price takes in only part of the news and the rest follows during the day. On the other side are people who trade the smaller stock at the open without having looked at the reporter.",
-   "signal": "A company published results between yesterday's close and 23:30, and by 09:25 it has moved at least 2 normal days against the market. We trade its ten closest peers that are smaller than it, if the move this implies for the peer is at least a quarter of the peer's own normal day.",
+   "signal": "A company published results between yesterday's close and 23:30, and by 09:25 it has moved at least 2 normal days against the market. Of its ten closest peers we trade those that are smaller than it, if the move this implies for the peer is at least a quarter of the peer's own normal day.",
    "stocks": "The 2,000 most traded US stocks. Peers that have reported themselves since the last close or in the session before are left out.",
    "side": "Long and short",
    "entry": "Decided at 09:25, market order in the opening auction, in the direction of the reporter's move.",
@@ -44,7 +45,9 @@
    "created": "2026-12-20",
    "round": "Round 3",
    "idea_id": "LL21",
-   "added": "2026-12-23"
+   "added": "2026-12-23",
+   "gives_way_to": "LL25",
+   "alone": "In the strategy LL21 gives way when LL25 trades the same stock on the same side. Here it keeps those trades."
   },
   {
    "name": "EV111",
@@ -65,7 +68,8 @@
    "created": "2026-12-20",
    "round": "Round 3",
    "idea_id": "EV111",
-   "added": "2026-12-23"
+   "added": "2026-12-23",
+   "data_until": "2026-09-30"
   },
   {
    "name": "EV110",
@@ -86,7 +90,9 @@
    "created": "2026-12-20",
    "round": "Round 3",
    "idea_id": "EV110",
-   "added": "2026-12-23"
+   "added": "2026-12-23",
+   "data_until": "2026-09-30",
+   "alone": "In the strategy EV110 and EV110 3d share one position, half each. Here EV110 has the full size."
   },
   {
    "name": "EV110 3d",
@@ -107,7 +113,9 @@
    "created": "2026-12-20",
    "round": "Round 3",
    "idea_id": "EV110",
-   "added": "2026-12-23"
+   "added": "2026-12-23",
+   "data_until": "2026-09-30",
+   "alone": "In the strategy EV110 and EV110 3d share one position, half each. Here EV110 3d has the full size."
   },
   {
    "name": "EV39",
@@ -150,7 +158,8 @@
    "created": "2026-12-20",
    "round": "Round 3",
    "idea_id": "EV34",
-   "added": "2026-12-23"
+   "added": "2026-12-23",
+   "enters": "market"
   },
   {
    "name": "EV129",
@@ -213,11 +222,12 @@
     "Times of results calls",
     "Minute prices"
    ],
-   "limits": "Many trades on the same days in earnings season, and always a night of risk. The short side has been the weaker one and needs shares to borrow. Needs both auctions.",
+   "limits": "Many trades on the same days in earnings season, and always a night of risk. The short side has been the weaker one and needs shares to borrow. Needs both auctions. Not traded on days when the market closes early.",
    "created": "2026-12-23",
    "round": "Round 6",
    "idea_id": "LW-01",
-   "added": "2026-12-23"
+   "added": "2026-12-23",
+   "enters": "close"
   },
   {
    "name": "LD-12",
@@ -237,7 +247,7 @@
     "Peer list from annual reports",
     "Exchange list of hard-to-borrow stocks"
    ],
-   "limits": "Short only, in exactly the stocks that can be hard to borrow, and a loss has no upper limit if the rise goes on. Pays the spread at entry. A stock can also rise on news that our sources don't carry.",
+   "limits": "Short only, in exactly the stocks that can be hard to borrow, and a loss has no upper limit if the rise goes on. Pays the spread at entry. A stock can also rise on news that our sources don't carry. Not traded on days when the market closes early.",
    "created": "2026-12-23",
    "round": "Round 6",
    "idea_id": "LD-12",
@@ -258,11 +268,12 @@
     "SEC quarterly and annual reports",
     "Text of results releases"
    ],
-   "limits": "Very few trades, one or two a month, so it will take years to judge. Holds three nights. The worst fifth needs shares to borrow.",
+   "limits": "Very few trades, one or two a month, so it will take years to judge. Holds three nights. The worst fifth needs shares to borrow. Not traded on days when the market closes early.",
    "created": "2026-12-23",
    "round": "Round 6",
    "idea_id": "FI-13",
-   "added": "2026-12-23"
+   "added": "2026-12-23",
+   "enters": "close"
   },
   {
    "name": "ST-02",
@@ -280,7 +291,7 @@
     "Share of private investors in the trading",
     "Exchange list of hard-to-borrow stocks"
    ],
-   "limits": "Short only, in stocks that can be hard or expensive to borrow. Single trades can lose a lot when a stock bounces. Why it works only in these names is not fully understood.",
+   "limits": "Short only, in stocks that can be hard or expensive to borrow. Single trades can lose a lot when a stock bounces. Why it works only in these names is not fully understood. Not traded on days when the market closes early.",
    "created": "2026-12-23",
    "round": "Round 6",
    "idea_id": "ST-02",
@@ -303,7 +314,7 @@
     "SEC filings",
     "Industry codes"
    ],
-   "limits": "Trades come in clusters on a few bad days, often in drug or oil stocks, so the result hangs on those days. It buys into falling prices and pays a wide spread. The hedge covers the sector, not the industry that is falling.",
+   "limits": "Trades come in clusters on a few bad days, often in drug or oil stocks, so the result hangs on those days. It buys into falling prices and pays a wide spread. The hedge covers the sector, not the industry that is falling. Not traded on days when the market closes early.",
    "created": "2026-12-23",
    "round": "Round 6",
    "idea_id": "SH-02",

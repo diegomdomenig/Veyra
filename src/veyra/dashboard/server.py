@@ -31,7 +31,7 @@ TYPES = {
     ".js": "text/javascript",
     ".svg": "image/svg+xml",
 }
-_lock = threading.Lock()  # one rebuild at a time
+_data, _pages = threading.Lock(), threading.Lock()  # one rebuild at a time for the Data tab, one for the Intraday tab
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -46,12 +46,14 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, obj, status: int = HTTPStatus.OK) -> None:
         self._send(json.dumps(obj, separators=(",", ":")).encode(), "application/json", status)
 
-    def _answer(self, make) -> None:
+    def _answer(self, make, lock: threading.Lock) -> None:
         """What ``make`` returns, as JSON; nothing is a 404, a failure is told to the page."""
         try:
-            with _lock:
+            with lock:
                 out = make()
-        except Exception as e:  # noqa: BLE001 - report the failure to the page
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except BaseException as e:  # noqa: BLE001 - told to the page; polars' panics (a file cut short) are no ``Exception``
             log.exception("dashboard request %s failed", self.path)
             self._json({"error": str(e) or repr(e)}, HTTPStatus.INTERNAL_SERVER_ERROR)
             return
@@ -70,7 +72,7 @@ class Handler(BaseHTTPRequestHandler):
             "/api/intraday/strategy": lambda: intraday.strategy_page(query.get("key", [""])[0]),
         }
         if path in api:
-            self._answer(api[path])
+            self._answer(api[path], _data if path == "/api/snapshot" else _pages)
             return
         name = "index.html" if path in ("/", "") else path.lstrip("/")
         f = (STATIC / name).resolve()
@@ -83,7 +85,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path != "/api/refresh":
             self._send(b"not found", "text/plain", HTTPStatus.NOT_FOUND)
             return
-        self._answer(build.build)
+        self._answer(build.build, _data)
 
     def log_message(self, fmt: str, *args) -> None:
         log.debug("dashboard: " + fmt, *args)

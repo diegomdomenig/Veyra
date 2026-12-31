@@ -483,7 +483,7 @@ account made with its trades.
 
 The list itself is `src/veyra/research/intraday/tracked.json`: what each alpha does, when it was
 written down, when it was added and since when it is tracked. It holds no results. The numbers come from
-three places, and the page follows them when they change:
+three places. A page asks for them again when it is opened, and *Refresh* reads them at once:
 
 ```bash
 python -m veyra.research.intraday.strategy tilt   # and vol, equal: the alphas in one $1M book (open mode)

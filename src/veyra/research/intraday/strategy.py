@@ -35,6 +35,7 @@ import numpy as np
 import polars as pl
 
 from veyra import config
+from veyra.ingest.storage import _replace, write_parquet_atomic
 from veyra.research.intraday import r3, r5_run
 from veyra.research.intraday import r3_book as B
 from veyra.research.intraday import r6_book as K
@@ -45,8 +46,14 @@ OUT = ("EV122", "CR-06", "E-01 down", "RT-02", "LL58", "EV12", "E-01 up")
 NAMES = tuple(k for k in H.MAIN if k not in OUT)
 SIZINGS = {"tilt": B.Rules(risk=True), "vol": B.Rules(risk=True), "equal": B.Rules()}
 SMALL = 100.0  # when the capital is used up an order shrinks to nothing; below this many dollars it isn't counted as a trade
-SPANS = {"is": range(2012, 2022), "cf": (2022, 2023), "ho": H.YEARS, "all": range(2012, H.YEARS[-1] + 1)}
+# The years that found, chose and thinned out the alphas. They stay as they are when the data goes on (``spans``)
+SPANS = {"is": range(2012, 2022), "cf": (2022, 2023), "ho": (2024, 2025, 2026), "all": range(2012, 2027)}
 C = pl.col
+
+
+def spans() -> dict:
+    """``SPANS``, with ``all`` to the year of the last session that has data."""
+    return SPANS | {"all": range(2012, r3.calendar()["date"].max().year + 1)}
 
 
 def load() -> pl.DataFrame:
@@ -82,7 +89,7 @@ def hedges(z: pl.DataFrame) -> pl.DataFrame:
 
 
 def daily(z: pl.DataFrame, m: pl.DataFrame) -> pl.DataFrame:
-    """One row per session of 2012-2026. Money is a share of the $1M."""
+    """One row per session from 2012 to the end of the data. Money is a share of the $1M."""
     long = C("side") > 0
     size = C("u") * B.CAPITAL
     counts = z.filter(size >= SMALL).group_by(date=C("session")).agg(
@@ -99,12 +106,12 @@ def daily(z: pl.DataFrame, m: pl.DataFrame) -> pl.DataFrame:
     sold = z.group_by(date=C("x_session")).agg(sold=C("u").sum())
     p = m.join(z.select("i", "u", "side"), on="i").with_columns(g=C("g") * C("u"))
     p = p.group_by("date").agg(gross=C("g").sum(), pnl_long=C("g").filter(long).sum(), pnl_short=C("g").filter(~long).sum())
-    cal = r3.calendar().filter(C("date").dt.year().is_between(2012, H.YEARS[-1])).select("date")
+    cal = r3.calendar().filter(C("date").dt.year() >= 2012).select("date")
     d = cal
     for t in (counts, a, top, sold, p, opened(z), hedges(z)):
         d = d.join(t, on="date", how="left")
     spy = pl.concat([r3.days(y).join(pl.DataFrame({"security_id": [r3._etf_ids(y)["SPY"][0]]}), on="security_id").select("date", "tr")
-                     for y in SPANS["all"]]).sort("date")  # fmt: skip
+                     for y in spans()["all"]]).sort("date")  # fmt: skip
     spy = spy.with_columns(spy=C("tr") / C("tr").shift(1) - 1).select("date", "spy")
     sizes = ("p10", "p50", "p90")
     d = d.sort("date").with_columns(pl.exclude("date", *sizes).fill_null(0)).join(spy, on="date", how="left").sort("date")
@@ -117,11 +124,11 @@ def table(x: pl.DataFrame, z: pl.DataFrame, net: pl.DataFrame) -> list[dict]:
     cal = r3.calendar()["date"].to_numpy().astype("datetime64[D]")
     year, ny = cal.astype("datetime64[Y]").astype(int) + 1970, net["date"].dt.year().to_numpy()
     mins = (C("x_session") - C("session")).dt.total_days() * 1440 + C("x_t").clip(None, 390) - C("t").clip(0, None)
-    rows = []
+    rows, periods = [], spans()
     for k in NAMES:
         t, b, v = x.filter(C("trade") == k).with_columns(tier=pl.lit("all")), z.filter((C("trade") == k) & (C("usd") >= SMALL)), net[k].to_numpy()
         row = {"trade": k, "hold_min": float(t.select(mins.median()).item()), "days": spec[k].days, "last": str(t["session"].max())}
-        for s, ys in (SPANS | {str(y): (y,) for y in SPANS["all"]}).items():
+        for s, ys in (periods | {str(y): (y,) for y in periods["all"]}).items():
             q, w = r5_run.describe(t, cal[np.isin(year, list(ys))], 2 * spec[k].days, ys), b.filter(C("session").dt.year().is_in(list(ys)))
             r = v[np.isin(ny, list(ys))] / B.CAPITAL
             row[s] = {c: q.get(c) for c in ("n", "days", "gross", "t", "cost", "median", "long", "short")} | {
@@ -131,6 +138,13 @@ def table(x: pl.DataFrame, z: pl.DataFrame, net: pl.DataFrame) -> list[dict]:
             }  # fmt: skip
         rows.append(row)
     return rows
+
+
+def _text(name: str, x: str) -> None:
+    """Text in ``ROOT``, whole or not at all: the dashboard may be reading."""
+    tmp = ROOT / f"{name}.tmp"
+    tmp.write_text(x, encoding="utf-8")
+    _replace(tmp, ROOT / name)
 
 
 def build(how: str) -> None:
@@ -150,19 +164,23 @@ def build(how: str) -> None:
         raise ValueError("the daily rows don't agree with the book, or a cap is broken")
     if abs(d["turnover"].sum() - 2 * z["u"].sum()) > 1e-6:
         raise ValueError("not every position was sold")
-    ROOT.mkdir(parents=True, exist_ok=True)
-    d.write_parquet(ROOT / f"daily_{how}.parquet")
-    pl.concat([w.unpivot(index="date", variable_name="trade", value_name=c).with_columns(C(c) / B.CAPITAL).select(
-        *(("date", "trade", c) if c == "gross" else (c,))) for c, w in (("gross", g.select("date", *NAMES)), ("net", n.select("date", *NAMES)))],
-        how="horizontal").write_parquet(ROOT / f"alphas_{how}.parquet")  # fmt: skip
     rows = table(x, z, n)
+    ROOT.mkdir(parents=True, exist_ok=True)
+    write_parquet_atomic(d, ROOT / f"daily_{how}.parquet")
+    a = pl.concat([w.unpivot(index="date", variable_name="trade", value_name=c).with_columns(C(c) / B.CAPITAL).select(
+        *(("date", "trade", c) if c == "gross" else (c,))) for c, w in (("gross", g.select("date", *NAMES)), ("net", n.select("date", *NAMES)))],
+        how="horizontal")  # fmt: skip
+    # the trades behind it, counted as in ``table``
+    c = z.filter(C("usd") >= SMALL).group_by("trade", date=C("session")).agg(n=pl.len(), usd=C("usd").sum())
+    write_parquet_atomic(a.join(c, on=["date", "trade"], how="left", maintain_order="left").with_columns(C("n", "usd").fill_null(0)),
+                         ROOT / f"alphas_{how}.parquet")  # fmt: skip
     if weights:
         for r in rows:
             r["weights"] = weights["weights"][r["trade"]]
-        (ROOT / "weights.json").write_text(json.dumps(weights, indent=1), encoding="utf-8")
-    (ROOT / f"table_{how}.json").write_text(json.dumps(rows), encoding="utf-8")
+        _text("weights.json", json.dumps(weights, indent=1))
+    _text(f"table_{how}.json", json.dumps(rows))
     y = d["date"].dt.year()
-    for s, ys in SPANS.items():
+    for s, ys in spans().items():
         q = d.filter(y.is_in(list(ys)))
         a, b = (B.stats(q[c].to_numpy() * B.CAPITAL) for c in ("gross", "net"))
         print(f"{how} {s}: gross {a['ret']:.1%} net {b['ret']:.1%} vol {b['vol']:.1%} Sharpe {a['sharpe']:.2f} / {b['sharpe']:.2f} t {b['t']:.1f} "

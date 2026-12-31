@@ -17,6 +17,7 @@ from __future__ import annotations
 import numpy as np
 import polars as pl
 
+from veyra.ingest.storage import write_parquet_atomic
 from veyra.research.intraday import r3
 from veyra.research.intraday import r3_book as B
 from veyra.research.intraday import r6_holdout as H
@@ -33,14 +34,14 @@ def sized(x: pl.DataFrame) -> pl.DataFrame:
 
 
 def daily(z: pl.DataFrame, m: pl.DataFrame) -> pl.DataFrame:
-    """Every session from 2012 on by alpha, zero where nothing was held. Costs on the entry's session, as in the book."""
+    """Every session from 2012 to the end of the data by alpha, zero where nothing was held. Costs on the entry's session, as in the book."""
     long = C("side") > 0
     p = m.join(z.select("i", "trade", "side", "usd"), on="i").with_columns(g=C("g") * C("usd")).group_by("date", "trade").agg(
         gross=C("g").sum(), gross_long=C("g").filter(long).sum(), gross_short=C("g").filter(~long).sum())  # fmt: skip
     cost = C("cost") * C("usd")
     q = z.group_by(C("session").alias("date"), "trade").agg(
         cost=cost.sum(), cost_long=cost.filter(long).sum(), usd=C("usd").sum(), n=pl.len(), n_long=long.sum())  # fmt: skip
-    cal = r3.calendar().filter(C("date").dt.year().is_between(2012, H.YEARS[-1])).select("date")
+    cal = r3.calendar().filter(C("date").dt.year() >= 2012).select("date")
     d = cal.join(pl.DataFrame({"trade": list(NAMES)}), how="cross")
     d = d.join(p, on=["date", "trade"], how="left").join(q, on=["date", "trade"], how="left").sort("trade", "date")
     return d.with_columns(pl.exclude("date", "trade").fill_null(0)).with_columns(net=C("gross") - C("cost"))
@@ -55,9 +56,10 @@ def build() -> None:
     got = d.group_by("trade").agg(g2=C("gross").sum(), n2=C("n").sum()).join(want, on="trade")
     if got.height != len(NAMES) or not np.allclose(got["g"], got["g2"]) or not (got["n"] == got["n2"]).all():
         raise ValueError(f"the sessions don't add up to the trades: {got}")
-    d.write_parquet(ROOT / "alone_daily.parquet")
-    z.select("trade", "session", "x_session", "security_id", "side", "t", "x_t", "hedge", "usd", "gross", "cost",
-             w=C("weight") * C("frac")).write_parquet(ROOT / "alone_trades.parquet")  # fmt: skip
+    trades = z.select("trade", "session", "x_session", "security_id", "side", "t", "x_t", "hedge", "usd", "gross", "cost",
+                      w=C("weight") * C("frac"))  # fmt: skip
+    write_parquet_atomic(d, ROOT / "alone_daily.parquet")
+    write_parquet_atomic(trades, ROOT / "alone_trades.parquet")
     print(f"{z.height} trades of {len(NAMES)} alphas, {d['date'].min()} to {d['date'].max()}")
 
 
