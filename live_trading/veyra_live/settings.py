@@ -96,7 +96,7 @@ class Paying:
 
     # From the price it was decided at, in the auction and after it. The backtest pays the auction's price whatever it is, so the
     # limit is wide: on 2012-2021 a quarter of a normal day's move would lose 16-36% of the six trades' profit, a whole one
-    # up to 12% (EV39 12%, EV129 8%, the others under 2%).
+    # up to 12% (EV39 12%, EV129 and LL21 8%, the others under 2%).
     opening: tuple[float, float, float] = (1.0, 0.0100, 0.0400)
     # In the session, three orders over three minutes, from the price it was decided at. On 2012-2021 within 2 bp of the backtest's
     # VWAP for EV110, SH-02 and LD-12, and 5 bp below it for EV34; half as wide loses 2-9 bp of EV110, EV34 and SH-02.

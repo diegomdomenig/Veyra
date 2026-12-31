@@ -110,7 +110,7 @@ sender. `probe.py` tests the connection with one-share orders.
 - **No order goes out without a limit** (the owner's rule of 2026-12-31; `broker.py` refuses one). On the first paper day the paper
   auction gave most of LL21 back, and the market then took 1.8% more than the real auction. Widths are in `settings.Paying`, tested on 2012-2021.
   - *Opening auction:* one normal day's move (1-4%) from the price of the decision. The backtest pays the auction whatever it is; a
-    quarter of a day's move would lose 16-36% of the six trades' profit, a whole one up to 12% (EV39 12%, EV129 8%, the others under 2%).
+    quarter of a day's move would lose 16-36% of the six trades' profit, a whole one up to 12% (EV39 12%, EV129 and LL21 8%, the others under 2%).
   - *What the auction leaves* stays wanted at that limit and never dearer than the session opened, until about 09:35. Then it is given up.
   - *Entries of the session, and exits at a minute or by an event:* three orders, one a minute, for the backtest pays the mean of three
     minutes. Entries have a cap of a quarter of a normal day's move (0.25-1%) and are never sent after the price.
