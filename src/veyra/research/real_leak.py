@@ -265,12 +265,10 @@ PLAIN_FILES = ("raw/sec/text/lm/*", "research/intraday/bars5/*/meta.json", "rese
 # (module, function, prefix of the stored name): functions of (p, ..., name, ...) returning a
 # stored (T, N) array whose row t is a statistic of session t alone, too slow to compute again:
 # the stored array is cut
-_IX, _DX = "veyra.research.alphas.ix._ix_data", "veyra.research.alphas.dx."
+_IX = "veyra.research.alphas.ix._ix_data"
 SESSION_ARRAYS = (
     (_IX, "_cached", ""),  # tr_*, ft_*: the tick-trade summary and the minute-bar features
     (_IX, "bars", "bs_"),
-    (_DX + "_px_bars", "stat", "bars_"),
-    (_DX + "_px_delay", "stat", "delay_"),
 )
 
 # Column names of session tables: known by 15:30, prices that move with the close, and values
@@ -1291,9 +1289,6 @@ def _inside(w: World):
         if mod in sys.modules:
             orig = getattr(sys.modules[mod], fn)
             swap[id(orig)] = cut_reader(orig, prefix)
-    ev = sys.modules.get(_DX + "_ev_common")
-    if ev is not None:  # "the table reaches the panel's end" does not hold in a cut world
-        swap[id(ev.require_through)] = lambda df, *a, **kw: df
     bars5 = sys.modules.get("veyra.research.intraday.bars")
     if bars5 is not None:
         built = bars5.years_built
@@ -1323,10 +1318,7 @@ _RESEARCH_DIR = P.research_dir
 def _stored(orig, p: Panel, name: str) -> np.ndarray | None:
     """The array ``name`` stored for the full panel ``p``, None when it is not there."""
     g = orig.__globals__
-    if orig.__module__ == _IX:
-        f = _RESEARCH_DIR() / "ix" / g["_key"](p) / f"{name}.npy"
-    else:
-        f = _RESEARCH_DIR() / "dx_px" / g["U"].panel_key(p, g["VERSION"]) / f"{name}.npy"
+    f = _RESEARCH_DIR() / "ix" / g["_key"](p) / f"{name}.npy"
     return np.asarray(_NP_LOAD(f, mmap_mode="r")) if f.exists() else None
 
 

@@ -5,7 +5,7 @@ import polars as pl
 import pytest
 
 from veyra.research import backtest as bt
-from veyra.research import pairs, pca
+from veyra.research import pairs
 from veyra.research.panel import Panel
 
 
@@ -63,67 +63,6 @@ def test_lag_delays_the_book_by_a_session():
 
 def test_max_drawdown():
     assert bt.max_drawdown(np.array([0.1, -0.5, 0.2])) == pytest.approx(-0.5)
-
-
-# --------------------------------------------------------------------------- PCA
-
-
-def _factor_returns(T=400, N=60, seed=0):
-    rng = np.random.default_rng(seed)
-    mkt = rng.normal(0, 0.01, T)
-    load = rng.uniform(0.5, 1.5, N)
-    # Mean-reverting idiosyncratic prices: AR(1) residual levels, differenced into returns.
-    lvl = np.zeros((T, N))
-    for t in range(1, T):
-        lvl[t] = 0.8 * lvl[t - 1] + rng.normal(0, 0.01, N)
-    idio = np.diff(lvl, axis=0, prepend=0.0)
-    return np.outer(mkt, load) + idio
-
-
-def test_pca_finds_mean_reversion_and_trades_the_sign():
-    R = _factor_returns()
-    params = pca.Params(min_obs=200)
-    sc = pca.scores(R[-252:], params)
-    assert sc["valid"].mean() > 0.9
-    # Push one stock's residual far down on the last day: its s-score drops below zero (a
-    # buy signal). The cumulative residual ends at 0 by construction (the regression has an
-    # intercept), so the shock shows up through the fitted equilibrium level.
-    R2 = R.copy()
-    R2[-1, 3] -= 0.08
-    s2 = pca.scores(R2[-252:], params)["s"]
-    assert s2[3] < -0.5 and s2[3] < sc["s"][3] - 0.5
-
-
-def test_pca_weights_never_look_ahead():
-    R = _factor_returns(T=330)
-    p = _panel(R)
-    W, _ = pca.weights(p, pca.Params(min_obs=200), start_row=260)
-    R2 = R.copy()
-    R2[300:] = np.random.default_rng(9).normal(0, 0.05, R2[300:].shape)
-    W2, _ = pca.weights(_panel(R2), pca.Params(min_obs=200), start_row=260)
-    assert np.array_equal(W[:300], W2[:300])
-    assert not np.array_equal(W[300:], W2[300:])
-
-
-def test_pca_dollar_book_is_neutral_and_fully_invested():
-    p = _panel(_factor_returns(T=330, N=200))
-    W, _ = pca.weights(p, pca.Params(min_obs=200, min_names=10), start_row=260)
-    held = W[261:]
-    active = np.abs(held).sum(axis=1) > 0
-    assert active.any()
-    longs, shorts = np.clip(held, 0, None).sum(1), np.clip(-held, 0, None).sum(1)
-    both = active & (longs > 0) & (shorts > 0)
-    assert np.allclose(longs[both], 0.5) and np.allclose(shorts[both], 0.5)
-
-
-def test_pca_closes_names_that_leave_the_universe():
-    p = _panel(_factor_returns(T=330))
-    W, _ = pca.weights(p, pca.Params(min_obs=200), start_row=260)
-    held = np.flatnonzero(W[300])
-    assert len(held)
-    p.primary[301:, held[0]] = False
-    W2, _ = pca.weights(p, pca.Params(min_obs=200), start_row=260)
-    assert (W2[301:, held[0]] == 0).all()
 
 
 # --------------------------------------------------------------------------- pairs

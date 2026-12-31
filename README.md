@@ -218,61 +218,41 @@ Notes for research:
   The clean layer it reads was built from full history in two harmless ways: security IDs and
   types are labels decided with hindsight, and a repaired bad close used the next day's close.
 
-## Research and backtests (Phase 4)
+## Research panel and backtests
 
-These are the first two textbook strategies, kept as benchmarks. Later strategies are in
-`veyra.research.strategies`, `composites` and `strategy_ml`.
-
-```sh
-uv run veyra backtest                    # development period 2005-2023 -> reports/backtest_dev.md
-uv run veyra backtest --only pca pairs   # selected configurations
-uv run veyra backtest --holdout          # 2024+ holdout, headline strategies only (logged)
-```
+The daily strategies of before 2026-12-31 (two textbook ones, the composites and Strategy 1) were
+removed that day with the alphas they were made of; the git tag `daily-alphas-final` has them. What
+the intraday research and the next daily research use stays.
 
 **Development and holdout.** Development runs never load data after 2023-12-31
-(`config.SEALED_END`). 2024 onwards (`config.HOLDOUT_START`) is a holdout: `--holdout` runs only the headline strategies (`HEADLINE` in
-`veyra/research/report.py`), writes `reports/backtest_holdout.md` and appends to
-`reports/backtest_holdout_log.md`. Run it once, after the strategies are fixed; tuning after looking at
-it makes it in-sample.
+(`config.SEALED_END`). 2024 onwards (`config.HOLDOUT_START`) is a holdout for finished strategies:
+tuning after looking at it makes it in-sample.
 
 **Panel** (`veyra.research.panel`): dense session × security arrays of total returns, log
 total-return index, dollar volume and membership for every security that was ever a member.
 One line per company: where two classes are members (GOOG/GOOGL), only the better-ranked one
 is traded. Industry is the 2-digit SIC as of the formation date.
 
-**Strategies.**
-- `pca` (`veyra.research.pca`): residual mean reversion after Avellaneda and Lee (2010). Each
-  day: 15 principal components of the members' 252-session return correlations; each stock's
-  last 60 returns regressed on them; the cumulative residual fitted as an Ornstein-Uhlenbeck
-  process; trade the s-score (open at ±1.25, close at -0.5 / +0.75), only where the residual
-  reverts within about 30 sessions. Equal weights, half long and half short. Variants hedge
-  each position with the market factor or with all 15 factors, as in the paper.
-- `pairs` (`veyra.research.pairs`): at each month-end, pairs within a 2-digit SIC industry
-  with return correlation ≥ 0.5 and an Engle-Granger ADF statistic ≤ -3.34 on the log
-  total-return indices, half-life 3-40 sessions; the best 100, each stock in at most two.
-  Trade the spread's z-score the next month: open at ±2, close at 0.5, stop at 4. Two classes
-  of one company are never paired.
+**Pairs** (`veyra.research.pairs`, used by an intraday rule): at each month-end, pairs within a 2-digit
+SIC industry with return correlation ≥ 0.5 and an Engle-Granger ADF statistic ≤ -3.34 on the log
+total-return indices, half-life 3-40 sessions; the best 100, each stock in at most two.
+Trade the spread's z-score the next month: open at ±2, close at 0.5, stop at 4. Two classes
+of one company are never paired.
 
 **Backtest** (`veyra.research.backtest`): weights decided at close t trade at close t (the
 default, chosen for this project) or at close t+1 (`lag=1`, reported alongside). Costs are
 5 bps per side on traded value plus 50 bps a year on the short book; turnover is measured
 against the book after the day's drift. Returns are on capital equal to gross exposure 1.
 
-**Development results (top 1000, 2005-2021, reports/backtest_dev.md).** Before costs both strategies
-have a small edge: Sharpe 0.71 for `pca` and 0.58 for `pairs` at 0 bps. They trade about
-25% of the book a day (average holding about a week), so at 5 bps per side the net Sharpe is
--0.43 and -0.12; it breaks even near 3 bps. Hedging with the factors, as in the paper, makes it
-worse (more turnover). Trading one close later lowers every Sharpe by about 0.3-0.4, so most
-of the edge is in the first day. The two strategies correlate at 0.2; a 50/50 blend does not
-rescue them. Volatility is low (3-4% a year at gross exposure 1) because the book is spread
-over about 190 names a side. The holdout has not been run.
-
 ## Alpha library (Phase 5)
+
+No daily alpha is registered now. Those of before 2026-12-31 were removed that day, with their scores
+and reports, for a fresh start; the git tag `daily-alphas-final` has them. The engine below stays.
 
 ```sh
 uv run veyra alpha list                       # registered alphas, by family
 uv run veyra alpha eval                       # every alpha on 2012-2021 -> reports/alphas/ex/*.md
-uv run veyra alpha eval rev_5d mom_12_1       # selected alphas
+uv run veyra alpha eval <name> <name>         # selected alphas
 uv run veyra alpha report                     # reports/alpha_library_ex.md from the registry
 uv run veyra alpha eval --variant vol         # volatility-scaled positions -> reports/alpha_library_vol_ex.md
 uv run veyra alpha eval --variant plain       # industry-neutral only -> reports/alpha_library_plain_ex.md
@@ -332,33 +312,10 @@ name's 63-session volatility, floored at the 10th percentile, and neutralised ag
 names contribute similar risk; an alpha can ask for this with `scale="vol"`), `plain`
 (industry or market only), `barra` (every style above except
 total volatility), or a list such as `beta,size,divyld`. An alpha can also set its own, e.g.
-`neutral="industry+style:barra"`. The `fund` set is the four fundamental styles. Eight alphas that turned out to be near-copies of momentum
-stay in the library but are left out of combinations (`REDUNDANT_OF` in
-`veyra/research/alphas/base.py`).
+`neutral="industry+style:barra"`. The `fund` set is the four fundamental styles.
 
-**Cost-aware combiner** (`veyra.research.combine`, `uv run veyra alpha combine`, report in
-`reports/combiner.md`). It turns the stored scores of every alpha (except the near-copies)
-into one book, in two walk-forward steps:
-
-1. **Forecast.** Each session, a cross-sectional ridge regression of the next `horizon`
-   sessions' industry-relative return on all alpha z-scores. An EWMA of the coefficients known
-   by then (half-life 252 sessions) turns today's z-scores into an expected daily return per
-   name. The alphas' weights are learned, not picked in-sample.
-2. **Book.** At each close, starting from yesterday's book drifted by today's returns, the
-   optimiser maximises expected return minus a risk penalty minus `kappa` times the cost model
-   (half-spread plus square-root impact at $100M). Industry and beta/volatility/size
-   neutrality are enforced by a penalty, and mean gross exposure is 1. The linear cost gives
-   each name a no-trade band and the impact term makes trades partial. It is solved per
-   session by accelerated proximal gradient with an exact closed-form cost step.
-
-`kappa` (costs per session, below 1 because a position earns over its whole holding period)
-and the forecast horizon are tuned in-sample, and every configuration is recorded as a trial.
-The report compares the optimiser with two cost-unaware baselines: the same forecast through
-the library pipeline, and the equal-weight average of the scores.
-
-**Relationship alphas** (`veyra.research.relations`, family B, report in
-`reports/relations.md` with one report per area in `reports/relations/`). `relations.py` is the
-toolkit for alphas built on links between companies:
+**Relationships** (`veyra.research.relations`). `relations.py` is the toolkit for alphas built on
+links between companies:
 
 - **Point-in-time graphs:**
   - `from_links` builds them from the stored firm graph;
@@ -382,11 +339,10 @@ toolkit for alphas built on links between companies:
   industries. Above 0.9 it warns: industry neutralisation would remove an industry-level
   signal, so screen those with `neutral="market"`.
 
-The alphas live in `veyra/research/alphas/rx/`, one module per area (news, supply chain,
-competitors, text similarity, common ownership, fundamental similarity, statistical,
-event spillovers), with their graph builders in the `_*_build.py` modules. Every module
-in the alpha package is imported automatically. A module in `rx/` that fails to import is
-skipped with a warning instead of breaking the library. Quick reads are logged to
+The builders of four graphs are in `veyra/research/alphas/rx/` (`_own_build`: 13F positions,
+`_sim_build`: similar text, `_comp_build`: competitors, `_supply_build`: suppliers and customers);
+the intraday research reads them too. `python -m veyra.research.own_tables` builds their tables.
+Every module in the alpha package is imported automatically. Quick reads are logged to
 `data/research/screens.parquet`.
 
 **Evaluation slots** (`veyra.research.slots`). The evaluation engine peaks at about 4 GB, and

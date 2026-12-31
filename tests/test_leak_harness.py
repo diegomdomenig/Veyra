@@ -236,14 +236,6 @@ def test_check_alpha_calls_a_score_constant_across_names_untestable():
     assert out and not any("untestable" in m for m in out)
 
 
-def test_check_alpha_seeds_the_etf_series():
-    """An r2 alpha reading the ETF series gets synthetic ones, not the real data root."""
-    from veyra.research.alphas import REGISTRY
-
-    a = REGISTRY["r2_pa1_etf_resid_s"]
-    assert leak.check_alpha(a, T=300, N=40, lookback=False) == []
-
-
 def test_check_alpha_refuses_writes_into_the_data_root(tmp_path, monkeypatch):
     from veyra import config
 
@@ -259,7 +251,7 @@ def test_check_alpha_refuses_writes_into_the_data_root(tmp_path, monkeypatch):
 
 
 def test_check_alpha_holds_only_round_2_to_the_1530_rule():
-    """Earlier rounds decide at the close (exec1530 tests them at 15:30); r2 alphas at 15:30."""
+    """Earlier rounds decide at the close of their session; r2 alphas at 15:30."""
 
     def close_rev(p, c):
         return -p.ret  # the close of t
@@ -293,14 +285,30 @@ def long_data():
     return {lt: leak.synthetic(T=1300, N=12, seed=1, low_turnover=lt) for lt in (False, True)}
 
 
-def test_a_turnover_decayed_window_past_the_cap_fails_on_low_turnover_data(long_data):
-    """P2 ``vshape_overhang`` with its old 1,260-session window: on the 2%-a-day data the
-    lots past the cap carry no weight and it passed; on the low-turnover data it fails. The
-    935-session window of the grid passes on both."""
-    from veyra.research.alphas.dx import px_price
+def _bought_at(w):
+    """How far the price is above what today's holders paid: the prices of the last ``w`` sessions,
+    each weighed by the shares that have not changed hands since."""
 
-    def p2(w):
-        return lambda p, c: px_price.vshape_overhang(p, c, w)
+    def fn(p, c):
+        mc = ops.ffill(np.asarray(c.fund("mcap"), dtype=np.float64), 70)
+        v = np.nan_to_num(np.clip(p.dv / mc, 0.0, 0.5))
+        kept = np.cumsum(np.log1p(-v), axis=0)
+        logp = np.asarray(p.logp, dtype=np.float64)
+        out = np.full((p.T, p.N), np.nan)
+        for t in range(w, p.T, 5):
+            lo = t - w + 1
+            wt = v[lo : t + 1] * np.exp(kept[t] - kept[lo : t + 1])
+            gain = 1.0 - np.exp(logp[lo : t + 1] - logp[t])
+            out[t] = (wt * np.maximum(gain, 0)).sum(0) / wt.sum(0)
+        return ops.ffill(out, 4)
+
+    return fn
+
+
+def test_a_turnover_decayed_window_past_the_cap_fails_on_low_turnover_data(long_data):
+    """With 1,260 sessions: on the 2%-a-day data the lots past the cap carry no weight and it
+    passes; on the low-turnover data it fails. A window of 935 passes on both."""
+    p2 = _bought_at
 
     for lt, (p, snap, fd) in long_data.items():
         with np.errstate(all="ignore"):
@@ -310,13 +318,10 @@ def test_a_turnover_decayed_window_past_the_cap_fails_on_low_turnover_data(long_
                     leak.assert_lookback_cap(p2(1260), p, snap, fd, cuts=[100])
             else:
                 leak.assert_lookback_cap(p2(1260), p, snap, fd, cuts=[100])
-    assert px_price.P2_GRID == {"w252": 252, "w630": 630, "w935": 935}
 
 
 def test_check_alpha_looks_back_on_low_turnover_data():
-    from veyra.research.alphas.dx import px_price
-
-    out = leak.check_alpha(lambda p, c: px_price.vshape_overhang(p, c, 1260), same_day=False,
+    out = leak.check_alpha(_bought_at(1260), same_day=False,
                            future=False, T_long=1300, N_long=8)  # fmt: skip
     assert len(out) == 1 and out[0].startswith("lookback:")
 

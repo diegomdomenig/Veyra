@@ -26,16 +26,15 @@ So far the platform has:
 | Area | Status |
 |---|---|
 | Data platform (prices, universe, SEC, news, intraday) | Built and validated |
-| Daily alpha library | About 1,580 registered alpha variants; 70 kept for strategies. Closed on 2026-12-31: the daily research starts afresh with a new method |
+| Daily alpha library | Closed on 2026-12-31: the daily research starts afresh with a new method. The code, scores and reports of the old alphas were deleted that day; the code and most reports stay in the git history (tag `daily-alphas-final`) |
 | Intraday (minute-level) research | Two agent research rounds done (in-sample); round 3: 177 of 185 rule families tested on 2012-2021; 13 chosen trades checked once on 2022-2023, nine held; the nine combined into one backtested book; two of five more trades from the second batch held as well; rounds 5 and 6 tested about 75 more ideas on held-back years 2018-2021, and their best were checked on 2022-2023: eight of thirteen held; a new backtested book of 22 trades, run once on the 2024-2026 holdout (see §6.2). Fifteen of them are tracked in paper since 2026-12-24; a paper account trades them since 2026-12-31. The local dashboard shows each one's record since then apart from its backtest |
-| Daily strategies | Built and compared in-sample; two tested on 2020-21 |
-| Composite ("super-alpha") strategies | Built 2026-12-14; tested on 2020-21 |
+| Daily strategies (equal weight, composites, strategy 1) | Closed and deleted on 2026-12-31 with the alphas they were made of; their results stay in §7 as history |
 | 2022-2026 holdout test | **Done 2026-12-14** for three frozen strategies: net Sharpe 0.34-0.43 (see §7) |
 | Round 2 alpha research, first wave (2026-12-17 to 12-19) | **Done**: 157 priority-A theses from 20 new idea catalogues, about 5,800 expressions tested on 2012-2021, one fixed expression per thesis (plus two runners-up) checked once on 2022-23 (see §6.0) |
 | Reset to top 2,000 (2026-12-16) | Universe built; data being extended to the new names; four-part code review merged (look-ahead and cache fixes, about 850 tests passing) |
 | Data fixes and rebuild 3 (2026-12-19) | **Done**: identity and point-in-time company fixes, a spinoff review, and research caches rebuilt for 2012-2023 |
 | Strategy 1 on the top 2,000 (2026-12-20) | **Done**: alphas as model features (equal weight, ridge, XGBoost, LightGBM), searched in-sample, frozen, run once on 2024-2026: net Sharpe 0.28-0.37 (see §7) |
-| Live trading | **None.** All results are backtests. A program that trades the intraday strategy on a paper account is built and tested (2026-12-23). It starts sending the strategy's orders to the paper account on 2026-12-28; none has been sent yet. |
+| Live trading | **None.** All results are backtests. A program trades the intraday strategy on a paper account since 2026-12-31 |
 
 ## 3. How the project was built
 
@@ -89,7 +88,7 @@ These are documented in `README.md` ("limitations") and `reports/data_quality.md
   - **Holdout 2022-2026**: sealed in code until strategies were final; opened 2026-12-14 in a separate data area for three frozen strategies, each run once and logged (`reports/holdout/holdout_log.md`).
 
   The sealing is enforced by a guard module (`src/veyra/research/ph.py`) that refuses to read later dates. The log of every pseudo-holdout run is public in the repo: `reports/pseudo_holdout_log.md`.
-- **Every trial counts.** The registry records every alpha configuration tested (over 11,000 configurations × smoothing settings). That count feeds a deflated Sharpe ratio, which asks whether the best result beats what luck alone would give after that many tries.
+- **Every trial counts.** The registry records every alpha configuration tested. It was emptied with the old daily alphas on 2026-12-31 and starts again at zero; until then it held 103,408 evaluations on the top 2,000 stocks and 13,971 on the top 1,000, all windows and smoothing settings together. New daily alphas are found on the same years, so those earlier tries should be kept in mind beside the new count. The count feeds a deflated Sharpe ratio, which asks whether the best result beats what luck alone would give after that many tries.
 - **Robustness grids instead of best cells.** Each idea is tested on a small pre-declared grid: 3 parameter values × 2 transforms. It is judged on the **median** cell, with verdicts promising / robust / spiky / weak / dead. One lucky setting doesn't make an idea.
 - **Realistic trading.**
   - Signals are computed at **15:30** and traded into the close (15:30-16:00 VWAP plus the closing auction), so there is no same-close look-ahead.
@@ -99,6 +98,8 @@ These are documented in `README.md` ("limitations") and `reports/data_quality.md
 - **Gross vs net.** Alphas are kept or dropped on their **gross** (before-cost) signal, because costs are managed when alphas are combined and smoothed. Strategies are judged **net** of costs.
 
 ## 6. The alpha library: what works and what doesn't
+
+*The daily alphas of 6.0 and 6.1 are the record of finished work. Their code and reports were deleted on 2026-12-31 for a fresh start; the paths named there exist under the git tag `daily-alphas-final`.*
 
 ### 6.0 Round 2 on the top 2,000 (2026-12-17 to 12-19)
 
@@ -288,9 +289,11 @@ What failed is as telling. A rule with a t-statistic of 9 on 2012-2017 earned no
 
 ## 7. Strategies: combining alphas
 
-The 70 alphas with positive net Sharpe in-sample (`DX_NET` in `src/veyra/research/strategies.py`) are combined into one market-neutral book traded at 15:30.
+*History. These daily strategies were deleted on 2026-12-31, with their code, forecasts and reports (code and reports: git tag `daily-alphas-final`).*
 
-**Ways of combining, compared in-sample** (net Sharpe after the cost model; `reports/strategies_dx_net_1530.md`):
+The 70 alphas with positive net Sharpe in-sample were combined into one market-neutral book traded at 15:30.
+
+**Ways of combining, compared in-sample** (net Sharpe after the cost model):
 
 | Method | Net Sharpe 2012-2019 |
 |---|---|
@@ -303,10 +306,10 @@ The simplest method won. Learned weights overfit.
 
 **Composite ("super-alpha") strategies, 2026-12-14.**
 - **The problem.** Many alphas are near-duplicates: 70 alphas behave like only about 18 independent bets.
-- **What was built.** Alphas whose profits correlate above 0.5 were merged into equal-weight composites (`src/veyra/research/composites.py`), so a crowded idea gets one vote. A second version splits fast signals (reversals) from slow ones (momentum, fundamentals, relationships) into two books, each smoothed on its own, and nets their trades.
+- **What was built.** Alphas whose profits correlate above 0.5 were merged into equal-weight composites, so a crowded idea gets one vote. A second version splits fast signals (reversals) from slow ones (momentum, fundamentals, relationships) into two books, each smoothed on its own, and nets their trades.
 - **In-sample result.** Net Sharpe 2.27 (one book) and 2.38 (fast + slow netted), against 1.90 for plain equal weight.
 
-**Pseudo-holdout 2020-2021.** Each strategy was run once, logged (`reports/pseudo_holdout/`):
+**Pseudo-holdout 2020-2021.** Each strategy was run once, logged (`reports/pseudo_holdout_log.md`):
 
 | Strategy | In-sample net | 2020-21 net | 2020 | 2021 |
 |---|---|---|---|---|
@@ -317,13 +320,13 @@ The simplest method won. Learned weights overfit.
 
 The equal-weight strategy earned about 5.4% a year net at 4.7% volatility in 2020-21. All four strategies made money over the two years, but 2021 was flat to negative.
 
-**What 2021 taught** (`reports/pseudo_holdout/diagnosis_2021.md`):
+**What 2021 taught**:
 - **What lost.** Peer momentum alphas, about a third of the book, lost in 2021, when momentum crashed market-wide.
 - **What won.** Reversal and fundamental alphas did well (2021 gross Sharpe 0.7-0.9).
 - **Why composites didn't help.** They did reduce the momentum weight, but they also cut reversal, and they gave more weight to single, newer alphas from the large data-mining round, which were flat in 2021. The lesson recorded: a lone alpha found among hundreds of tries carries more selection bias than a cluster of alphas that confirm a known effect.
 - **Typical decay.** In-sample Sharpe of about 2 falling to about 1 out of sample is typical: part of the in-sample edge is selection.
 
-**Holdout 2022-2026 (data to 2026-12-08), 2026-12-14.** The three strategies were frozen (code, alpha list and settings fixed, in-sample Sharpe reproduced exactly) and each run once on the holdout. Every run is logged in `reports/holdout/holdout_log.md`; reports are in `reports/holdout/`. Net under the cost model:
+**Holdout 2022-2026 (data to 2026-12-08), 2026-12-14.** The three strategies were frozen (code, alpha list and settings fixed, in-sample Sharpe reproduced exactly) and each run once on the holdout. Every run is logged in `reports/holdout/holdout_log.md`. Net under the cost model:
 
 | Strategy | In-sample net | 2020-21 net | **2022-26 gross** | **2022-26 net** | Net return / yr | Volatility / yr |
 |---|---|---|---|---|---|---|
@@ -346,7 +349,7 @@ What this says:
 - **Two alphas went blank** late in the holdout because their input data stopped: one relied on news headlines stating the old analyst price target (which stopped appearing in 2025), the other on patent data that ends in 2024. They were left as frozen rather than fixed after the fact.
 - The 2020-21 figures here differ slightly from the earlier pseudo-holdout log (1.14 / 0.90 / 1.16) because one intraday-slot alpha that was wrongly blank in 2020-21 now has data.
 
-**Strategy 1 on the top 2,000, 2026-12-20** (`docs/alpha_research/strategy1_freeze.md`, `docs/alpha_research/strategy1_holdout_result.md`). This was a pipeline test after the reset, not a strategy meant for trading.
+**Strategy 1 on the top 2,000, 2026-12-20**. This was a pipeline test after the reset, not a strategy meant for trading.
 
 - **Inputs.** 34 alphas from the round-2 library were used as features. One more was dropped before the holdout because its input data stopped in 2026.
 - **Models.** Four models predict each stock's 1- or 5-day industry-relative return: equal weight, pooled ridge regression, XGBoost and LightGBM.
@@ -370,10 +373,10 @@ What this says:
 
 ## 8. What's next
 
-1. **Round 2 wrap-up (next):** the data and point-in-time fixes are applied (rebuild 3); re-run the whole round-2 library on the rebuilt data and choose which alphas to keep; then the remaining priority-A theses whose data is not yet ready.
+1. **Daily research: a fresh start.** The old daily alphas were deleted on 2026-12-31; new ones will be found with a new method, on the data and the engine that are there.
 2. **Data for the top 2,000: done.** Minute bars, trade features (per day and per 5 minutes) and measured spreads cover the wider universe, and the research caches are rebuilt for 2012-2023.
-3. **Raise alpha quality**: rerun the library on the wider universe and the longer window, and build better general alphas from the data already held, judged by walk-forward validation.
-4. Done as a first pipeline test (strategy 1, §7). Next: better feature sets (more and more diverse alphas), composites, and models judged against the equal-weight baseline.
+3. **Alpha quality**: better general alphas from the data already held, judged by walk-forward validation.
+4. **Daily strategies** come again once there are new alphas, judged against a simple equal-weight mix, which nothing beat last time (§7).
 5. **Intraday round 3 (in progress):** the 483 theses are grouped into 185 families with common testing rules; 177 are tested on 2012-2021, 11 of 18 chosen trades held on 2022-2023, and nine of them are combined into one backtested book. Next: add the two new ones to the book, the real cost of opening-auction orders, and the three families that need AI reading. Options data when available.
 6. **Intraday round 4 (2026-12-22):** six agents proposed 364 new ideas from the round-3 results; 204 were tested the same day on 2012-2021 in 1,175 variants (`docs/alpha_research/intraday4/summary.md`). The clearest leads, all in-sample and unconfirmed: peers of companies with overnight news, big falls on news that keep falling through the day, the mechanical price path around dividend pay dates, and heavy retail buying held overnight. Many are small in capacity, because they rely on opening auctions of smaller stocks. Next: one fixed check on 2022-2023.
 7. **Intraday round 5 (2026-12-22):** eight pairs of AI agents each discussed one area for about 20 turns, proposing and attacking each other's ideas. The result is 77 ideas and about 200 rejected ones (`docs/alpha_research/intraday5/ideas.md`; the conversations are in `talks/`). The 18 strongest were tested the same night (see §6.2). The pairs also uncovered faults in our own data, such as correct ownership filings that a safety filter had thrown away. The ownership filter and a month of misread auction records (spring 2016) were repaired the same day; retail-trade marks that many small stocks lost in 2016-2018 can't be recovered and are now flagged.
@@ -412,17 +415,13 @@ Overstating the numbers would undercut that. Don't describe the strategies as pr
 | Data pipeline and its known limitations | `README.md` |
 | What the audit of 23 December 2026 left to do | `docs/audit_2026-12-23.md` |
 | The research plan and idea catalogue | `docs/research_ideas.md`, `docs/daily_ideas/README.md` |
-| Alpha definitions | `src/veyra/research/alphas/` (`momentum.py`, `reversal.py`, `fundamental.py`, `rx/`, `dx/`, `ix/`) |
+| How an alpha is defined (none is registered now) | `src/veyra/research/alphas/base.py`; the old daily alphas: git tag `daily-alphas-final` |
 | How an alpha is evaluated | `src/veyra/research/evaluate.py`, `backtest.py`, `costs.py`, `risk.py` |
-| Strategy construction | `src/veyra/research/strategies.py`, `composites.py`, `combine.py`, `exec1530.py` |
+| How the intraday strategy is put together | `src/veyra/research/intraday/strategy.py`, `strategy_mvo.py` |
 | Holdout sealing | `src/veyra/research/ph.py`, `panel.py` |
-| Alpha results, one page per alpha | `reports/alphas/`, `reports/alpha_library.md` |
-| Relationship alphas | `reports/relations.md`, `reports/relations/` |
-| Daily ideas round | `reports/daily_ideas/summary.md` |
 | Intraday research | `reports/intraday/summary.md`, `reports/intraday/finalists.md`; round 3: `docs/alpha_research/intraday3/summary_2012_2021.md`, `summary_second_batch.md`, `check_2022_2023.md`, `check2_2022_2023.md`, `book_2012_2023.md` |
-| LLM experiments | `reports/intraday/jev_news.md`, `reports/llm_text_alphas.md` |
-| Strategy comparisons | `reports/strategies_dx_net_1530.md`, `reports/strategies/` |
-| Pseudo-holdout runs and diagnosis | `reports/pseudo_holdout_log.md`, `reports/pseudo_holdout/` |
+| LLM experiments | `reports/intraday/jev_news.md` |
+| Pseudo-holdout runs | `reports/pseudo_holdout_log.md`, `reports/pseudo_holdout/` |
 | Holdout runs and how the 2022-26 data was built | `reports/holdout/holdout_log.md`, `reports/holdout/` (incl. `data_build.md`) |
 
 ## 11. Glossary

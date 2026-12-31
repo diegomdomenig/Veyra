@@ -3,14 +3,13 @@
 Agents explore on ``ex`` (2012-2021) and look at 2022-2023 (``cf``) only for a few logged
 checks. Any result that covers a 2022 or 2023 session is such a view, whatever window
 produced it: a ``cf`` evaluation, but also an ``is`` (2012-2023) evaluation, whose ``by_year``
-shows 2022 and 2023, a relations screen, a 15:30 execution score, a combiner or strategy run
-on ``is``, or the library report of ``is``. Each appends one record to ``PATH``
+shows 2022 and 2023, a relations screen, an intraday run, or the library report of ``is``. Each appends one record to ``PATH``
 (``registry/cf_views.jsonl`` under the universe's research directory): one JSON object per
 line, append-only, never rewritten. ``load()`` reads it back; ``summary_cf.parquet`` stays the
 record of the ``cf`` evaluations themselves.
 
-A record: ``created`` (UTC), ``source`` (``evaluate``, ``relations.screen``, ``combine``,
-``strategies.composite``, ``library.report``, ``trades.retail_check``), ``name`` (alpha,
+A record: ``created`` (UTC), ``source`` (``evaluate``, ``relations.screen``,
+``intraday.r3``, ``intraday.log_run``, ``library.report``, ``trades.retail_check``), ``name`` (alpha,
 configuration or report),
 ``window``, ``start`` and ``end`` of the result, ``cf_years`` (the 2022-2023 years it covers),
 ``git``, ``pid``, ``cmd`` (the command line), and any extra fields of the caller.

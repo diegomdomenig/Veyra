@@ -225,10 +225,10 @@ def test_the_command_ends_with_an_error_when_an_alpha_failed(monkeypatch):
         cli.main()
 
 
-def test_the_rows_say_which_tables_and_whether_the_leak_check_ran(monkeypatch):
+def test_the_rows_say_which_tables_and_whether_the_leak_check_ran(monkeypatch, toys):
     monkeypatch.setenv(library.TABLES_ENV, "t1")
     monkeypatch.setenv(library.SKIP_LEAKS_ENV, "1")
-    a = library.get("mom_12_1")
+    a = library.get(toys[0])
     code = library.code_key(a)
     assert library._marks(a) == {"tables": "t1", "code": code, "leak_check": "skipped"}
     monkeypatch.delenv(library.SKIP_LEAKS_ENV)
@@ -237,8 +237,11 @@ def test_the_rows_say_which_tables_and_whether_the_leak_check_ran(monkeypatch):
 
 def test_the_code_of_a_result_is_that_of_its_module_and_of_the_scoring(monkeypatch, tmp_path):
     from veyra.research import sources
+    from veyra.research.alphas import Alpha
+    from veyra.research.alphas.dx import _fl_data
+    from veyra.research.alphas.ix import _ix_data
 
-    names = ["r2_al1_fda_decision_reaction_drift", "mom_12_1"]
+    both = [Alpha("a", "D", "-", "a", _fl_data.svr), Alpha("b", "D", "-", "b", _ix_data.trades)]
 
     def keys(edit=None):
         sources.clear()
@@ -247,13 +250,13 @@ def test_the_code_of_a_result_is_that_of_its_module_and_of_the_scoring(monkeypat
             f = tmp_path / "edited.py"
             f.write_text(real(edit).read_text(encoding="utf-8") + "\nX_ = 1\n", encoding="utf-8")
             monkeypatch.setattr(sources, "module_file", lambda m: f if m == edit else real(m))
-        out = [library.code_key(library.get(n)) for n in names]
+        out = [library.code_key(a) for a in both]
         monkeypatch.setattr(sources, "module_file", real)
         sources.clear()
         return out
 
-    was, own = keys(), library.module_of(library.get(names[0]))
-    assert own == "veyra.research.alphas.r2.alternative"
+    was, own = keys(), library.module_of(both[0])
+    assert own == "veyra.research.alphas.dx._fl_data"
     after = keys(own)
     assert after[0] != was[0] and after[1] == was[1]  # another idea is not run again
     for shared in ("ops", "evaluate", "fast_kernels"):

@@ -1,4 +1,4 @@
-"""Builders for the similarity relationship alphas (``rx/sim.py``): 10-K text similarity
+"""Builders of the similarity tables: 10-K text similarity
 and pseudo-conglomerates (docs/research_ideas.md B5, B9, B10).
 
 - :func:`build_text_edges` - point-in-time 10-K text-similarity edges. Item 1 (business),

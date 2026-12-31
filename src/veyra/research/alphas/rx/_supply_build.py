@@ -1,4 +1,4 @@
-"""Point-in-time supply-chain graph from filing text (builder for ``rx/supply.py``).
+"""Point-in-time supply-chain graph from filing text.
 
 **Why.** The stored ``customer`` graph (``veyra.links.customers``) only holds 10%-customer
 disclosures: ~2,700 edges, about one universe name a day with a peer. Filings name many more

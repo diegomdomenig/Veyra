@@ -1,4 +1,4 @@
-"""Builders for the common-ownership ("own") relationship alphas (rx/own.py, idea B12).
+"""Builders of the common-ownership ("own") tables (idea B12).
 
 **Positions cache.** :func:`build_positions` stacks the two 13F eras, text filings for report
 quarters up to 2013-Q1 (``holdings13f_text``) and the XML data sets from 2013-Q2

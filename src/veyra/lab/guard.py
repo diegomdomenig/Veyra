@@ -58,9 +58,8 @@ IMPORTS = {
 CLOSED = (  # evaluation, results, downloads: not an alpha's business
     "veyra.lab", "veyra.cli", "veyra.dashboard", "veyra.ingest", "veyra.massive", "veyra.llm",
     *(f"veyra.research.{m}" for m in (
-        "ahead", "backtest", "combine", "composites", "evaluate", "exec1530", "fast_eval",
-        "fast_kernels", "grid", "leak", "library", "ph", "precision_check", "real_leak", "report",
-        "shared_inputs", "slots", "strategies", "strategy_ml", "strategy_ml_report", "views",
+        "ahead", "backtest", "evaluate", "fast_eval", "fast_kernels", "leak", "library", "ph",
+        "real_leak", "shared_inputs", "slots", "views",
     )),
 )  # fmt: skip
 CALLS = {"open", "eval", "exec", "compile", "__import__", "input", "breakpoint", "exit", "quit",

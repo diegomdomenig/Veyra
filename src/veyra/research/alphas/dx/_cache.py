@@ -1,5 +1,4 @@
-"""Keys of the dx groups' disk caches (``dx_fn``, ``dx_ev``, ``dx_ev2``, ``dx_fl``, ``dx_px``
-under the universe's research directory).
+"""Keys of the dx groups' disk caches (``dx_fl`` under the universe's research directory).
 
 A group's arrays live in ``<ROOT>/<key>/``, and the key hashes:
 
@@ -8,16 +7,14 @@ A group's arrays live in ``<ROOT>/<key>/``, and the key hashes:
   membership), so the 15:30 panel and a rebuilt panel never read another panel's arrays;
 - the tables the builders read (``sources.research_inputs``: fundamentals, filings, insider,
   13F, Benzinga, FINRA, FTD, macro, the universe and identity tables ...);
-- the code of the group's modules and of what they import (``sources.code``), which covers
-  the builders written inline in the alpha modules.
+- the code of the group's modules and of what they import (``sources.code``).
 
 So a rebuilt table, identity re-cut or builder change starts a new folder and the arrays are
 built again on first use. Old folders are not deleted (nor read). Names that already carry a
 version tag (``_v1``) still work; the tag is no longer needed for code changes.
 
-Tables that do not depend on the panel (the FB6 filing measures, 10b5-1 plan dates, L1
-broker edges, the 13F option table, F9 offerings) carry :func:`stamp` or :func:`tag` in
-their file names instead.
+Tables that do not depend on the panel carry :func:`stamp` or :func:`tag` in their file names
+instead.
 """
 
 from __future__ import annotations
@@ -28,14 +25,8 @@ from functools import cache
 from veyra.research import sources
 
 PKG = "veyra.research.alphas.dx"
-# Module-name prefixes of each group (the EV group's cache also holds tx_llm's arrays)
-GROUPS = {
-    "fn": ("_fn_", "fn_"),
-    "ev": ("_ev_", "ev_", "tx_"),
-    "ev2": ("_ev2_", "ev2_"),
-    "fl": ("_fl_", "fl_"),
-    "px": ("_px_", "px_"),
-}
+# Module-name prefixes of each group
+GROUPS = {"fl": ("_fl_", "fl_")}
 
 
 def modules(group: str) -> tuple[str, ...]:

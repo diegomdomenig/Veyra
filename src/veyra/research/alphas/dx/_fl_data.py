@@ -1,5 +1,5 @@
-"""Data panels for the FL group of daily-idea alphas (dx/fl_*.py): short selling, flows,
-ownership and relations ideas from docs/daily_ideas/market_relations.md.
+"""Data panels that the borrow rates and the intraday rules read: short selling (FINRA), the
+tick-trade summary, news counts and the members of the S&P 500.
 
 Every panel is (T, N) on the daily panel's rows (sessions) and columns (securities) and is
 cached as float32 ``.npy`` under ``<research dir>/dx_fl/<key>/`` (``_cache.key``: the panel's
@@ -213,27 +213,63 @@ def news_count(p: Panel, max_tickers: int = 3) -> np.ndarray:
     return cached(p, f"news_n{max_tickers}", f)
 
 
-# --------------------------------------------------------------------------- grids
+# --------------------------------------------------------------------------- short interest
+# FINRA short interest exists from settlement 2017-12-29 only
+
+SI_PATH = config.DATA_DIR / "clean" / "finra" / "short_interest.parquet"
+SI_MAX_AGE = 25  # sessions a report is carried (they come twice a month)
 
 
-def grid(idea: str, cat_id: str, describe: Callable[[object], str], build: Callable,
-         values: tuple, base, tag: str, horizon: str = "", neutral: str = "industry+style",
-         family: str = "D") -> dict[str, tuple]:  # fmt: skip
-    """Register the robustness grid of one idea: ``values`` (short, base, long) of its main
-    parameter x transform {rank, z}. ``build(p, c, v)`` returns the raw score for value v.
-    The base cell (``base`` with rank) is ``dx_<idea>``; the others are
-    ``dx_<idea>__<tag><v>_<transform>``. Returns {alpha name: (value, transform)}."""
-    from veyra.research.alphas.base import alpha
+def short_interest(p, c) -> np.ndarray:
+    """(T, N) latest short interest (shares) known at t, carried at most ``SI_MAX_AGE``
+    sessions; several symbols of one security summed."""
 
-    out = {}
-    for v in values:
-        for tf in ("rank", "z"):
-            name = f"dx_{idea}" if (v == base and tf == "rank") else f"dx_{idea}__{tag}{v}_{tf}"
+    def f():
+        last = p.dates[-1].astype("datetime64[D]").item()
+        d = (pl.read_parquet(SI_PATH, columns=["security_id", "known", "short_interest"])
+             .filter(pl.col("security_id").is_not_null() & (pl.col("known") <= last))
+             .with_columns(pl.col("short_interest").cast(pl.Float64)))  # fmt: skip
+        a = lay(p, d, ["short_interest"], "known", agg="sum")["short_interest"]
+        return ops.ffill(a, limit=SI_MAX_AGE)
 
-            def fn(p, c, v=v):
-                return build(p, c, v)
+    return c.get("fl_si", lambda: cached(p, "short_interest", f))
 
-            alpha(name, family, cat_id, f"{describe(v)} [{tag}={v}, {tf}]", neutral=neutral,
-                  horizon=horizon, transform=tf)(fn)  # fmt: skip
-            out[name] = (v, tf)
-    return out
+
+# --------------------------------------------------------------------------- S&P 500
+
+SP500 = config.DATA_DIR / "clean" / "sec" / "events_sp500.parquet"
+
+
+def sp500_members_pit(dates: np.ndarray, ids: list[str], mcap: np.ndarray,
+                      size: int = 500, among: np.ndarray | None = None) -> np.ndarray:  # fmt: skip
+    """(T, N) point-in-time S&P 500 membership estimate: a security's status at t is that of
+    its latest change *public* by t (add -> in, delete -> out, from the earlier of the
+    ``known`` and ``effective`` sessions); securities with no change public yet are filled
+    by market cap at t up to ``size`` members. Unlike ``r2_flows.sp500_members`` (which sets
+    the status before a security's first change from that change, i.e. knows which names
+    will be added later), nothing after t is used. ``among`` (T, N): only these cells count (the
+    universe of the day: a column that joins it later does not exist yet)."""
+    e = pl.read_parquet(SP500).filter(pl.col("security_id").is_not_null())
+    e = e.with_columns(pl.min_horizontal(pl.col("known").fill_null(pl.col("effective")),
+                                         pl.col("effective")).alias("d")).sort("d")  # fmt: skip
+    pos = {s: i for i, s in enumerate(ids)}
+    T, N = len(dates), len(ids)
+    status = np.full((T, N), -1, np.int8)  # -1 no public change yet, 0 out, 1 in
+    for r in e.iter_rows(named=True):
+        j = pos.get(r["security_id"])
+        if j is None or r["d"] is None:
+            continue
+        k = np.searchsorted(dates, np.datetime64(r["d"], "D"))
+        status[k:, j] = 1 if r["action"] == "add" else 0
+    if among is not None:
+        mcap = np.where(among, mcap, np.nan)
+        status[~among] = 0
+    mem = status == 1
+    for t in range(T):
+        need = size - int(mem[t].sum())
+        if need <= 0:
+            continue
+        cand = np.where((status[t] == -1) & np.isfinite(mcap[t]), mcap[t], -np.inf)
+        top = np.argsort(-cand)[:need]
+        mem[t, top[np.isfinite(cand[top])]] = True
+    return mem

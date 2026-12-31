@@ -90,3 +90,15 @@ def _research_logs_in_tmp(tmp_path_factory, monkeypatch):
     d = tmp_path_factory.mktemp("research_logs")
     monkeypatch.setattr(views, "PATH", d / "cf_views.jsonl")
     monkeypatch.setattr(slots, "LOCK_DIR", d / "locks")
+
+
+@pytest.fixture
+def toys(monkeypatch):
+    """Three registered alphas: the library itself holds none until new ones are written."""
+    from veyra.research.alphas import REGISTRY, Alpha
+
+    names = ["toy_a", "toy_b", "toy_c"]
+    for k, n in enumerate(names):
+        a = Alpha(n, "F", "-", "a toy", lambda p, c, k=k: -c.lr * (k + 1), neutral="industry")
+        monkeypatch.setitem(REGISTRY, n, a)
+    return names

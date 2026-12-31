@@ -13,9 +13,7 @@ from veyra.research import sources
 from veyra.research.alphas import rx
 from veyra.research.alphas.base import Ctx
 from veyra.research.alphas.dx import _cache as K
-from veyra.research.alphas.dx import _ev_common as E
-from veyra.research.alphas.dx import _fn_data as FN
-from veyra.research.alphas.dx import _px_util as U
+from veyra.research.alphas.dx import _fl_data as FL
 from veyra.research.alphas.rx import _own_build
 from veyra.research.panel import Panel
 
@@ -86,11 +84,11 @@ def test_code_ignores_comments_docstrings_and_layout():
 
 
 def test_code_closure_follows_every_import():
-    mods = sources.closure(("veyra.research.alphas.dx._fl_own",))
-    for m in ("veyra.research.alphas.dx._fl_own", "veyra.research.alphas.dx._fl_data",
-              "veyra.research.alphas.rx._own_build", "veyra.research.alphas.rx",
-              "veyra.links.ownership", "veyra.research.ops"):  # fmt: skip
+    mods = sources.closure(("veyra.research.alphas.rx._own_build",))
+    for m in ("veyra.research.alphas.rx._own_build", "veyra.research.alphas.rx",
+              "veyra.links.ownership"):  # fmt: skip
         assert m in mods, m
+    assert "veyra.research.ops" in sources.closure(("veyra.research.alphas.dx._fl_data",))
     assert "veyra.config" not in mods and "veyra.research.panel" not in mods
     for m in ("veyra.links.common", "veyra.clean.identity", "veyra.sec.filings"):
         assert m in mods, m  # imported by what the builders import
@@ -160,18 +158,18 @@ def test_a_table_another_worker_has_open_stays(tmp_path, monkeypatch):
         sources.write_table(pl.DataFrame({"a": [2]}), tmp_path / "y" / "t.parquet")
     refuse.clear()
     monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
-    monkeypatch.setattr(FN, "ROOT", tmp_path / "dx_fn")
+    monkeypatch.setattr(FL, "ROOT", tmp_path / "dx_fl")
     p = _panel()
 
     def build():  # another worker writes the same table meanwhile and has it open
-        out = FN.ROOT / FN._key(p) / "x.npy"
+        out = FL.ROOT / FL._key(p) / "x.npy"
         out.parent.mkdir(parents=True)
         np.save(out, np.ones((p.T, p.N), np.float32))
         refuse.append(1)
         return np.ones((p.T, p.N))
 
-    assert (FN.cached(p, "x", build) == 1).all()
-    assert [f.name for f in (FN.ROOT / FN._key(p)).iterdir()] == ["x.npy"]
+    assert (FL.cached(p, "x", build) == 1).all()
+    assert [f.name for f in (FL.ROOT / FL._key(p)).iterdir()] == ["x.npy"]
 
 
 def test_the_compiled_operators_are_part_of_every_key(tmp_path, monkeypatch):
@@ -179,25 +177,25 @@ def test_the_compiled_operators_are_part_of_every_key(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
     from veyra.research import derived, evaluate, library, shared_inputs
-    from veyra.research.alphas import get
+    from veyra.research.alphas import Alpha
 
     ops_, fast = "veyra.research.ops", "veyra.research.fast_ops"
     assert sources.WITH[ops_] == (fast,)
     assert fast in sources._parsed(ops_)[1]  # (found by whatever follows plain imports)
     for g in K.GROUPS:
         assert ops_ not in sources.closure(K.modules(g)) or fast in sources.closure(K.modules(g))
-    assert fast in sources.closure(("veyra.research.alphas.rx.sim",))
+    module = frozenset({"veyra.research.alphas.dx._fl_data"})
+    assert fast in sources.closure(tuple(module))
     p = _panel()
     ctx = SimpleNamespace(p=p, start_row=0)
-    a = get("rx_sim_txt_rev1_vs")
-    module = frozenset({"veyra.research.alphas.rx.sim"})
+    a = Alpha("t_x", "D", "-", "t", FL.lag_known)
 
     def keys():
         sources.clear()
         evaluate._MODULE_SRC.clear()
         shared_inputs._module.cache_clear()
         shared_inputs._code.cache_clear()
-        return (sources.code(("veyra.research.alphas.rx.sim",)), derived.signature(ctx),
+        return (sources.code(tuple(module)), derived.signature(ctx),
                 library.leak_key(a), shared_inputs._code(module).hash)  # fmt: skip
 
     monkeypatch.setattr(shared_inputs, "ROOT", tmp_path / "shared")
@@ -212,14 +210,6 @@ def test_the_compiled_operators_are_part_of_every_key(tmp_path, monkeypatch):
     assert all(x != y for x, y in zip(before, after, strict=True)), (before, after)
 
 
-def test_every_group_hashes_its_own_modules():
-    for g in K.GROUPS:
-        mods = K.modules(g)
-        assert mods and all(m.rsplit(".", 1)[1].startswith(K.GROUPS[g]) for m in mods)
-    assert "veyra.research.alphas.dx.tx_llm" in K.modules("ev")  # writes into dx_ev
-    assert not set(K.modules("ev")) & set(K.modules("ev2"))
-
-
 def test_panel_tag_tells_the_close_and_1530_panels_apart():
     p = _panel()
     same = replace(p, ret=p.ret.copy(), close=p.close.copy())
@@ -227,9 +217,8 @@ def test_panel_tag_tells_the_close_and_1530_panels_apart():
     assert sources.panel_tag(p) == sources.panel_tag(same)
     assert sources.panel_tag(q) != sources.panel_tag(p)
     assert sources.panel_tag(replace(p, member=~p.member)) != sources.panel_tag(p)
-    assert K.key(p, "ev") != K.key(q, "ev")
-    assert K.key(p, "ev") != K.key(p, "ev2")
-    assert U.panel_key(p, 1) != U.panel_key(p, 2)
+    assert K.key(p, "fl") != K.key(q, "fl")
+    assert K.key(p, "fl", 1) != K.key(p, "fl", 2)
 
 
 # --------------------------------------------------------------------------- dx
@@ -237,8 +226,7 @@ def test_panel_tag_tells_the_close_and_1530_panels_apart():
 
 def test_dx_cache_rebuilds_when_a_table_changes(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
-    monkeypatch.setattr(FN, "ROOT", tmp_path / "dx_fn")
-    monkeypatch.setattr(E, "ROOT", tmp_path / "dx_ev")
+    monkeypatch.setattr(FL, "ROOT", tmp_path / "dx_fl")
     _touch(tmp_path / "data/clean/sec/fundamentals.parquet")
     p = _panel()
     calls = []
@@ -247,19 +235,19 @@ def test_dx_cache_rebuilds_when_a_table_changes(tmp_path, monkeypatch):
         calls.append(1)
         return np.ones((p.T, p.N))
 
-    FN.cached(p, "x", build)
-    FN.cached(p, "x", build)
+    FL.cached(p, "x", build)
+    FL.cached(p, "x", build)
     assert len(calls) == 1  # read back
-    first = FN.ROOT / FN._key(p)
+    first = FL.ROOT / FL._key(p)
     # a rebuilt fundamentals table: a new folder, built again; the old one is left
     _touch(tmp_path / "data/clean/sec/fundamentals.parquet", b"rebuilt table")
     K.clear()
-    FN.cached(p, "x", build)
-    assert len(calls) == 2 and first.exists() and FN.ROOT / FN._key(p) != first
+    FL.cached(p, "x", build)
+    assert len(calls) == 2 and first.exists() and FL.ROOT / FL._key(p) != first
     # the 15:30 panel (other prices) never reads the close panel's arrays
     q = replace(p, close=p.close * np.float32(1.01))
-    E.cached(p, "y", build)
-    E.cached(q, "y", build)
+    FL.cached(p, "y", build)
+    FL.cached(q, "y", build)
     assert len(calls) == 4
 
 
@@ -393,8 +381,7 @@ def test_a_changed_share_split_renews_the_alphas_that_use_them(tmp_path, monkeyp
     users = [f"{alphas}{f.relative_to(d).with_suffix('').as_posix().replace('/', '.')}"
              for d in [sources.PKG_DIR / "research" / "alphas"] for f in d.rglob("*.py")
              if "share_splits" in f.read_text(encoding="utf-8")]  # fmt: skip
-    assert len(users) >= 5
-    for m in users:
+    for m in [*users, f"{alphas}rx._own_build"]:
         assert "veyra.sec.caps" in sources.closure((m,)), m
         assert "veyra.sec.caps" in si._code(frozenset({m})).modules, m
     share_splits = panel.share_splits
@@ -418,19 +405,18 @@ def test_a_changed_share_split_renews_the_alphas_that_use_them(tmp_path, monkeyp
 
 
 def test_a_changed_rule_of_the_market_caps_renews_every_table_with_caps(monkeypatch):
-    """``sec.caps``: fund's folder, the derived arrays, the dx, ix and rx folders, the store."""
+    """``sec.caps``: fund's folder, the derived arrays, the 13F positions, the store."""
     from veyra.research import derived, fund
     from veyra.research import shared_inputs as si
 
     p = _panel()
     ctx = Ctx(p, fund={})
-    store = si._code(frozenset({"veyra.research.alphas.fundamental"}))
+    store = si._code(frozenset({"veyra.research.alphas.dx._fl_data"}))
     assert set(sources.CAPS) <= set(store.modules)
     own = "veyra.research.alphas.rx._own_build"
     names = lambda: {  # noqa: E731
         "fund": fund._dir(p).name, "derived": derived.signature(ctx),
         "own": sources.code((own,)),
-        **{g: sources.code(K.modules(g)) for g in ("fn", "ev", "ev2", "fl", "px")},
     }  # fmt: skip
     before = names()
     real = sources._parsed

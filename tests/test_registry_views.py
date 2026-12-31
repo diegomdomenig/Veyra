@@ -19,7 +19,7 @@ import numpy as np
 import polars as pl
 import pytest
 
-from veyra.research import combine, evaluate, fund, library, relations, slots, views
+from veyra.research import evaluate, fund, library, relations, slots, views
 from veyra.research.alphas import Alpha, Ctx
 from veyra.research.panel import Panel
 
@@ -137,18 +137,6 @@ def test_log_screen_appends_atomically(tmp_path, monkeypatch):
     assert out["alpha"].to_list() == ["b"]
     assert pl.read_parquet(relations.SCREENS_PATH)["alpha"].to_list() == ["a", "b"]
     assert len(calls) == 2
-
-
-def test_combiner_trial_is_appended_atomically_and_logged(registry):
-    d = np.arange(np.datetime64("2021-12-01"), np.datetime64("2022-02-01")).astype(
-        "datetime64[D]")  # fmt: skip
-    s = {"sharpe_net_model": 1.0, "sharpe_gross": 2.0, "turnover": 0.1, "_pnl": {"date": d}}
-    combine._record("combiner_opt_h1_k0.2", {"horizon": 1}, "is", s)
-    combine._record("combiner_opt_h1_k0.5", {"horizon": 1}, "is", s)
-    assert pl.read_parquet(evaluate.RUNS_PATH).height == 2
-    v = views.load()
-    assert v["source"].to_list() == ["combine", "combine"]
-    assert v["cf_years"][0].to_list() == [2022]
 
 
 # --------------------------------------------------------------------------- cf views

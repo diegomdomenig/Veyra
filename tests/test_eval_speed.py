@@ -336,7 +336,7 @@ def test_ewm_rows_and_weights_rows_match_the_full_arrays():
 
 
 def test_scores_are_stored_compactly_and_read_back(tmp_path):
-    from veyra.research import combine, library
+    from veyra.research import library
 
     p = _univ_panel()
     ctx = Ctx(p, fund=_fund(p), start_row=25)
@@ -351,8 +351,8 @@ def test_scores_are_stored_compactly_and_read_back(tmp_path):
     np.save(tmp_path / "b.npy", x.astype(np.float32))  # the old format still reads
     np.testing.assert_array_equal(library.load_score("b", slice(30, 60), tmp_path),
                                   x[30:60].astype(np.float32))  # fmt: skip
-    za = combine.load_scores(["a", "b"], ctx.univ, 30, 120, tmp_path)
-    np.testing.assert_array_equal(za[0], za[1])
+    a, b = (library.load_score(n, slice(30, 120), tmp_path) for n in "ab")
+    np.testing.assert_array_equal(a, b)
     with pytest.raises(FileNotFoundError):
         library.load_score("c", scores_dir=tmp_path)
 

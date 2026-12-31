@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from veyra.research.alphas.dx.fl_events import sp500_members_pit
+from veyra.research.alphas.dx._fl_data import sp500_members_pit
 
 from . import Spec, Variant, at, extremes, partial, ratio, sides
 from ._macro import last_ext, only

@@ -9,7 +9,7 @@ import numpy as np
 import polars as pl
 
 from veyra import config
-from veyra.research.alphas.dx.fl_events import sp500_members_pit
+from veyra.research.alphas.dx._fl_data import sp500_members_pit
 from veyra.research.intraday import calendar as CAL
 from veyra.research.intraday import r3
 from veyra.research.intraday import r3_data as RD

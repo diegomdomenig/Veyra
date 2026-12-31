@@ -247,20 +247,3 @@ def test_nothing_known_later_changes_an_earlier_verdict():
                      split=np.where(np.arange(T)[:, None] < cut, kw["split"], 1.0))  # fmt: skip
         for a, b in zip(full, early, strict=True):
             np.testing.assert_array_equal(a[:cut], b[:cut])
-
-
-def test_a_spin_off_is_no_issuance():
-    """Hewlett-Packard, 2015-11-02: the price fell by the factor 2.2 and the share count stayed."""
-    from types import SimpleNamespace
-
-    from veyra.research.alphas.fundamental import net_issuance
-
-    n = 300
-    close = np.where(np.arange(n) < 280, 22.0, 10.0)[:, None] * np.ones((1, 2))
-    split = np.ones((n, 2))
-    split[280] = [2.2, 2.0]  # the second line: a split, two shares for one
-    count = np.where(np.arange(n)[:, None] < 280, 1e9, np.array([[1e9, 2e9]]))
-    p = SimpleNamespace(close=close, split=split, ret=close, ids=["HPQ@1", "X@1"],
-                        dates=np.datetime64("2014-10-01", "D") + np.arange(n))  # fmt: skip
-    got = net_issuance(p, SimpleNamespace(fund=lambda _: count * close))
-    np.testing.assert_allclose(got[-1], 0.0, atol=1e-9)

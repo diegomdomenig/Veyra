@@ -1,6 +1,6 @@
 # Alpha research, round 2 (top 2,000, 2012-2023): ideation prompts
 
-**Status (2026-12-21):** ideation is done (20 catalogues in `ideas/`). The first wave, 157 priority-A theses, is implemented and tested; reports are in `reports/`. A full re-run on the rebuilt data is pending. The intraday round has its own folder, [`intraday3/`](intraday3/testing_rules.md).
+**Status (2026-12-31):** closed. The daily alphas made from these catalogues were deleted, with their reports, for a fresh start (git tag `daily-alphas-final`). The catalogues, cards and briefs stay. The intraday rounds have their own folders, from [`intraday3/`](intraday3/testing_rules.md) on.
 
 This page describes how the ideation was set up on 2026-12-16.
 

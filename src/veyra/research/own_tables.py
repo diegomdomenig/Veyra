@@ -4,20 +4,15 @@
     python -m veyra.research.own_tables --list     the steps, and which are done
     python -m veyra.research.own_tables --only rx_comp rx_supply
 
-The groups dx, rx and ix and some r2 ideas keep tables of their own on the disk, keyed by their
-inputs and their code. Most are built by the first alpha that asks for one: in a run of the library
-that happens in several workers at once, with up to ten GB each. The text graphs of ``rx_comp`` and
-``rx_supply`` are never built by an alpha: their alphas fail until somebody runs the builder.
+The rx builders keep tables of their own on the disk, keyed by their inputs and their code: who owns
+a company, who is like it, who competes with it, who supplies it. The intraday research reads them
+too.
 
 Each step runs in a process of its own. Tables that exist for the present inputs and code are
 kept, so a run that was stopped goes on where it was; a step that is done is not started again
 until an input or the code changes (``own_tables.json`` in the research folder). A step starts when
 the memory it needs is free and is stopped when less than ``FLOOR`` GB are left; it is then tried
 again when there is room (``TRIES`` times).
-
-``own_tables_cover.json`` names a few hundred alphas that together ask for every table the groups
-keep under a panel; the step of a group calls them. An alpha that is missing there costs nothing but
-time: its table is built during the run.
 """
 
 from __future__ import annotations
@@ -34,18 +29,14 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache
-from pathlib import Path
 
 from veyra import config
 from veyra.research import panel, sources
 
 log = logging.getLogger(__name__)
 
-COVER = Path(__file__).with_name("own_tables_cover.json")
 FLOOR = 3.0  # GB of the machine's memory that stay free
 TRIES = 4
-MAX_GB = 5.0  # private memory above which a process that calls alphas is replaced
-AGAIN = 75  # its exit code
 YEARS = range(2004, panel.DEV_END.year + 1)
 
 
@@ -108,68 +99,11 @@ def _supply() -> None:
         B.build_snapshots()
 
 
-def _filing_measures() -> None:
-    from veyra.research.alphas.dx import _ev2_filing
-
-    _ev2_filing.measures()
-
-
-def _plan_dates() -> None:
-    from veyra.research.alphas.dx import _ev2_insider
-
-    _ev2_insider.plan_dates()
-
-
-def _fs88() -> None:
-    from veyra.research.alphas.r2 import fu_structure as F
-
-    F._fs88_switch()
-    F._fs88_switch_in()
-
-
-def _news_tables() -> None:
-    from veyra.research import library
-    from veyra.research.alphas.r2 import analyst_actions, news
-
-    analyst_actions._bz_tables()
-    news._nw73_tab(library._setup()[1])
-
-
-def cover() -> dict[str, list[str]]:
-    """Group -> the alphas whose calls build its tables."""
-    return json.loads(COVER.read_text(encoding="utf-8"))
-
-
-def _calls(group: str) -> None:
-    """Call the group's alphas one after another; what they compute is not kept."""
-    from veyra.research import library
-    from veyra.research.alphas import REGISTRY
-
-    p, ctx, _ = library._setup()
-    keep = ctx.cached_keys()
-    state = State(f"calls {group}")
-    for n in cover()[group]:
-        if n not in REGISTRY or state.done(n):
-            continue
-        t = time.monotonic()
-        try:
-            REGISTRY[n].fn(p, ctx)
-        except Exception as e:  # noqa: BLE001 - its tables are then built in the run, or fail there
-            log.warning("%s failed: %s: %s", n, type(e).__name__, str(e)[:300])
-        else:
-            state.set(n)
-            log.info("%s: %.0f s", n, time.monotonic() - t)
-        ctx.evict(keep)
-        if library.private_gb() > MAX_GB:
-            sys.exit(AGAIN)
-
-
 def _step(name, gb, minutes, what, run, *needs) -> Step:
     return Step(name, gb, minutes, what, run, needs)
 
 
-# Measured one at a time on 2026-12-24: shared to rx_comp, filing_measures, plan_dates;
-# rx_supply in a run beside other work. The others are estimates.
+# Measured one at a time on 2026-12-24; rx_supply in a run beside other work
 STEPS: tuple[Step, ...] = (
     _step("shared", 6, 1, "fundamentals and 15:30 snapshot on the panel, styles, costs", _shared),
     # first: it writes a table in clean/links, which the names of the rx tables follow
@@ -181,12 +115,6 @@ STEPS: tuple[Step, ...] = (
     _step("rx_comp", 3, 15, "competitors named in annual reports", _comp, "market_caps"),
     _step("rx_supply", 3, 75, "customers, suppliers and partners named in filings", _supply,
           "market_caps"),
-    _step("filing_measures", 4, 3, "measures of the company-facts files", _filing_measures),
-    _step("plan_dates", 1, 1, "dates of the insiders' trading plans", _plan_dates),
-    _step("fs88", 5, 12, "items that move to another tag", _fs88),
-    _step("news", 5, 5, "analyst actions and repeated news in the headlines", _news_tables),
-    *(_step(f"calls_{g}", 6, 10, f"tables of the group {g}", lambda g=g: _calls(g), "shared",
-            "rx_own") for g in ("ix", "px", "fn", "ev", "ev2", "fl", "r2")),
 )  # fmt: skip
 
 
@@ -328,8 +256,6 @@ def build(only: list[str] | None = None, child=_child) -> list[str]:
         log.info("%s: %s (about %.0f GB, %.0f minutes)", s.name, s.what, s.gb, s.minutes)
         while True:
             code = _guarded(child(s.name), s.gb)
-            if code == AGAIN:  # it goes on in a new process
-                continue
             tries += 1
             if code is not None or tries == TRIES:
                 break

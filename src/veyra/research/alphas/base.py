@@ -36,8 +36,8 @@ _PRICE_TAGS: dict[int, tuple[np.ndarray, str]] = {}
 
 def price_tag(p: Panel) -> str:
     """Short hash of the panel's closes and returns. A disk cache built from prices must
-    put it in its key: a panel with the same dates and ids but other prices (the 15:30 panel
-    of ``exec1530``) must not read the close panel's files."""
+    put it in its key: a panel with the same dates and ids but other prices (a 15:30
+    panel) must not read the close panel's files."""
     hit = _PRICE_TAGS.get(id(p.close))
     if hit is not None and hit[0] is p.close:
         return hit[1]
@@ -121,17 +121,6 @@ def alpha(
     return deco
 
 
-# Alphas whose P&L is mostly the momentum style factor (correlation 0.6-0.9 with it, R² 0.7-0.9
-# in 2012-2019; see reports/alpha_library.md). They stay registered and evaluated, but only
-# the representative enters combinations, so momentum is not counted eight times. The
-# representative was chosen on in-sample results (best net Sharpe), itself a selection.
-REDUNDANT_OF: dict[str, str] = {
-    n: "mom_id_12m"
-    for n in ("mom_12_1", "mom_resid", "frog", "hi52", "trade_size", "abn_volume",
-              "amihud_chg", "mom_on_12m")
-}  # fmt: skip
-
-
 def get(name: str) -> Alpha:
     if name not in REGISTRY:
         raise KeyError(f"unknown alpha {name!r}; known: {', '.join(sorted(REGISTRY))}")
@@ -208,10 +197,9 @@ class Ctx:
     (``veyra.research.leak.assert_no_same_day_leak`` checks this).
 
     ``style_lag``: sessions by which the evaluator delays the close-based exposures it builds
-    weights from (style exposures for neutralisation, volatility for ``scale="vol"``, the
-    combiner's risk model): a weight for session t is decided at 15:30 of t (decision 1), so it
-    may only use them through t-1. 0 on a panel whose row t is already the 15:30 state
-    (``exec1530.Ctx1530``)."""
+    weights from (style exposures for neutralisation, volatility for ``scale="vol"``):
+    a weight for session t is decided at 15:30 of t (decision 1), so it
+    may only use them through t-1. 0 on a panel whose row t is already the 15:30 state."""
 
     style_lag: int = 1
 

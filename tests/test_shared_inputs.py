@@ -541,14 +541,8 @@ def test_which_modules_need_the_whole_library():
     try:
         for m in si._alpha_modules():
             assert f"{si.ALPHAS}.*" not in si._module(m)[1], m
-        one = si._code(frozenset({f"{si.ALPHAS}.dx.ev2_news"}))
-        assert {"rx_sim_txt_rev1_vs", "rx_fund_rev1_style", "rx_news_rev1_nonews"} <= one.alphas
-        assert {f"{si.ALPHAS}.rx.sim", f"{si.ALPHAS}.rx.fund", f"{si.ALPHAS}.rx.news"} <= (
-            one.modules)  # fmt: skip
-        assert f"{si.ALPHAS}.r2.px_risk" not in one.modules
-        two = si._code(frozenset({f"{si.ALPHAS}.r2.fu_changes"}))
-        assert {"rx_fund_rev1_style", "rx_fund_revmom_fm", "rx_fund_pmom126_k25"} <= two.alphas
-        assert "veyra.research.fast_ops" in two.modules
+        one = si._code(frozenset({f"{si.ALPHAS}.dx._fl_data"}))
+        assert "veyra.research.fast_ops" in one.modules
     finally:
         si._module.cache_clear()
         si._code.cache_clear()
@@ -736,16 +730,14 @@ def test_several_processes_at_once(w):
 
 
 def test_off_unless_enabled(w, monkeypatch):
-    from veyra.research.exec1530 import Ctx1530
-
     w.process()
     c = Ctx(w.p)
     w.toy.plain(w.p, c)
     assert c._store is None and type(c._cache) is dict and not si.ROOT.exists()
     assert si.enable(Ctx(w.p, fund={})) is None
     assert si.enable(Ctx(w.p, snapshot={})) is None
-    lagless = Ctx1530.__new__(Ctx1530)
-    Ctx.__init__(lagless, w.p)
+    lagless = Ctx(w.p)
+    lagless.style_lag = 0  # a panel whose rows end at 15:30
     assert si.enable(lagless) is None
     monkeypatch.setenv(si.ENV, "0")
     assert si.enable(Ctx(w.p)) is None

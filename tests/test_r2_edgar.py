@@ -261,19 +261,12 @@ def test_the_offering_stamp_follows_the_prospectuses_and_their_texts(offerings):
     assert R.offering_stamp() not in (first, second)
 
 
-def test_f9_and_ev2_caches_take_a_new_name_with_new_data(offerings, monkeypatch, tmp_path):
+def test_the_typed_events_are_an_input_of_the_daily_tables(tmp_path):
     from veyra.research import sources
-    from veyra.research.alphas.dx import _cache as K
-    from veyra.research.alphas.dx import fl_events
-
-    offerings(["a"])
-    monkeypatch.setattr(K, "stamp", lambda *_: "code")
-    f9 = fl_events.f9_cache()
-    offerings(["a", "b"])
-    assert fl_events.f9_cache() != f9
 
     typed = "research/r2_edgar/typed_events.parquet"
-    assert typed in sources.research_inputs()  # hashed into every dx group's key, EV2's too
+    assert typed in sources.research_inputs()  # hashed into every dx group's key
     before = sources._files.__wrapped__((typed,), tmp_path)
+    (tmp_path / typed).parent.mkdir(parents=True)
     (tmp_path / typed).write_bytes(b"new")
     assert sources._files.__wrapped__((typed,), tmp_path) != before

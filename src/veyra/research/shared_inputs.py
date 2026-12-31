@@ -2,7 +2,7 @@
 every process that asks for the same thing (docs/lab/design.md).
 
 ``enable(ctx)`` switches it on for one context: ``library._setup`` and the lab's workers do it.
-Everything else (tests, ``exec1530``, the look-ahead checks, the open holdout) computes as before.
+Everything else (tests, the look-ahead checks, the open holdout) computes as before.
 ``VEYRA_SHARED_INPUTS=0`` switches it off everywhere.
 
 **What is stored.** A result of plain arrays (an array, or tuples, lists and dicts of them) whose
@@ -1090,7 +1090,7 @@ def enable(ctx) -> Store | None:
     """Let ``ctx.get`` use the store. Call it before anything is read through the context.
     A context without a bound on its memory gets one (``CTX_BYTES``): what goes is mapped or
     computed again when asked for. None (and nothing changes) when it is switched off, the holdout is open or the context is
-    not the plain one of the cached panel (given fundamentals or snapshot, ``exec1530``)."""
+    not the plain one of the cached panel (given fundamentals or snapshot, a 15:30 panel)."""
     if not on() or ctx._fund is not None or ctx._snapshot is not None or ctx.style_lag != 1:
         return None
     if ctx.max_bytes is None:

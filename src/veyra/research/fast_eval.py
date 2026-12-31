@@ -55,9 +55,7 @@ class Engine:
         end, so that ``self.x`` can be stored (``packed_score``). No statistic reads the rows
         after the window."""
         if ctx.p is not p:
-            raise ValueError(
-                "the engine needs one panel for scores and returns (exec1530: evaluate)"
-            )
+            raise ValueError("the engine needs one panel for scores and returns")
         if threads:
             numba.set_num_threads(min(threads, numba.config.NUMBA_NUM_THREADS))
         self.p, self.ctx, self.window = p, ctx, window

@@ -173,7 +173,7 @@ The owner's decisions on 2026-12-19, after the first wave:
   - Search the settings in-sample with walk-forward validation (a grid or similar).
   - Prefer a region where nudging any setting up or down changes performance little, over a sharp best point.
   - No hard-coded selection rule: either the results go to the owner, who chooses, or the agent judges from all the evidence and says why.
-- **Strategy 1** (`strategy1_features.md`) is a pipeline test on the owner's 35 alphas at a $10M fund size. It is not for trading.
+- **Strategy 1** (deleted on 2026-12-31, git tag `daily-alphas-final`) is a pipeline test on the owner's 35 alphas at a $10M fund size. It is not for trading.
 - **Strategy 1 plan (owner, 2026-12-19, before the overnight run).**
   - **One look at 2024-26, covering three strategies.** The coordinator picks every setting from the 2012-2023 walk-forward and writes it down. Then 2024-26 is opened once for three frozen strategies on the same alphas: XGBoost (with LightGBM alongside), an equal-weight average and a linear combination. No tuning after the look.
   - **Coverage check first.** An alpha whose 2024-26 coverage breaks down is dropped from all three strategies before the look. Coverage means names per month only; no returns are read.

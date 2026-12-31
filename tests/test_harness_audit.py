@@ -15,7 +15,7 @@ import polars as pl
 import pytest
 
 from veyra import config
-from veyra.research import combine, costs, evaluate, fund, ops
+from veyra.research import costs, evaluate, fund, ops
 from veyra.research.alphas import Alpha, Ctx
 from veyra.research.panel import Panel
 
@@ -48,25 +48,6 @@ def _changed_at(p: Panel, t: int) -> Panel:
 # --------------------------------------------------------------------------- close of t
 
 
-def test_forecast_ignores_the_close_of_its_row():
-    """The forecast of row t (decided at 15:30 of t) does not move when the return of t,
-    which closes at t, changes: before 2026-12-17 the coefficients known at t used it."""
-    rng = np.random.default_rng(3)
-    K, R, N = 2, 260, 150
-    Z = rng.normal(size=(K, R, N)).astype(np.float32)
-    ret = 0.002 * np.vstack([np.zeros((1, N)), Z[0, :-1]]) + rng.normal(0, 0.02, (R, N))
-    univ, sus = np.ones((R, N), bool), np.zeros((R, N), bool)
-    sic = rng.integers(0, 5, size=(R, N)).astype(np.int16)
-    cfg = combine.Config(horizon=3, coef_halflife=50, min_obs=30)
-    t = 200
-    f, _ = combine.forecast(Z, combine.target(ret, sus, univ, sic, 3, R - 1), univ, cfg)
-    ret2 = ret.copy()
-    ret2[t:] = rng.normal(0, 0.5, ret2[t:].shape)
-    f2, _ = combine.forecast(Z, combine.target(ret2, sus, univ, sic, 3, R - 1), univ, cfg)
-    np.testing.assert_array_equal(f[: t + 1], f2[: t + 1])
-    assert not np.allclose(f[t + 1 :], f2[t + 1 :])
-
-
 def test_cost_model_uses_the_previous_session():
     p = _panel()
     t = 250
@@ -77,14 +58,13 @@ def test_cost_model_uses_the_previous_session():
         assert not np.allclose(a[k][t + 1], b[k][t + 1]), k
 
 
-def test_inverse_vol_and_combiner_variance_use_the_previous_session():
+def test_inverse_vol_uses_the_previous_session():
     p = _panel()
     t = 250
     p2 = _changed_at(p, t)
-    for f in (evaluate.inverse_vol, combine.variance):
-        a, b = f(Ctx(p, fund={})), f(Ctx(p2, fund={}))
-        np.testing.assert_array_equal(a[: t + 1], b[: t + 1], err_msg=f.__name__)
-        assert not np.allclose(a[t + 1], b[t + 1], equal_nan=True), f.__name__
+    a, b = (evaluate.inverse_vol(Ctx(x, fund={})) for x in (p, p2))
+    np.testing.assert_array_equal(a[: t + 1], b[: t + 1])
+    assert not np.allclose(a[t + 1], b[t + 1], equal_nan=True)
 
 
 # --------------------------------------------------------------------------- EWMA gaps
