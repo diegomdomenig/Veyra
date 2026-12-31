@@ -1,6 +1,6 @@
 # Holdout (2024-2026) access and correction log
 
-Every time research code or an agent reads or changes anything dated 2024-01-01 or later, one entry here. Strategy runs on the holdout are also logged by `veyra.research.strategies` in `reports/holdout_log_2024_u2000.md`.
+Every time research code or an agent reads or changes anything dated 2024-01-01 or later, one entry here. The daily strategies' runs are also in `reports/holdout/holdout_log_2024_u2000.md`; their code and documents, named in some entries below, were deleted on 2026-12-31 (git tag `daily-alphas-final`).
 
 | date | what | data touched | returns or results seen? | approved by |
 |---|---|---|---|---|

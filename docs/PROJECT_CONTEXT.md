@@ -88,7 +88,7 @@ These are documented in `README.md` ("limitations") and `reports/data_quality.md
   - **Holdout 2022-2026**: sealed in code until strategies were final; opened 2026-12-14 in a separate data area for three frozen strategies, each run once and logged (`reports/holdout/holdout_log.md`).
 
   The sealing is enforced by a guard module (`src/veyra/research/ph.py`) that refuses to read later dates. The log of every pseudo-holdout run is public in the repo: `reports/pseudo_holdout_log.md`.
-- **Every trial counts.** The registry records every alpha configuration tested (over 11,000 configurations × smoothing settings). That count feeds a deflated Sharpe ratio, which asks whether the best result beats what luck alone would give after that many tries.
+- **Every trial counts.** The registry records every alpha configuration tested. It was emptied with the old daily alphas on 2026-12-31 and starts again at zero; until then it held 103,408 evaluations on the top 2,000 stocks and 13,971 on the top 1,000, all windows and smoothing settings together. New daily alphas are found on the same years, so those earlier tries should be kept in mind beside the new count. The count feeds a deflated Sharpe ratio, which asks whether the best result beats what luck alone would give after that many tries.
 - **Robustness grids instead of best cells.** Each idea is tested on a small pre-declared grid: 3 parameter values × 2 transforms. It is judged on the **median** cell, with verdicts promising / robust / spiky / weak / dead. One lucky setting doesn't make an idea.
 - **Realistic trading.**
   - Signals are computed at **15:30** and traded into the close (15:30-16:00 VWAP plus the closing auction), so there is no same-close look-ahead.
@@ -421,7 +421,7 @@ Overstating the numbers would undercut that. Don't describe the strategies as pr
 | Holdout sealing | `src/veyra/research/ph.py`, `panel.py` |
 | Intraday research | `reports/intraday/summary.md`, `reports/intraday/finalists.md`; round 3: `docs/alpha_research/intraday3/summary_2012_2021.md`, `summary_second_batch.md`, `check_2022_2023.md`, `check2_2022_2023.md`, `book_2012_2023.md` |
 | LLM experiments | `reports/intraday/jev_news.md` |
-| Pseudo-holdout runs and diagnosis | `reports/pseudo_holdout_log.md`, `reports/pseudo_holdout/` |
+| Pseudo-holdout runs | `reports/pseudo_holdout_log.md`, `reports/pseudo_holdout/` |
 | Holdout runs and how the 2022-26 data was built | `reports/holdout/holdout_log.md`, `reports/holdout/` (incl. `data_build.md`) |
 
 ## 11. Glossary

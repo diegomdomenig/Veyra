@@ -252,7 +252,7 @@ and reports, for a fresh start; the git tag `daily-alphas-final` has them. The e
 ```sh
 uv run veyra alpha list                       # registered alphas, by family
 uv run veyra alpha eval                       # every alpha on 2012-2021 -> reports/alphas/ex/*.md
-uv run veyra alpha eval rev_5d mom_12_1       # selected alphas
+uv run veyra alpha eval <name> <name>         # selected alphas
 uv run veyra alpha report                     # reports/alpha_library_ex.md from the registry
 uv run veyra alpha eval --variant vol         # volatility-scaled positions -> reports/alpha_library_vol_ex.md
 uv run veyra alpha eval --variant plain       # industry-neutral only -> reports/alpha_library_plain_ex.md

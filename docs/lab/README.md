@@ -7,7 +7,7 @@ You write an idea as a small Python file, send it, and read the answer. A result
 Ideas are judged on **2012 to 2021 only**. The years **2022-2023 are kept for later checks and 2024-2026 for the final test**. Whoever has seen a result from these years can no longer have an unbiased idea, so don't look at them, not even by accident. Don't open:
 
 - `live_trading/`, `reports/`, `docs/PROJECT_CONTEXT.md`, `docs/audit_2026-12-23.md`
-- in `docs/alpha_research/`: `decisions.md`, `holdout_log.md`, `strategy1_holdout_result.md`, and every file with `check_`, `results`, `book`, `judged`, `checked`, `summary_second_batch` or `merge` in its name, in the folders below too
+- in `docs/alpha_research/`: `decisions.md`, `holdout_log.md`, and every file with `check_`, `results`, `book`, `judged`, `checked`, `summary_second_batch` or `merge` in its name, in the folders below too
 - in `data/`: `live`, `ho_root`, `ho_book`, any folder `registry`, `scores`, `strategies` or `strategy1`, and under `research/intraday` everything named `runs`, `book`, `judged`, `checked`, `early` or `ph`
 - the git history (commit messages report results)
 - in any table: rows with window `cf`, `is` or later, and rows dated after 2021-12-31
