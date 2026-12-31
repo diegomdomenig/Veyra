@@ -29,7 +29,6 @@
   list such as ``"beta,size"``. Each variant gets its own ``reports/alpha_library_<v>.md``,
   comparing every alpha with its default version; the main report compares the default with
   the plain variant.
-- Combinations leave out alphas listed in ``REDUNDANT_OF`` (near-copies of momentum).
 - Two-way evaluation (``evaluate.neutral_pair``): ``run(two_way=...)`` also evaluates each
   alpha under its other neutralisation (industry-only beside style-neutral, or the reverse
   for a style thesis) and records both under the alpha's own name; by default only for
@@ -37,7 +36,7 @@
   (``evaluate.style_split``).
 
 Alphas are evaluated in-sample only (``"ex"``, ``"cf"`` or ``"is"``); the holdout is for frozen
-strategies (``veyra.research.strategies``). Every evaluation, and the report of ``is``, that
+strategies. Every evaluation, and the report of ``is``, that
 shows 2022-2023 results is logged as a confirmation view (``veyra.research.views``).
 """
 
@@ -64,8 +63,7 @@ import polars as pl
 
 from veyra import config
 from veyra.research import evaluate, ops, panel, risk, stats, views
-from veyra.research.alphas import REDUNDANT_OF, REGISTRY, Alpha, Ctx, get
-from veyra.research.not_tradable import READS_FUTURE, not_point_in_time
+from veyra.research.alphas import REGISTRY, Alpha, Ctx, get
 
 log = logging.getLogger(__name__)
 
@@ -174,8 +172,8 @@ def save_packed_score(name: str, x: np.ndarray, lay, ctx: Ctx, scores_dir=None) 
 
 
 def save_score(name: str, x: np.ndarray, ctx: Ctx, scores_dir=None) -> None:
-    """Store a prepared score compactly: from ``ctx.start_row`` (the first row any window or
-    the combiner reads) to the last row, only the universe's names (and any other finite
+    """Store a prepared score compactly: from ``ctx.start_row`` (the first row any window
+    reads) to the last row, only the universe's names (and any other finite
     value), as float32, compressed, with the hash of the panel's securities (``ids_hash``)
     and the current panel's stamp (``evaluate.current_panel``). ``load_score`` gives it
     back. Replaces a full ``.npy`` of the same name written before 2026-12-17."""
@@ -195,7 +193,7 @@ def load_score(
 ) -> np.ndarray:  # fmt: skip
     """(rows, N) float32 prepared score of ``name`` (all rows by default), NaN where none is
     stored. Reads the compact ``.npz`` of ``save_score`` or a full ``.npy`` (the format before
-    2026-12-17, still written by ``exec1530``).
+    2026-12-17).
 
     ``ids`` (the panel's securities) and ``shape`` (its (T, N)) check that the score was built
     on that panel: ``StaleScore`` when the stored shape differs, or when the stored ids hash
@@ -1452,22 +1450,10 @@ def report(window: str = "ex", v: str | None = None, all_panels: bool = False) -
         default = [n.removesuffix(sfx) for n in names]
         L += _comparison(all_summ, window, default, v, "default", v, swap=True)
 
-    early = {n: why for n in names if (why := not_point_in_time(n.removesuffix(sfx)))}
-    if early:
-        L += ["", "## Not point in time", ""]
-        L += [f"- `{n}`: {why}." for n, why in sorted(early.items())]
-
-    # combinations: one representative per redundant cluster, nothing that reads the future
-    names = [n for n in names if n.removesuffix(sfx) not in {*REDUNDANT_OF, *READS_FUTURE}]
-    keep = [i for i, n in enumerate(gross.select(pl.exclude("date")).columns) if n in names]
-    G, N = G[:, keep], N[:, keep]
     pos = [n for n in names if summ.filter(pl.col("alpha") == n)["ic_t_nw"][0] > 2]
     L += [
         "",
         "## Combinations (equal weight, in-sample selection where noted)",
-        "",
-        f"Momentum near-copies are left out ({', '.join(sorted(REDUNDANT_OF))}); "
-        f"{sorted(set(REDUNDANT_OF.values()))[0]} represents them.",
         "",
         "| combination | names | Sharpe gross | Sharpe net |",
         "|---|---|---|---|",

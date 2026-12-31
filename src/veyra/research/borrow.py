@@ -2,8 +2,7 @@
 
 - **Threshold list.** A name on a Reg SHO threshold list (``veyra.finra.threshold``) known at
   the decision of session t may not be shorted anew or shorted more that session: its weight
-  is floored at min(its drifted previous weight, 0) (``no_new_shorts``; the optimiser applies
-  the same floor inside its solve, ``combine.Inputs.no_short``). The list dated D is
+  is floored at min(its drifted previous weight, 0) (``no_new_shorts``). The list dated D is
   generated after the close of D and ``known`` from the next session, which is when it binds.
 - **Borrow fee**, a year on the short value: ``GC_RATE`` normally, ``HTB_RATE`` for a name
   whose latest FINRA short interest known at t is at least ``HTB_SIR`` of the shares

@@ -730,16 +730,14 @@ def test_several_processes_at_once(w):
 
 
 def test_off_unless_enabled(w, monkeypatch):
-    from veyra.research.exec1530 import Ctx1530
-
     w.process()
     c = Ctx(w.p)
     w.toy.plain(w.p, c)
     assert c._store is None and type(c._cache) is dict and not si.ROOT.exists()
     assert si.enable(Ctx(w.p, fund={})) is None
     assert si.enable(Ctx(w.p, snapshot={})) is None
-    lagless = Ctx1530.__new__(Ctx1530)
-    Ctx.__init__(lagless, w.p)
+    lagless = Ctx(w.p)
+    lagless.style_lag = 0  # a panel whose rows end at 15:30
     assert si.enable(lagless) is None
     monkeypatch.setenv(si.ENV, "0")
     assert si.enable(Ctx(w.p)) is None

@@ -301,28 +301,3 @@ def test_a_short_panel_is_an_error():
     p, snap, fd = leak.synthetic(T=400, N=10)
     with pytest.raises(AssertionError, match="too short"):
         leak.assert_lookback_cap(_rev20, p, snap, fd)
-
-
-# --------------------------------------------------------------------------- the rebuild check
-
-
-def test_precision_check_table_separates_start_and_precision(tmp_path, monkeypatch):
-    import json
-
-    from veyra.research import precision_check as pc
-
-    monkeypatch.setattr(pc, "out_dir", lambda: tmp_path)
-    st = {"sharpe_gross_h0": 1.0, "sharpe_gross_best": 1.2, "ic_mean": 0.003,
-          "other_sharpe_gross_best": 0.9}  # fmt: skip
-    monkeypatch.setattr(pc, "stored", lambda n: st if n == "a" else None)
-    f64 = {"a": dict(st, sharpe_gross_h0=0.95), "b": {"error": "KeyError: x"}}
-    f32 = {"a": dict(st, sharpe_gross_h0=0.97, sharpe_gross_best=1.2001, peak_gb=1.9)}
-    for tag, d in (("f64", f64), ("f32", f32)):
-        (tmp_path / f"{tag}.json").write_text(json.dumps({"meta": {}, "alphas": d}))
-    out = pc.table(("a", "b")).splitlines()
-    h0 = next(x for x in out if x.startswith("a ") and "sharpe_gross_h0" in x)
-    assert h0.split()[-3:] == ["-0.050", "0.020", "!"]  # start effect, precision effect, flag
-    best = next(x for x in out if x.startswith("a ") and " sharpe_gross_best" in x)
-    assert not best.endswith("!")
-    assert any("f64 error: KeyError" in x for x in out)
-    assert any("f32 1.9 GB" in x for x in out)

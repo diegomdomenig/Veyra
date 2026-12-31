@@ -650,9 +650,8 @@ def evaluate(
     ``p`` gives the returns the books earn (P&L, Sharpe ratios, turnover, costs, attribution
     by name, side and size). The ICs and their decay, the market, and the momentum, reversal
     and style factor returns come from the context's own panel (``ctx.p``). They are one
-    panel in the library, but not in ``exec1530`` and the 15:30 strategies, where ``p`` holds
-    the fill returns and ``ctx.p`` runs 15:30 to 15:30: there the ICs do not depend on the
-    fill."""
+    panel in the library; where ``p`` holds fill returns and ``ctx.p`` runs 15:30 to 15:30,
+    the ICs do not depend on the fill."""
     headline, _ = neutral_pair(a)
     if headline != a.neutral:  # a style thesis built with a styled neutral by hand
         a, x = replace(a, neutral=headline), None

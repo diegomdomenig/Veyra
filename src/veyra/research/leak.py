@@ -682,8 +682,7 @@ def check_alpha(
 
     ``same_day`` (the 15:30 rule of decision 1) defaults to round-2 alphas only (``r2_``
     names, and bare functions): the earlier rounds (dx, rx, ix, the top-level modules) decide
-    at the close by design and are tested at 15:30 by ``exec1530``, which recomputes them on a
-    panel whose row t is the 15:30 state.
+    at the close by design.
 
     The same-day and future-rows checks run on ``synthetic(T, N)``, the look-back check on
     ``synthetic(T_long, N_long, low_turnover=True)`` (longer than the 1,008-session cap, half

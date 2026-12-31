@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from veyra.research import evaluate, grid, ops
+from veyra.research import evaluate, ops
 
 
 def _sparse(T=4, N=1000, k=6, seed=0):
@@ -67,15 +67,3 @@ def test_sparse_stats_event_ic():
     assert abs(s["sparsity"] - (N - 20) / N) < 1e-9
     assert s["ic_event_mean"] > 0.8 and s["ic_event_t_nw"] > 10
     assert s["ic_event_days"] == 1.0
-
-
-def test_grid_verdicts():
-    assert grid.verdict(-0.1, -0.5, 0.9, 5) == grid.DEAD
-    assert grid.verdict(0.6, 0.1, 0.9, 2.5) == grid.PROMISING
-    assert grid.verdict(0.6, 0.1, 0.9, 1.5) == grid.ROBUST
-    assert grid.verdict(0.6, float("nan"), 0.9, float("nan")) == grid.SPIKY
-    assert grid.verdict(0.6, -0.1, 0.9, 3) == grid.SPIKY
-    assert grid.verdict(0.3, 0.1, 0.6, 3) == grid.SPIKY
-    assert grid.verdict(0.3, 0.1, 0.4, 3) == grid.WEAK
-    assert grid.idea_of("dx_rumor_fade__w5_z") == "dx_rumor_fade"
-    assert grid.idea_of("dx_rumor_fade") == "dx_rumor_fade"

@@ -251,7 +251,7 @@ def test_check_alpha_refuses_writes_into_the_data_root(tmp_path, monkeypatch):
 
 
 def test_check_alpha_holds_only_round_2_to_the_1530_rule():
-    """Earlier rounds decide at the close (exec1530 tests them at 15:30); r2 alphas at 15:30."""
+    """Earlier rounds decide at the close of their session; r2 alphas at 15:30."""
 
     def close_rev(p, c):
         return -p.ret  # the close of t

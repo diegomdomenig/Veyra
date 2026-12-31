@@ -17,7 +17,7 @@ unread (delete it by hand).
   so are the modules that drive a run (``CUT``).
 - :func:`panel_tag`: the panel's sessions, securities, prices (close, returns, VWAP), dollar
   volume, membership, tradable universe (``primary``), industries (``sic2``) and
-  ``panel.CACHE_VERSION``, so the 15:30 panel of ``exec1530`` (same sessions and securities,
+  ``panel.CACHE_VERSION``, so a 15:30 panel (same sessions and securities,
   other prices), a rebuilt panel or a new panel version never reads another panel's arrays.
   Memoised per panel.
 

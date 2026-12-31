@@ -16,14 +16,14 @@ usable. Derived arrays:
 - ``r_id_1530 = last_1530 / open - 1`` (the daily bar's official open).
 
 **No fallback.** Where a stock has no regular bar before the cutoff, every snapshot value is
-NaN that session (``exec1530`` lets the close stand in with q = 1, which leaks the close into
-the 15:30 panel; this module does not). Compare partial-session numbers with the same
+NaN that session (letting the close stand in with q = 1 would leak the close into
+the 15:30 panel). Compare partial-session numbers with the same
 09:30-15:30 window on earlier days, not with full-day bars: daily volume includes the closing
 auction and extended hours.
 
 Arrays are cached as ``.npy`` files (memory-mapped on load) under
 ``panel.research_dir()/snapshot/v<VERSION>_<panel tag>``, named like the close panel they are
-built from (as ``exec1530._paths``), so another panel builds new files; a rebuilt features
+built from, so another panel builds new files; a rebuilt features
 file also triggers a rebuild. ``Ctx.snap`` (``veyra.research.alphas.base``) reads them, and
 ``Ctx.mcap_1530`` is the market capitalisation at 15:30 (``fund mcap * q_1530``).
 
@@ -173,8 +173,8 @@ def build(p: panel.Panel, df: pl.DataFrame | None = None) -> dict[str, np.ndarra
 
 
 def cache_dir(p: panel.Panel) -> Path:
-    """Directory of ``cached(p)``: named like the close panel (``panel.cache_path()``, as
-    ``exec1530._paths``), by a hash of ``p``'s grid and prices, so another panel (end,
+    """Directory of ``cached(p)``: named like the close panel (``panel.cache_path()``),
+    by a hash of ``p``'s grid and prices, so another panel (end,
     universe, version or contents) never reads these files, and by the minute features'
     modification time, so a rebuilt features file builds new ones (files in use are
     memory-mapped and cannot be replaced on Windows)."""

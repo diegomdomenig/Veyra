@@ -1,10 +1,8 @@
-"""Phase 4 research: returns panel, stat-arb signals and a vectorized backtester.
+"""Research: the returns panel, the evaluation of daily alphas and a vectorized backtester.
 
 - ``panel``: dense (session x security) arrays of total returns, prices and membership.
-- ``pca``: residual mean reversion against statistical factors (Avellaneda-Lee style).
 - ``pairs``: cointegrated pairs within industries, re-formed monthly.
 - ``backtest``: daily accounting with costs, borrow fees and an execution lag.
-- ``report``: runs the strategies and writes ``reports/backtest_*.md``.
 
 Research reads sessions through ``panel.SEALED_END`` (2023-12-31) only; 2024 onwards is the
 holdout, opened only with ``VEYRA_HOLDOUT=open`` on its own data root (``research.ph``).

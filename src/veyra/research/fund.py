@@ -12,10 +12,8 @@ from (``panel.cache_path()``), are newer, so worker processes load them instead 
 recomputing.
 
 The price hash (``price_tag``: the panel's close, split, dollar volume, returns and CIKs, what
-``mcap`` is computed from) keeps panels with the same sessions and securities apart: the
-15:30 panel of ``exec1530`` (prices taken at 15:30) never reads or writes the close panel's
-files. ``exec1530.Ctx1530`` reads the close panel's fundamentals and moves ``mcap`` to 15:30
-itself.
+``mcap`` is computed from) keeps panels with the same sessions and securities apart:
+a panel with prices taken at 15:30 never reads or writes the close panel's files.
 
 The code hash (``sources.CAPS``: the rules of the market caps and the laying of the items) gives
 a repaired rule a new folder; the old one is no longer read.

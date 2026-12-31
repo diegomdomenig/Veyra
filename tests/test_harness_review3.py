@@ -16,7 +16,7 @@ import numpy as np
 import polars as pl
 import pytest
 
-from veyra.research import combine, derived, evaluate, fund, library, relations, sources, views
+from veyra.research import derived, evaluate, fund, library, relations, sources, views
 from veyra.research.alphas import Alpha, Ctx
 from veyra.research.panel import Panel
 
@@ -152,7 +152,7 @@ def test_a_score_from_another_panel_is_refused(tmp_path):
     with pytest.raises(library.StaleScore, match="another panel"):
         library.load_score("a", scores_dir=tmp_path, shape=(p.T + 5, p.N))
     with pytest.raises(library.StaleScore, match="another panel"):
-        combine.load_scores(["a"], np.ones((p.T, p.N + 1), bool), 10, 50, tmp_path)
+        library.load_score("a", slice(10, 50), tmp_path, shape=(p.T, p.N + 1))
     # a score saved before the stamp existed (no ids hash) is refused when ids are asked for
     with np.load(tmp_path / "a.npz") as z:
         old = {k: z[k] for k in z.files if k not in ("ids_hash", "panel")}
@@ -160,10 +160,10 @@ def test_a_score_from_another_panel_is_refused(tmp_path):
     with pytest.raises(library.StaleScore, match="no ids stamp"):
         library.load_score("old", scores_dir=tmp_path, ids=p.ids)
     np.testing.assert_array_equal(library.load_score("old", scores_dir=tmp_path), ok)
-    # a full .npy (exec1530's format) is checked on its shape
+    # a full .npy (the old format) is checked on its shape
     np.save(tmp_path / "b.npy", np.zeros((p.T - 1, p.N), np.float32))
     with pytest.raises(library.StaleScore):
-        combine.load_scores(["b"], np.ones((p.T, p.N), bool), 10, 50, tmp_path)
+        library.load_score("b", slice(10, 50), tmp_path, shape=(p.T, p.N))
 
 
 def test_library_report_leaves_out_or_marks_old_panel_alphas(registry, toys, tmp_path, monkeypatch):
@@ -205,20 +205,12 @@ def test_library_report_leaves_out_or_marks_old_panel_alphas(registry, toys, tmp
 # --------------------------------------------------------------------------- item 6: ex defaults
 
 
-def test_window_defaults_are_ex(registry, toys, monkeypatch):
+def test_window_defaults_are_ex():
     import inspect
 
     for fn in (evaluate.evaluate, evaluate.summary, evaluate.trials, evaluate.trial_counts,
-               evaluate.trial_line, combine.select, relations.screen):  # fmt: skip
+               evaluate.trial_line, relations.screen):  # fmt: skip
         assert inspect.signature(fn).parameters["window"].default == "ex", fn.__name__
-    registry.mkdir(parents=True)
-    a, b = sorted(combine.default_names())[:2]
-    pl.DataFrame({"alpha": [a, b], "sharpe_net": [0.5, -0.5], "panel": ["panel_v9_new"] * 2}
-                 ).write_parquet(registry / "summary_ex.parquet")  # fmt: skip
-    pl.DataFrame({"alpha": [a, b], "sharpe_net": [-0.5, 0.5], "panel": ["panel_v9_new"] * 2}
-                 ).write_parquet(registry / "summary_is.parquet")  # fmt: skip
-    assert combine.select(net_positive=True) == [a]
-    assert combine.select(net_positive=True, window="is") == [b]
 
 
 def test_relations_screen_defaults_to_ex_and_cuts_returns_there(monkeypatch):
@@ -250,27 +242,12 @@ def test_relations_screen_defaults_to_ex_and_cuts_returns_there(monkeypatch):
 # --------------------------------------------------------------------------- item 7: fund keys
 
 
-def test_fund_cache_is_keyed_on_prices_and_ctx1530_reads_the_close_panel(monkeypatch):
-    from veyra.research import exec1530
-
+def test_fund_cache_is_keyed_on_prices():
     p = _panel(T=40, N=6)
     q = np.full((p.T, p.N), 1.01)
     p1530 = replace(p, close=(p.close * q).astype(np.float32), ret=p.ret + 1e-4)
     assert fund._dir(p) != fund._dir(p1530)  # same sessions and securities, other prices
     assert fund._dir(p) == fund._dir(replace(p, close=p.close.copy()))
-    seen = []
-
-    def load(panel, items):
-        seen.append(panel)
-        return {it: np.full((panel.T, panel.N), 100.0) for it in items}
-
-    monkeypatch.setattr(fund, "load", load)
-    ctx = exec1530.Ctx1530(p1530, 0, q, p)
-    np.testing.assert_allclose(ctx.fund("mcap"), 101.0)  # close-panel mcap moved by q once
-    np.testing.assert_allclose(ctx.fund("equity"), 100.0)
-    assert seen and all(s is p for s in seen)
-    with pytest.raises(ValueError):
-        exec1530.Ctx1530(p1530, 0, q, replace(p, ids=p.ids[::-1]))
 
 
 # --------------------------------------------------------------------------- item 8: atomic writes

@@ -88,16 +88,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("qa", help="write the data quality report to reports/")
 
-    bk = sub.add_parser("backtest", help="run the Phase 4 strategies and write the report")
-    bk.add_argument(
-        "--holdout",
-        action="store_true",
-        help=f"run the headline strategies on the {config.HOLDOUT_START.year}+ holdout "
-        "(logged in reports/)",
-    )
-    bk.add_argument("--only", nargs="+", default=None, help="configurations to run (dev only)")
-    bk.add_argument("--workers", type=int, default=None)
-
     sec = sub.add_parser("sec", help="SEC EDGAR: point-in-time fundamentals")
     ssub = sec.add_subparsers(dest="action", required=True)
     sf = ssub.add_parser(
@@ -310,23 +300,6 @@ def build_parser() -> argparse.ArgumentParser:
     ar.add_argument("--all-panels", action="store_true",
                     help="also report alphas last evaluated on another panel (before a data "
                     "rebuild), marked (old panel)")  # fmt: skip
-    ac = asub.add_parser(
-        "combine", help="cost-aware combiner of the stored alpha scores (reports/combiner.md)"
-    )
-    ac.add_argument("--horizons", type=int, nargs="+", default=[1, 5, 20])
-    ac.add_argument("--kappas", type=float, nargs="+", default=[0.05, 0.1, 0.2, 0.5, 1.0])
-    ac.add_argument("--workers", type=int, default=6)
-    ac.add_argument(
-        "--add", nargs="+", default=[], metavar="ALPHA",
-        help="alphas added to the default set (e.g. dx ideas, one version each)",
-    )  # fmt: skip
-    ac.add_argument(
-        "--net-positive", action="store_true",
-        help="keep only alphas whose net Sharpe on 'ex' (2012-2021) at their best smoothing "
-        "is > 0",
-    )  # fmt: skip
-    ac.add_argument("--tag", default="", help="names the run: combiner_<tag>_*, combiner_<tag>.md")
-
     lab.add_parser(sub)
 
     db = sub.add_parser("dashboard", help="local research dashboard: data, daily, intraday")
@@ -411,10 +384,6 @@ def main(argv: list[str] | None = None) -> None:
         from veyra.clean import validate
 
         print(f"wrote {validate.write_report(args.n)}")
-    elif args.command == "backtest":
-        from veyra.research import report as research_report
-
-        print(f"wrote {research_report.run(args.holdout, args.workers, args.only)}")
     elif args.command == "sec":
         from veyra.sec import ciks, facts, filings, fundamentals
 
@@ -657,15 +626,6 @@ def main(argv: list[str] | None = None) -> None:
             print(f"{n} checked; all results: {real_leak_run.summary()}")
         elif args.action == "report":
             out = library.report(args.window, v=args.variant, all_panels=args.all_panels)
-            print(f"wrote {out}")
-        elif args.action == "combine":
-            from veyra.research import combine
-
-            names = combine.select(args.add, net_positive=args.net_positive)
-            out = combine.run(
-                "is", tuple(args.horizons), tuple(args.kappas), names=names,
-                workers=args.workers, tag=args.tag,
-            )  # fmt: skip
             print(f"wrote {out}")
     elif args.command == "lab":
         lab.run(args)
