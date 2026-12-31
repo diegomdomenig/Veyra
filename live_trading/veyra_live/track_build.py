@@ -5,7 +5,8 @@ live builds use (``freeze.py``). It runs the live builders as they are, but for 
 
 - everything is read and written below ``data/live/tracked/work``; what the live builders have kept (daily bars, auctions,
   articles, filings) is copied there first and saves the requests;
-- Massive's list of tickers is asked for as it was on that day;
+- Massive's list of tickers is asked for as it was on that day, and research's map of tickers ends with it: the names of today are those that
+  the map has on its last day, and one that is gone since would be lost;
 - a stock counts though Alpaca may not have it: research does not ask Alpaca either.
 """
 
@@ -18,6 +19,8 @@ import sys
 from datetime import date, datetime
 from pathlib import Path
 from unittest import mock
+
+import polars as pl
 
 from .settings import LIVE, NY, research_keys
 
@@ -39,13 +42,22 @@ def borrow(live: Path = LIVE, work: Path = WORK) -> None:
                 tmp.replace(to)
 
 
-def _point() -> None:
-    """The builders of this process work in our folder."""
+def _until(tickers: pl.DataFrame, day: date) -> pl.DataFrame:
+    """Research's map of tickers as if it had been made on ``day``."""
+    return tickers.filter(pl.col("start_date") <= day).with_columns(pl.min_horizontal("end_date", pl.lit(day)).alias("end_date"))
+
+
+def _point(day: date) -> None:
+    """The builders of this process work in our folder, and on ``day``."""
+    from veyra.clean import identity
+
     from . import build_flow, build_links, facts_pinned, facts_tables, flow, links, norms, prices
 
     norms.NORMS, norms.MARKET, prices.OPENS, prices.WORKERS = WORK / "norms", WORK / "market", WORK / "market" / "opens", AT_ONCE
     links.LINKS = build_links.LINKS = WORK / "links"
     facts_tables.FOLDER, facts_pinned.HERE, flow.FOLDER = WORK / "facts", WORK / "pinned", WORK / "flow"
+    known = _until(identity.load_ticker_map(), day)
+    identity.load_ticker_map = lambda: known
     build_flow.PRODUCT = dataclasses.replace(build_flow.PRODUCT, root=WORK / "flow" / "days")
 
 
@@ -91,8 +103,6 @@ def _listed(day: date) -> str:
 
 
 def _flow(part: str, day: date) -> str:
-    import polars as pl
-
     from . import build_flow as F
     from . import norms as N
 
@@ -121,7 +131,7 @@ def main() -> None:
     if day > datetime.now(NY).date():
         raise SystemExit("only for sessions that have begun")
     research_keys()
-    _point()
+    _point(day)
     out = {}
     for part, make in {"norms": norms_of}.items() if what == "norms" else ((p, PARTS[p]) for p in parts):
         try:

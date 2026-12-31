@@ -315,3 +315,14 @@ def test_the_releases_of_the_weeks_before_must_be_listed(tmp_path, monkeypatch):
     assert I._covered(f, end.date(), end) == "" and len(asked) == 1
     assert I._covered(f, end.date(), end) == "" and len(asked) == 1
     f.close()
+
+
+def test_a_name_that_is_gone_since_is_in_the_map_of_a_past_day():
+    from veyra_live.track_build import _until
+
+    d = date
+    x = pl.DataFrame({"security_id": ["HERE", "GONE", "OLD", "NEW"], "ticker": ["A", "B", "C", "D"], "start_date": [d(2020, 1, 1)] * 3 + [d(2026, 12, 1)],
+                      "end_date": [d(2026, 12, 8), d(2026, 11, 30), d(2026, 10, 1), d(2026, 12, 8)]})  # fmt: skip
+    y = _until(x, d(2026, 11, 20))
+    assert y.filter(c("end_date") == y["end_date"].max())["security_id"].to_list() == ["HERE", "GONE"] and y.height == 3
+    assert _until(x, d(2026, 12, 31)).equals(x)
