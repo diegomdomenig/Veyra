@@ -69,6 +69,7 @@ What a restart could not find again is in the journal. A restart at any minute g
 | `hands.py` | `status`, `kill`, `adopt`, `release` |
 | `alerts.py`, `report.py`, `backup.py` | Messages, the page about a session, copies of the journal |
 | `compare.py` | After the close: what our own system should have made with the same trades, by Massive's prices, against the paper account's fills. How each price is defined, and how the difference is split, stands at its top |
+| `track.py` | Every evening: what each alpha made on the session by our own rules at Massive's prices, for the graph on its page (`data/live/tracked`). Has nothing to do with the paper account. `track_inputs.py` puts together what was known, `track_build.py` makes the morning's tables if the program was off, `track_rules.py` asks the live rules, `track_price.py` has research's engine price the trades. What it writes and when everything is there stands at its top |
 | `freeze.py` | A fixed copy of research's code and tables for the norms |
 | `settings.py`, `model.py` | Paths, sizes, limits, clock times; the types the parts exchange |
 
@@ -162,6 +163,7 @@ Commands from `live_trading/`, with `../.venv-live/Scripts/python -m veyra_live 
 | `release` | Undo `kill`; refuses while positions and book differ (then `adopt` first) |
 | `report --session D` | Write a session's page again |
 | `python -m veyra_live.compare` | Our system against the paper account again, with all prices there are now: `--session D` until a day, `--since D` from a day on, `--out FOLDER`. The session does it by itself at its end: page and `lots.parquet` in `data/live/paper/compare/`, one line to the phone |
+| `python -m veyra_live.track` | In the evening: the new sessions, and the last one again, whose data are final now. `--session D`, `--since D` for past ones. Not registered as a task yet |
 
 - The PC must stay awake with the lid open and the network on. `watch` keeps Windows from sleeping, not a closed lid
   or an update from restarting it. After a restart somebody has to log on, then the task "Veyra start" goes on: the state is in the journal.

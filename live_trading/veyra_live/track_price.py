@@ -84,7 +84,7 @@ def seed(folder: Path) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     at = RESEARCH / "bars5" / "2026"
     meta, days = json.loads((at / "meta.json").read_text()), np.load(at / "dates.npy").astype("datetime64[D]")
-    ids, k = np.array(meta["ids"]), slice(max(days.size - BACK - 5, 0), None)
+    ids, k = np.array(meta["ids"]), slice(max(days.size - 2 * BACK, 0), None)
     num, n, last = (np.load(at / f"{f}.npy", mmap_mode="r") for f in ("ar_num", "ar_n", "close"))
     num, n, last = np.asarray(num[k]), np.asarray(n[k]), np.asarray(last[k, -1])
     d, h, j = np.nonzero(n > 0)
