@@ -541,14 +541,8 @@ def test_which_modules_need_the_whole_library():
     try:
         for m in si._alpha_modules():
             assert f"{si.ALPHAS}.*" not in si._module(m)[1], m
-        one = si._code(frozenset({f"{si.ALPHAS}.dx.ev2_news"}))
-        assert {"rx_sim_txt_rev1_vs", "rx_fund_rev1_style", "rx_news_rev1_nonews"} <= one.alphas
-        assert {f"{si.ALPHAS}.rx.sim", f"{si.ALPHAS}.rx.fund", f"{si.ALPHAS}.rx.news"} <= (
-            one.modules)  # fmt: skip
-        assert f"{si.ALPHAS}.r2.px_risk" not in one.modules
-        two = si._code(frozenset({f"{si.ALPHAS}.r2.fu_changes"}))
-        assert {"rx_fund_rev1_style", "rx_fund_revmom_fm", "rx_fund_pmom126_k25"} <= two.alphas
-        assert "veyra.research.fast_ops" in two.modules
+        one = si._code(frozenset({f"{si.ALPHAS}.dx._fl_data"}))
+        assert "veyra.research.fast_ops" in one.modules
     finally:
         si._module.cache_clear()
         si._code.cache_clear()

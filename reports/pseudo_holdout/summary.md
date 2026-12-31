@@ -9,7 +9,7 @@ Each book was ported with one window setting. Each reproduced its in-sample numb
 - **faded:** above 0 but below that;
 - **flipped:** 0 or below.
 
-Detailed reports: [auction_books.md](auction_books.md), [news_books.md](news_books.md), [other_books.md](other_books.md), [ix.md](ix.md).
+Detailed reports: [auction_books.md](auction_books.md), [news_books.md](news_books.md), [other_books.md](other_books.md). (The report on the 13 daily alphas was deleted on 2026-12-31: git tag `daily-alphas-final`.)
 
 ## Intraday books
 
@@ -41,7 +41,6 @@ Gross bp per trade; t is the engine's day-clustered t. "IS" is 2012-2019; "PH" i
 - **Faded (6)** and **flipped (4)**.
 - Net of costs, 11 of 13 are negative.
 
-See [ix.md](ix.md).
 
 ## Overall reading
 

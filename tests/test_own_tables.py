@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import sys
 import time
@@ -14,7 +13,6 @@ import pytest
 
 from veyra.research import own_tables as O
 from veyra.research import panel, sources
-from veyra.research.alphas import REGISTRY
 
 
 @pytest.fixture
@@ -57,11 +55,6 @@ def test_a_failed_step_is_done_again_and_holds_back_only_what_needs_it(steps):
     assert steps() == (["b", "c"], "abd")
     steps.codes["b"] = [0]
     assert steps() == ([], "bc")
-
-
-def test_a_step_that_asks_for_a_new_process_goes_on(steps):
-    steps.codes["a"] = [O.AGAIN, O.AGAIN, 0]
-    assert steps(["a"]) == ([], "aaa")
 
 
 def test_open_steps(steps):
@@ -151,56 +144,11 @@ def test_a_child_says_how_much_memory_it_took(monkeypatch, caplog):
     assert said.startswith("one: ") and float(said.split()[-2]) >= 0.3
 
 
-def test_the_cover_names_alphas_of_the_library():
-    names = [n for v in O.cover().values() for n in v]
-    assert len(names) == len(set(names)) and not set(names) - set(REGISTRY)
-    calls = {s.name.removeprefix("calls_") for s in O.STEPS if s.name.startswith("calls_")}
-    assert calls == set(O.cover())
+def test_the_steps_come_in_an_order_that_works():
     order = [s.name for s in O.STEPS]
     assert len(order) == len(set(order))
     for s in O.STEPS:  # what a step needs comes before it
         assert all(order.index(n) < order.index(s.name) for n in s.needs)
-
-
-def test_the_cover_reaches_the_insiders_purchases_of_both_groups():
-    assert {"dx_insider_buy_drift_sw"} <= set(O.cover()["ev2"])
-
-
-def test_calls_go_on_after_the_alphas_that_are_done(tmp_path, monkeypatch):
-    from veyra.research import library
-
-    monkeypatch.setattr(panel, "research_dir", lambda: tmp_path)
-    monkeypatch.setattr(O, "signature", lambda: "s")
-    ran, gb = [], [0.0]
-
-    class Ctx:
-        cached_keys = staticmethod(set)
-        evict = staticmethod(lambda keep: None)
-
-    class Toy:
-        def __init__(self, n, bad=False):
-            self.n, self.bad = n, bad
-
-        def fn(self, p, c):
-            ran.append(self.n)
-            if self.bad:
-                raise RuntimeError("no input")
-
-    names = sorted(REGISTRY)[:3]
-    for n in names:
-        monkeypatch.setitem(REGISTRY, n, Toy(n, bad=n == names[1]))
-    monkeypatch.setattr(library, "_setup", lambda: (None, Ctx, None))
-    monkeypatch.setattr(library, "private_gb", lambda: gb[0])
-    monkeypatch.setattr(O, "cover", lambda: {"ev": names})
-    gb[0] = O.MAX_GB + 1  # too large after the first: a new process goes on
-    with pytest.raises(SystemExit) as e:
-        O._calls("ev")
-    assert e.value.code == O.AGAIN and ran == names[:1]
-    gb[0] = 0.0
-    O._calls("ev")  # the one that fails does not hold the others up
-    assert ran == names
-    done = json.loads((tmp_path / "own_tables" / "calls_ev.json").read_text())["done"]
-    assert set(done) == {names[0], names[2]}
 
 
 def test_write_table_is_whole_or_absent(tmp_path, monkeypatch):

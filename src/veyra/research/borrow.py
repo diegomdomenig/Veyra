@@ -9,7 +9,7 @@
   whose latest FINRA short interest known at t is at least ``HTB_SIR`` of the shares
   outstanding or ``HTB_DTC`` days of its average daily volume. Short interest is dated by
   publication (``known``: the session after FINRA publishes, about eight sessions after the
-  settlement date), never by settlement (``alphas.dx.fl_short.short_interest``). FINRA's
+  settlement date), never by settlement (``alphas.dx._fl_data.short_interest``). FINRA's
   free short interest for exchange-listed stocks starts with settlement 2017-12-29, so before
   2018 every name pays ``GC_RATE``.
 - **Charged** like ``backtest.run``'s flat borrow (``charge``): on the short book held from
@@ -72,7 +72,7 @@ def rates(p: Panel, ctx: Ctx) -> np.ndarray:
     """(T, N) borrow rate a year known at session t (see the module docstring). Shares
     outstanding: point-in-time market cap over the close, and volume: the ``ADV_WINDOW``
     mean, both through t-1."""
-    from veyra.research.alphas.dx.fl_short import short_interest
+    from veyra.research.alphas.dx._fl_data import short_interest
 
     close = np.asarray(p.close, dtype=np.float64)
     vol = p.volume if p.volume is not None else p.dv / p.close

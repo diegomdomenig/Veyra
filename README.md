@@ -269,6 +269,9 @@ over about 190 names a side. The holdout has not been run.
 
 ## Alpha library (Phase 5)
 
+No daily alpha is registered now. Those of before 2026-12-31 were removed that day, with their scores
+and reports, for a fresh start; the git tag `daily-alphas-final` has them. The engine below stays.
+
 ```sh
 uv run veyra alpha list                       # registered alphas, by family
 uv run veyra alpha eval                       # every alpha on 2012-2021 -> reports/alphas/ex/*.md
@@ -356,9 +359,8 @@ and the forecast horizon are tuned in-sample, and every configuration is recorde
 The report compares the optimiser with two cost-unaware baselines: the same forecast through
 the library pipeline, and the equal-weight average of the scores.
 
-**Relationship alphas** (`veyra.research.relations`, family B, report in
-`reports/relations.md` with one report per area in `reports/relations/`). `relations.py` is the
-toolkit for alphas built on links between companies:
+**Relationships** (`veyra.research.relations`). `relations.py` is the toolkit for alphas built on
+links between companies:
 
 - **Point-in-time graphs:**
   - `from_links` builds them from the stored firm graph;
@@ -382,11 +384,10 @@ toolkit for alphas built on links between companies:
   industries. Above 0.9 it warns: industry neutralisation would remove an industry-level
   signal, so screen those with `neutral="market"`.
 
-The alphas live in `veyra/research/alphas/rx/`, one module per area (news, supply chain,
-competitors, text similarity, common ownership, fundamental similarity, statistical,
-event spillovers), with their graph builders in the `_*_build.py` modules. Every module
-in the alpha package is imported automatically. A module in `rx/` that fails to import is
-skipped with a warning instead of breaking the library. Quick reads are logged to
+The builders of four graphs are in `veyra/research/alphas/rx/` (`_own_build`: 13F positions,
+`_sim_build`: similar text, `_comp_build`: competitors, `_supply_build`: suppliers and customers);
+the intraday research reads them too. `python -m veyra.research.own_tables` builds their tables.
+Every module in the alpha package is imported automatically. Quick reads are logged to
 `data/research/screens.parquet`.
 
 **Evaluation slots** (`veyra.research.slots`). The evaluation engine peaks at about 4 GB, and

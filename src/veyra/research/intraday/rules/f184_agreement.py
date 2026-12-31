@@ -7,6 +7,7 @@ a keyword for a new programme in the title. A cluster: the third insider in 14 d
 market sales over $50,000 without a trading plan. Pairs are looked for within a year: the first
 sessions of January miss events of December."""
 
+import re
 from functools import lru_cache
 
 import numpy as np
@@ -19,12 +20,17 @@ from . import Spec, Variant, partial, sector
 from . import _events as E
 
 COMPANY = ("offering", "sales")
+# A story about a new or larger buyback programme
+BUYBACK_TITLE = re.compile(r"buyback|repurchase|buy back|buy-back", re.I)
+NEW_PROGRAM = re.compile(
+    r"authori[sz]|approv|announc|new|increase|boost|expand|adds?\b|launch", re.I
+)
+NOT_NEW = re.compile(r"complet|accelerated|ASR|tender|dutch|prices|suspend|halt|pause", re.I)
 
 
 @lru_cache(maxsize=1)
 def _extra() -> pl.DataFrame:
     """Buyback stories and clusters of insider sales: security, session, ``t``, ``kind``."""
-    from veyra.research.alphas.dx.fn_events import BUYBACK_TITLE, NEW_PROGRAM, NOT_NEW
     from veyra.sec import insider as INS
 
     bz = config.DATA_DIR / "clean" / "benzinga"

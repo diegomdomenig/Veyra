@@ -473,7 +473,15 @@ def test_errors_and_names_nobody_can_read(lab):
     t = lab.ask(idea("lab_odd", "raise Odd()").replace("LAG = 1", odd))["tests"][0]
     assert t["status"] == "failed" and "Odd: (an error without a readable text)" in t["error"]
     t = lab.wait(lab.store.submit_name("mom_12_l", "x"))["tests"][0]
-    assert "no alpha 'mom_12_l'; close to it: mom_12_1" in t["error"] and len(t["error"]) < 300
+    assert "the library has no alpha 'mom_12_l'" in t["error"] and len(t["error"]) < 300
+
+
+def test_a_name_that_is_close_is_told(toys):
+    from veyra.lab import worker
+
+    assert worker.named("toy_a").name == "toy_a"
+    with pytest.raises(guard.Refused, match="no alpha 'toy_x'; close to it: toy_"):
+        worker.named("toy_x")
 
 
 def test_tested_again_a_checked_idea_is_checked_again(lab):
@@ -545,6 +553,7 @@ def test_search_notes_and_top(lab):
     assert top == sorted(top, key=lambda r: -r["sharpe"]) and st.top(family="t") == top
     assert all(r["verdict"] != "look-ahead suspected" for r in top)
     assert st.top(data="no such data") == []
+    st.set_library([("toy_mom", "D", "price momentum of a year", 0.5)])
     hits = st.search_library("momentum")
     assert hits and all(h["source"] == "library" and h["thesis"] for h in hits)
     out, _ = lab.cli("search", "momentum").communicate(timeout=30)

@@ -26,7 +26,7 @@ So far the platform has:
 | Area | Status |
 |---|---|
 | Data platform (prices, universe, SEC, news, intraday) | Built and validated |
-| Daily alpha library | About 1,580 registered alpha variants; 70 kept for strategies. Closed on 2026-12-31: the daily research starts afresh with a new method |
+| Daily alpha library | Closed on 2026-12-31: the daily research starts afresh with a new method. The code, scores and reports of the old alphas were deleted that day; the code and most reports stay in the git history (tag `daily-alphas-final`) |
 | Intraday (minute-level) research | Two agent research rounds done (in-sample); round 3: 177 of 185 rule families tested on 2012-2021; 13 chosen trades checked once on 2022-2023, nine held; the nine combined into one backtested book; two of five more trades from the second batch held as well; rounds 5 and 6 tested about 75 more ideas on held-back years 2018-2021, and their best were checked on 2022-2023: eight of thirteen held; a new backtested book of 22 trades, run once on the 2024-2026 holdout (see §6.2). Fifteen of them are tracked in paper since 2026-12-24; a paper account trades them since 2026-12-31. The local dashboard shows each one's record since then apart from its backtest |
 | Daily strategies | Built and compared in-sample; two tested on 2020-21 |
 | Composite ("super-alpha") strategies | Built 2026-12-14; tested on 2020-21 |
@@ -35,7 +35,7 @@ So far the platform has:
 | Reset to top 2,000 (2026-12-16) | Universe built; data being extended to the new names; four-part code review merged (look-ahead and cache fixes, about 850 tests passing); alpha map added to the dashboard |
 | Data fixes and rebuild 3 (2026-12-19) | **Done**: identity and point-in-time company fixes, a spinoff review, and research caches rebuilt for 2012-2023 |
 | Strategy 1 on the top 2,000 (2026-12-20) | **Done**: alphas as model features (equal weight, ridge, XGBoost, LightGBM), searched in-sample, frozen, run once on 2024-2026: net Sharpe 0.28-0.37 (see §7) |
-| Live trading | **None.** All results are backtests. A program that trades the intraday strategy on a paper account is built and tested (2026-12-23). It starts sending the strategy's orders to the paper account on 2026-12-28; none has been sent yet. |
+| Live trading | **None.** All results are backtests. A program trades the intraday strategy on a paper account since 2026-12-31 |
 
 ## 3. How the project was built
 
@@ -99,6 +99,8 @@ These are documented in `README.md` ("limitations") and `reports/data_quality.md
 - **Gross vs net.** Alphas are kept or dropped on their **gross** (before-cost) signal, because costs are managed when alphas are combined and smoothed. Strategies are judged **net** of costs.
 
 ## 6. The alpha library: what works and what doesn't
+
+*The daily alphas of 6.0 and 6.1 are the record of finished work. Their code and reports were deleted on 2026-12-31 for a fresh start; the paths named there exist under the git tag `daily-alphas-final`.*
 
 ### 6.0 Round 2 on the top 2,000 (2026-12-17 to 12-19)
 
@@ -370,9 +372,9 @@ What this says:
 
 ## 8. What's next
 
-1. **Round 2 wrap-up (next):** the data and point-in-time fixes are applied (rebuild 3); re-run the whole round-2 library on the rebuilt data and choose which alphas to keep; then the remaining priority-A theses whose data is not yet ready.
+1. **Daily research: a fresh start.** The old daily alphas were deleted on 2026-12-31; new ones will be found with a new method, on the data and the engine that are there.
 2. **Data for the top 2,000: done.** Minute bars, trade features (per day and per 5 minutes) and measured spreads cover the wider universe, and the research caches are rebuilt for 2012-2023.
-3. **Raise alpha quality**: rerun the library on the wider universe and the longer window, and build better general alphas from the data already held, judged by walk-forward validation.
+3. **Alpha quality**: better general alphas from the data already held, judged by walk-forward validation.
 4. Done as a first pipeline test (strategy 1, §7). Next: better feature sets (more and more diverse alphas), composites, and models judged against the equal-weight baseline.
 5. **Intraday round 3 (in progress):** the 483 theses are grouped into 185 families with common testing rules; 177 are tested on 2012-2021, 11 of 18 chosen trades held on 2022-2023, and nine of them are combined into one backtested book. Next: add the two new ones to the book, the real cost of opening-auction orders, and the three families that need AI reading. Options data when available.
 6. **Intraday round 4 (2026-12-22):** six agents proposed 364 new ideas from the round-3 results; 204 were tested the same day on 2012-2021 in 1,175 variants (`docs/alpha_research/intraday4/summary.md`). The clearest leads, all in-sample and unconfirmed: peers of companies with overnight news, big falls on news that keep falling through the day, the mechanical price path around dividend pay dates, and heavy retail buying held overnight. Many are small in capacity, because they rely on opening auctions of smaller stocks. Next: one fixed check on 2022-2023.
@@ -412,15 +414,12 @@ Overstating the numbers would undercut that. Don't describe the strategies as pr
 | Data pipeline and its known limitations | `README.md` |
 | What the audit of 23 December 2026 left to do | `docs/audit_2026-12-23.md` |
 | The research plan and idea catalogue | `docs/research_ideas.md`, `docs/daily_ideas/README.md` |
-| Alpha definitions | `src/veyra/research/alphas/` (`momentum.py`, `reversal.py`, `fundamental.py`, `rx/`, `dx/`, `ix/`) |
+| How an alpha is defined (none is registered now) | `src/veyra/research/alphas/base.py`; the old daily alphas: git tag `daily-alphas-final` |
 | How an alpha is evaluated | `src/veyra/research/evaluate.py`, `backtest.py`, `costs.py`, `risk.py` |
 | Strategy construction | `src/veyra/research/strategies.py`, `composites.py`, `combine.py`, `exec1530.py` |
 | Holdout sealing | `src/veyra/research/ph.py`, `panel.py` |
-| Alpha results, one page per alpha | `reports/alphas/`, `reports/alpha_library.md` |
-| Relationship alphas | `reports/relations.md`, `reports/relations/` |
-| Daily ideas round | `reports/daily_ideas/summary.md` |
 | Intraday research | `reports/intraday/summary.md`, `reports/intraday/finalists.md`; round 3: `docs/alpha_research/intraday3/summary_2012_2021.md`, `summary_second_batch.md`, `check_2022_2023.md`, `check2_2022_2023.md`, `book_2012_2023.md` |
-| LLM experiments | `reports/intraday/jev_news.md`, `reports/llm_text_alphas.md` |
+| LLM experiments | `reports/intraday/jev_news.md` |
 | Strategy comparisons | `reports/strategies_dx_net_1530.md`, `reports/strategies/` |
 | Pseudo-holdout runs and diagnosis | `reports/pseudo_holdout_log.md`, `reports/pseudo_holdout/` |
 | Holdout runs and how the 2022-26 data was built | `reports/holdout/holdout_log.md`, `reports/holdout/` (incl. `data_build.md`) |

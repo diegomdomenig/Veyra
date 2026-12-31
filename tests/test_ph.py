@@ -15,7 +15,7 @@ import pytest
 
 from veyra import config
 from veyra.research import evaluate, library, panel, ph
-from veyra.research.alphas import REGISTRY, Alpha, Ctx
+from veyra.research.alphas import Alpha, Ctx
 
 sys.path.insert(0, str(Path(__file__).parent))
 from test_alpha_harness import _fund, _panel  # noqa: E402
@@ -215,8 +215,8 @@ def test_evaluator_refuses_a_panel_window_reaching_the_holdout(monkeypatch):
                           Ctx(p, fund=_fund(p)), "is")  # fmt: skip
 
 
-def test_library_is_in_sample_only(open_window):
-    name = sorted(REGISTRY)[0]
+def test_library_is_in_sample_only(open_window, toys):
+    name = toys[0]
     with pytest.raises(PermissionError):
         library.run([name], "ho")
     with pytest.raises(PermissionError):

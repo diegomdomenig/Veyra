@@ -1,7 +1,8 @@
 """The alpha library: importing this package registers every alpha in ``REGISTRY``.
 
-Every module in this package (and in its sub-packages ``rx``, ``ix`` and ``dx``) is imported,
-so a new alpha module needs no edit here. Module names starting with ``_`` are skipped. A
+Every module in this package and its sub-packages is imported, so a new alpha module needs no
+edit here. None is there now: the daily alphas of before 2026-12-31 went out that day (git keeps
+them), and ``rx``, ``ix`` and ``dx`` hold loaders that the intraday research reads. Module names starting with ``_`` are skipped. A
 module that fails to import is an error: registered alphas must not disappear silently.
 """
 

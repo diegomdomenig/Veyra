@@ -17,7 +17,7 @@ import polars as pl
 import pytest
 
 from veyra.research import combine, derived, evaluate, fund, library, relations, sources, views
-from veyra.research.alphas import REDUNDANT_OF, REGISTRY, Alpha, Ctx
+from veyra.research.alphas import Alpha, Ctx
 from veyra.research.panel import Panel
 
 
@@ -166,8 +166,8 @@ def test_a_score_from_another_panel_is_refused(tmp_path):
         combine.load_scores(["b"], np.ones((p.T, p.N), bool), 10, 50, tmp_path)
 
 
-def test_library_report_leaves_out_or_marks_old_panel_alphas(registry, tmp_path, monkeypatch):
-    names = sorted(n for n in REGISTRY if not n.startswith("dx_") and n not in REDUNDANT_OF)[:3]
+def test_library_report_leaves_out_or_marks_old_panel_alphas(registry, toys, tmp_path, monkeypatch):
+    names = toys
     monkeypatch.setattr(library, "LIBRARY_REPORT", tmp_path / "reports" / "alpha_library.md")
     dates = [date(2012, 1, 3) + timedelta(days=i) for i in range(60)]
     rng = np.random.default_rng(3)
@@ -205,7 +205,7 @@ def test_library_report_leaves_out_or_marks_old_panel_alphas(registry, tmp_path,
 # --------------------------------------------------------------------------- item 6: ex defaults
 
 
-def test_window_defaults_are_ex(registry, monkeypatch):
+def test_window_defaults_are_ex(registry, toys, monkeypatch):
     import inspect
 
     for fn in (evaluate.evaluate, evaluate.summary, evaluate.trials, evaluate.trial_counts,

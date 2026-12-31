@@ -84,12 +84,6 @@ def test_panels_restate_returns_between_snapshots(monkeypatch):
     assert cov["with_1530"][0] == pytest.approx(0.75)
 
 
-def test_lag_from_close_names_are_registered():
-    from veyra.research.alphas import REGISTRY
-
-    assert set(REGISTRY) >= exec1530.LAG_FROM_CLOSE
-
-
 def test_grid_variants_of_a_lagged_idea_are_lagged():
     assert exec1530.lags_from_close("dx_credit_to_equity")
     assert exec1530.lags_from_close("dx_credit_to_equity__w3_z")

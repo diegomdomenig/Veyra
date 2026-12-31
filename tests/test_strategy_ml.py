@@ -331,7 +331,7 @@ def test_borrow_rate_and_charge():
 
 
 def test_borrow_rates_use_shares_and_volume_known_before_the_session(monkeypatch):
-    from veyra.research.alphas.dx import fl_short
+    from veyra.research.alphas.dx import _fl_data
 
     T = 30
     p = Panel(
@@ -342,7 +342,7 @@ def test_borrow_rates_use_shares_and_volume_known_before_the_session(monkeypatch
         close=np.full((T, 2), 10, np.float32), volume=np.tile(np.float32([1.0, 0.4]), (T, 1)),
     )  # fmt: skip
     ctx = Ctx(p, fund={"mcap": np.full((T, 2), 1000.0)})  # 100 shares
-    monkeypatch.setattr(fl_short, "short_interest", lambda p_, c_: np.tile([20.0, 5.0], (T, 1)))
+    monkeypatch.setattr(_fl_data, "short_interest", lambda p_, c_: np.tile([20.0, 5.0], (T, 1)))
     r = borrow.rates(p, ctx)
     assert r[0, 0] == borrow.GC_RATE and (r[1:, 0] == borrow.HTB_RATE).all()  # 20% of shares
     first = borrow.ADV_WINDOW // 2  # 12.5 days to cover once the volume mean exists, a session late

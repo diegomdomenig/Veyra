@@ -153,30 +153,7 @@ def test_run_config_assesses_at_the_configs_aum(module, tmp_path, monkeypatch):
     assert seen == [10e6]
 
 
-def test_alphas_that_cannot_be_traded_are_not_combined_by_default():
-    from veyra.research.not_tradable import READS_FUTURE, USES_CLOSE
-
-    names = READS_FUTURE | USES_CLOSE
-    assert names <= set(combine.REGISTRY) and not names & set(combine.default_names())
-
-
-def test_alphas_that_know_something_too_early_are_named():
-    from veyra.research.not_tradable import (
-        NOT_POINT_IN_TIME,
-        READS_FUTURE,
-        REJECTIONS_SEEN_LATER,
-        not_point_in_time,
-    )
-
-    diagnoses = {n for n, a in combine.REGISTRY.items() if "the edit lag is known only today" in
-                 a.description or "reads the future, not tradable" in a.description
-                 or "DIAGNOSTIC (decision 2, not tradable" in a.description}  # fmt: skip
-    assert diagnoses == READS_FUTURE
-    assert all(any(n == k or n.startswith(k + "__") for n in combine.REGISTRY)
-               for k in NOT_POINT_IN_TIME)  # fmt: skip
-    assert "volume" in not_point_in_time("dx_sp500_event_path__h21")
-    assert not_point_in_time("mom_12_1") is None
-    assert set(combine.REGISTRY) >= REJECTIONS_SEEN_LATER
-    main = "r2_al1_fda_decision_reaction_drift"
-    assert "FDA" in not_point_in_time(main) and "FDA" in not_point_in_time(main + "__nomap")
-    assert not_point_in_time(main + "__ap") is None  # approvals alone
+def test_alphas_that_cannot_be_traded_are_not_combined_by_default(toys, monkeypatch):
+    monkeypatch.setattr(combine, "READS_FUTURE", frozenset({"toy_a"}))
+    monkeypatch.setattr(combine, "USES_CLOSE", frozenset({"toy_b"}))
+    assert combine.default_names() == ["toy_c"]

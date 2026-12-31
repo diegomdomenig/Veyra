@@ -55,28 +55,6 @@ def test_dates_after_the_panel_get_their_own_row():
     assert ahead.rows_of_days(p, days).tolist() == [p.T + 1, len(ahead.sessions(p))]
 
 
-def test_the_last_row_can_be_the_eve_of_a_release(monkeypatch):
-    from veyra.research.alphas.r2 import macro_etf as M
-
-    cal = {k: np.array([], "datetime64[D]") for k in M.CAL_KINDS}
-    cal["cpi"] = np.array(["2016-08-10", "2016-08-25", "2016-08-26"], "datetime64[D]")
-    monkeypatch.setattr(M, "_cal_dates", lambda: cal)
-    p = _panel()
-    eve = M._cal_load(p)[:, M.CAL_KINDS.index("cpi")]
-    assert np.flatnonzero(eve).tolist() == [6, p.T - 1]
-
-
-def test_of_two_owners_the_copy_filed_first_is_kept():
-    from veyra.research.alphas.r2 import insider_trades as IT
-
-    t = pl.DataFrame({
-        "k": ["a", "a", "a", "b", "b"], "owner_cik": ["1", "2", "2", "1", "2"],
-        "known": [date(2020, 1, 9), date(2020, 1, 3), date(2020, 1, 3)] + [date(2020, 1, 3)] * 2,
-    })  # fmt: skip
-    kept = t.filter(IT._first_owner(["k"]))
-    assert kept.rows() == [("a", "2", date(2020, 1, 3))] * 2 + [("b", "1", date(2020, 1, 3))]
-
-
 @pytest.mark.parametrize("text, value", [
     (": less than 5%", 4.99), ("<5%", 4.99), ("< 5.0%", 4.99), ("Under 5%", 4.99),
     ("5%", 5.0), ("5.0 %", 5.0), ("5.1%", 5.1), ("less than 1%", 1.0),

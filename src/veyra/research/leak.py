@@ -168,21 +168,9 @@ def disk_inputs(p: Panel, seed: int = 5) -> tuple[dict[str, np.ndarray], dict[st
     """(post_cutoff, seed): synthetic stand-ins for the arrays alphas read from disk through
     ``ctx.get``, on ``p``'s rows, split as the checks need them: ``post_cutoff`` holds the
     full-day data of a row (moved with the close in the same-day test), ``seed`` what is
-    known by 15:30. Today: the round-2 ETF series of ``px_stat_arb`` (``r2pa1_etf_x``,
-    ``_dv``, ``_xvw`` full-day; ``r2pa1_etf_x1530`` at 15:30). Pass both as ``seed`` to the
-    future-rows and look-back tests (which change every input)."""
-    from veyra.research.alphas.r2 import px_stat_arb as psa
-
-    rng = np.random.default_rng(seed)
-    T, K = p.T, len(psa.ETFS)
-    x = rng.normal(0, 0.01, (T, K))
-    post = {
-        "r2pa1_etf_x": x,
-        "r2pa1_etf_dv": rng.lognormal(20, 0.3, (T, K)),
-        "r2pa1_etf_xvw": x + rng.normal(0, 0.002, (T, K)),
-    }
-    known = {"r2pa1_etf_x1530": x * 0.8 + rng.normal(0, 0.002, (T, K))}
-    return post, known
+    known by 15:30. No alpha has such arrays today. Pass both as ``seed`` to the future-rows and
+    look-back tests (which change every input)."""
+    return {}, {}
 
 
 def _boundaries(lo: int, hi: int, anchors=(0,)) -> list[int]:
