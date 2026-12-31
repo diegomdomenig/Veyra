@@ -1,4 +1,4 @@
-"""Competitor graph from 10-K text (helper of ``rx/comp.py``; not auto-imported).
+"""Competitor graph from 10-K text (not auto-imported).
 
 **Source.** ``data/clean/sec/text/sections`` (``veyra.sec.text``): Item 1 (business) and Item
 1A (risk factors) of every 10-K filed by a CIK of our securities, with ``known`` = the first

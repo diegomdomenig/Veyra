@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import lzma
 import struct
-from datetime import date
+from datetime import date, timedelta
 
 import numpy as np
 import polars as pl
@@ -177,6 +177,22 @@ def test_mcap_proxy():
     mc = pl.DataFrame({"security_id": ids[:20], "mcap": [100.0] * 20})
     out = ownership.with_mcap(pos, mc).filter(pl.col("security_id") == "S20@1")
     assert out["mcap"].item() == pytest.approx(300.0) and out["mcap_proxy"].item()
+
+
+def test_the_ratio_of_a_quarter_is_that_of_its_members(monkeypatch):
+    """The 13F share of the securities that join in 2020 (90%) is not in a 2016 estimate."""
+    old, new = [f"O{i}@1" for i in range(30)], [f"N{i}@1" for i in range(30)]
+    m = pl.DataFrame({"security_id": old + old + new,
+                      "formation_date": [date(2015, 1, 30)] * 30 + [date(2020, 1, 31)] * 60})  # fmt: skip
+    monkeypatch.setattr(common, "members", lambda: m)
+    monkeypatch.setattr(ownership, "snapshot_date", lambda q: q + timedelta(days=47))
+    pos = pl.DataFrame({"security_id": [*old, *new, "X@1"],
+                        "value": [50.0] * 30 + [90.0] * 30 + [70.0]})  # fmt: skip
+    mc = pl.DataFrame({"security_id": old + new, "mcap": [100.0] * 60})
+    seen = ownership.members_by(ownership.snapshot_date(date(2016, 3, 31)))
+    assert seen == set(old)
+    x = ownership.with_mcap(pos, mc, seen).filter(pl.col("security_id") == "X@1")
+    assert x["mcap"][0] == pytest.approx(70 / 0.5) and x["mcap_proxy"][0]
 
 
 def test_holdings_sources_xml_wins(tmp_path):
