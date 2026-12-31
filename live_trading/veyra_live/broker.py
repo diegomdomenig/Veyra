@@ -17,7 +17,8 @@ from typing import Protocol
 
 import httpx
 
-from .settings import PAPER_URL, secret
+from . import model
+from .settings import PAPER_URL, last_call, secret
 
 log = logging.getLogger(__name__)
 
@@ -50,7 +51,7 @@ class Order:
     kind: str = MARKET
     price: float = 0.0  # what we think a share costs, for the limits
     reduce: bool = False  # only makes a position smaller: never more than is held is sent
-    limit: float | None = None  # not at a worse price than this; without one it is refused
+    limit: float | None = None  # not at a worse price than this; without one it is refused (``unlimited``)
 
     @property
     def dollars(self) -> float:
@@ -230,11 +231,12 @@ class Alpaca:
 
     def submit(self, order: Order) -> State:
         """Send an order. Raises :class:`Rejected`, :class:`Unsent` or :class:`Unknown`."""
-        if not order.limit:
+        if not order.limit and not unlimited(order):
             raise Rejected("an order without a limit: none is ever sent")
+        price = {"type": "limit", "limit_price": tick(order.limit, order.side)} if order.limit else {"type": "market"}
         body = {
             "symbol": order.symbol, "qty": str(order.qty), "side": "buy" if order.side > 0 else "sell",
-            "type": "limit", "limit_price": tick(order.limit, order.side), "time_in_force": {MARKET: "day", OPEN: "opg", CLOSE: "cls"}[order.kind],
+            **price, "time_in_force": {MARKET: "day", OPEN: "opg", CLOSE: "cls"}[order.kind],
             "client_order_id": order.id,
         }  # fmt: skip
         try:
@@ -299,6 +301,11 @@ class Alpaca:
             raise BrokerError(f"suspend_trade={on}: {type(e).__name__}") from e
         if not r.is_success or r.json().get("suspend_trade") is not on:
             raise BrokerError(f"suspend_trade={on}: HTTP {r.status_code} {r.text[:200]}")
+
+
+def unlimited(o: Order) -> bool:
+    """May it go without a limit? Only what gets out, in the last two minutes of a day for which the owner said so."""
+    return o.limit is None and o.kind == MARKET and o.reduce and last_call(model.now())
 
 
 def tick(limit: float, side: int) -> str:

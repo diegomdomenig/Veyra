@@ -19,6 +19,7 @@ from .broker import (
     Position,
     Rejected,
     State,
+    unlimited,
 )
 from .journal import Journal
 from .settings import CAPITAL, ETFS, NY, TIMES
@@ -107,7 +108,7 @@ class Sim:
     def _submit(self, order: Order) -> State:
         if order.id in self.all:
             return self.all[order.id]
-        if not order.limit:
+        if not order.limit and not unlimited(order):
             raise Rejected("an order without a limit: none is ever sent")
         at = self._clock().astimezone(NY)
         m = at.hour * 60 + at.minute

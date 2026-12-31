@@ -6,8 +6,8 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 
 import pytest
-from veyra_live import engine
-from veyra_live.broker import CLOSE, MARKET, OPEN, Asset, Rejected
+from veyra_live import engine, settings
+from veyra_live.broker import CLOSE, MARKET, OPEN, Asset, Order, Rejected, unlimited
 from veyra_live.model import Exit
 from veyra_live.settings import ETFS, NY
 from veyra_live.sim import Sim
@@ -34,7 +34,7 @@ class Slow(Sim):
                 p *= 1 + s.side * self.half
                 wait = self.waits.setdefault(k, self.dice.uniform(*self.lag))
                 late = (at - datetime.fromisoformat(s.submitted)).total_seconds() < wait
-                if late or s.side * (p - round(s.limit, 2)) > 1e-9:
+                if late or s.limit and s.side * (p - round(s.limit, 2)) > 1e-9:
                     continue
                 if n > 1 and self.dice.random() < self.partial:
                     n = self.dice.randrange(1, n)
@@ -155,3 +155,34 @@ def test_without_the_auction_a_stock_that_something_enters_there_still_leaves_th
     w.run(ny(D, 9, 20), ny(D, 9, 40), step=5)
     w.run(ny(D, 15, 38), ny(D, 16, 2), step=5)
     assert w.held["AAA"] == -50 and w.journal.book()["AAA"] == -50
+
+
+@pytest.mark.parametrize("said", [True, False])
+def test_what_is_left_at_1558_goes_at_the_market_on_a_day_the_owner_named_and_on_no_other(w, monkeypatch, said):
+    monkeypatch.setattr(settings, "LAST_CALL_DAYS", frozenset({D} if said else ()))
+    monkeypatch.setattr(engine, "TIMES", replace(engine.TIMES, exits_auction=False))
+    w.trades = [trade(), trade("BBB", side=-1, hedge="XLK")]
+    w.engine()
+    w.run(ny(D, 9, 25), ny(D, 9, 40), step=5)
+    assert set(w.held) == {"AAA", "XLF", "BBB", "XLK"}
+    w.sim.half, w.sim.lag = 0.15, (5, 30)  # nobody pays what our limits ask
+    w.run(ny(D, 15, 38), ny(D, 16, 2), step=5)
+    free = [o for o in w.journal.orders(D) if o["lim"] is None]
+    if not said:
+        assert not free and w.held["AAA"] == 50
+        return
+    assert w.held == {} and {o["symbol"] for o in free} >= {"AAA", "BBB"}
+    assert all(o["reduce"] and datetime.fromisoformat(o["made_at"]) >= ny(D, 15, 58) for o in free)
+    assert not any(o["kind"] == CLOSE for o in w.journal.orders(D))
+
+
+def test_an_order_without_a_limit_only_gets_out_and_only_in_the_last_two_minutes(monkeypatch):
+    monkeypatch.setattr(settings, "LAST_CALL_DAYS", frozenset({D}))
+    out = Order("x", "AAA", -1, 5, MARKET, 10.0, True)
+    at = {}
+    monkeypatch.setattr("veyra_live.model.now", lambda: at["now"])
+    for hour, minute, day, o, right in ((15, 58, D, out, True), (15, 59, D, out, True), (15, 57, D, out, False), (16, 0, D, out, False),
+                                        (15, 58, DAYS[2], out, False), (15, 58, D, replace(out, reduce=False), False),
+                                        (15, 58, D, replace(out, kind=CLOSE), False), (15, 58, D, replace(out, limit=0.0), False)):  # fmt: skip
+        at["now"] = ny(day, hour, minute, 30)
+        assert unlimited(o) == right, (hour, minute, day, o)

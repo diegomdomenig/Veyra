@@ -119,7 +119,9 @@ sender. `probe.py` tests the connection with one-share orders.
   - *Exits at the close* go into the auction, as in the backtest, with a limit against senseless prices only (20-50%). What the auction refuses goes
     at limits near the bid or ask from 15:50. `TIMES.exits_auction = False` sends all of it that way: for the paper account, which has no real
     auction and may give the shares back after 16:00, when the hedges are gone. Stocks that something enters at the close stay in the auction.
-  - *`kill --flatten`* is the one exception: Alpaca closes everything at the market, on the owner's word only.
+  - *Exceptions, on the owner's word only:* `kill --flatten` (Alpaca closes everything at the market), and the days in `settings.LAST_CALL_DAYS`
+    (2026-12-31 alone): exits at the close go at limits from 15:50, and what is still held at 15:58 goes at the market. An order whose limit the
+    market would pay already is left alone then: a new one would only wait again.
 - **Orders with a limit of their own (L-04, UD-03) go on after the auction only if the session opened within it:** for the others
   "unfilled" is a right result. On 23 December the paper account gave back three of three one-share orders for the opening auction; all
   three were ETFs. How it treats stocks and limits there only the first sessions can show; at 09:32 a message says how many limit orders

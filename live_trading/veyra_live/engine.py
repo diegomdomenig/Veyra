@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from typing import Protocol
 
-from . import model, size
+from . import model, settings, size
 from .broker import CLOSE, DEAD, MARKET, OPEN, Asset, BrokerError, Order, State, Unknown
 from .guard import Guard, Picture
 from .journal import HEDGE, STOCK, WAITING, Journal, Lot
@@ -401,10 +401,13 @@ class Engine:
 
     def _touch(self, symbol: str, side: int) -> float:
         """What a buyer pays now, or a seller gets: the other side of the quote, else the last price."""
+        return self._quote(symbol, side) or self._about(symbol)
+
+    def _quote(self, symbol: str, side: int) -> float | None:
         q = getattr(self.px, "seen", lambda _: None)(symbol)
         if q and model.now() - q[2] <= QUOTE_AGE and math.isfinite(p := q[1] if side > 0 else q[0]) and p > 0:
             return p
-        return self._about(symbol)
+        return None
 
     def _enter_at(self, symbol: str, side: int, kind: str, lots: Iterable[str]) -> float:
         """The limit of what enters, by the price it was decided at: the same as long as it is wanted. So what the opening auction
@@ -458,8 +461,10 @@ class Engine:
         for r in sorted(old, key=lambda r: r["made_at"]):
             made = datetime.fromisoformat(r["made_at"])
             hangs = at - made >= HANGS or made < self._end <= at
+            if settings.last_call(at):  # they go again without a limit; not what the market would pay already: it would only wait anew
+                hangs |= self._quote(r["symbol"], r["side"]) is None
             behind = r["side"] * (self._touch(r["symbol"], r["side"]) - r["lim"]) > 0
-            if (behind or hangs) and back < MOST_BACK and self._ask_back(r):
+            if (behind or hangs) and (back < MOST_BACK or settings.last_call(at)) and self._ask_back(r):
                 back += 1
                 if not behind and not r["filled"] and at - made >= HANGS:
                     self._hung |= {*self.j.parts(r["id"])}
@@ -708,7 +713,7 @@ class Engine:
             else:
                 both = self.j.did(self.session, "closing") and clock >= TIMES.decide_close
                 how = CLOSE if (both or clock >= TIMES.exits_close) and clock <= TIMES.send_close else None
-                if not TIMES.exits_auction and x.symbol not in shared:
+                if not (TIMES.exits_auction and self.session not in settings.LAST_CALL_DAYS) and x.symbol not in shared:
                     how = None  # it goes from ``out_close`` on
             if how == MARKET and x.left > sum(w.qty for w in x.going if w.kind == CLOSE):  # what is in the auction is on its way
                 due_[x.id] = since = self._due.get(x.id, at)
@@ -778,6 +783,8 @@ class Engine:
             less = held * side < 0
             # (what enters against shares of another trade is still an entry, and is not sent after the price)
             limit = g.limit or (self._leave(s, side, how) if g.out else self._enter_at(s, side, how, g.parts))
+            if how == MARKET and g.out and less and settings.last_call(self.at):
+                limit = None
             if how == MARKET and not g.out and any(x.id in g.parts and x.entry == OPEN for x in self.j.lots()):
                 limit = (min if side > 0 else max)(limit, self._opened(s) or limit)
             o = Order(self._id(s, how), s, side, abs(g.qty), how, g.limit or self._about(s), less, limit)
@@ -892,7 +899,8 @@ class Engine:
             p, side = self._about(s), 1 if n > 0 else -1
             most = max(int(0.98 * self.limits.etf_order / p), 1)
             for q in range(0, abs(n), most):
-                o = Order(self._id(s, kind), s, side, min(most, abs(n) - q), kind, p, now_ * n < 0, self._leave(s, side, kind))
+                limit = None if kind == MARKET and now_ * n < 0 and settings.last_call(at) else self._leave(s, side, kind)
+                o = Order(self._id(s, kind), s, side, min(most, abs(n) - q), kind, p, now_ * n < 0, limit)
                 out.append(Ready(o, HEDGE, {}, FOR_HEDGE, abs(n) * p))
         self._send(out, at)
 

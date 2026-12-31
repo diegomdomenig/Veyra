@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
-from datetime import time
+from datetime import date, datetime, time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -118,6 +118,17 @@ class Paying:
 
 
 SIZING, LIMITS, TIMES, PAYING = Sizing(), Limits(), Times(), Paying()
+
+# The owner's word for these days only (2026-12-31, paper account): what leaves at the close goes at limits from ``out_close`` on, not in
+# the auction, and what is still held at ``LAST_CALL`` goes at the market. On all other days no order without a limit is ever sent.
+LAST_CALL_DAYS = frozenset({date(2026, 12, 31)})
+LAST_CALL = time(15, 58)
+
+
+def last_call(at: datetime) -> bool:
+    """May an order that only makes a position smaller go without a limit now?"""
+    at = at.astimezone(NY)
+    return at.date() in LAST_CALL_DAYS and LAST_CALL <= at.time() < time(16)
 
 
 def secret(name: str) -> str:
