@@ -237,6 +237,24 @@ def test_the_news_end_with_the_close(monkeypatch):
     assert asked[0]["published.lte"] == f"{end.astimezone(UTC):%Y-%m-%dT%H:%M:%SZ}" and asked[1]["date.lte"] == str(DAY)
 
 
+def test_an_article_listed_twice_counts_once_as_it_was_last_updated(monkeypatch):
+    """As in the live feed and in research: the record updated last, not the one published last."""
+    at = datetime(DAY.year, DAY.month, DAY.day, 10, tzinfo=NY)
+    say = lambda t: t.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+    new = {"benzinga_id": 7, "published": say(at), "last_updated": say(at + timedelta(seconds=40)), "title": "a", "tickers": ["SRC"], "channels": []}
+    old = new | {"published": say(at + timedelta(seconds=5)), "last_updated": say(at + timedelta(seconds=5)), "title": "b"}
+    got = []
+    monkeypatch.setattr(I.px, "pages", lambda path, params: [new, old] * 50)
+    monkeypatch.setattr(I.news, "article_events", lambda articles, who: got.extend(articles) or [])
+    for k in ("filing_events", "release_events"):
+        monkeypatch.setattr(I.news, k, lambda *a: [])
+    for k in ("dividend_events", "coverage_events"):
+        monkeypatch.setattr(I.facts, k, lambda *a: [])
+    monkeypatch.setattr(I.news, "read_release", lambda x: x)
+    I.told(DAY, DAYS, NAMES, {}, [], lambda *a: None)
+    assert [(a.id, a.updated) for a in got] == [(7, at.astimezone(UTC) + timedelta(seconds=40))]
+
+
 def test_releases_and_reports_end_with_the_close(tmp_path, monkeypatch):
     monkeypatch.setattr(I, "WORK", tmp_path)
     monkeypatch.setattr(I, "_live", lambda *a: [])
