@@ -187,6 +187,25 @@ def test_the_holdout_years_are_read_only_when_it_is_open(tmp_path, monkeypatch):
     assert [f.stem for f in PM.files()] == ["2023", "2024"]
 
 
+def test_arrays_of_a_panel_file_are_kept_on_disk(tmp_path, monkeypatch):
+    from veyra.research import panel
+
+    monkeypatch.setattr(opening, "ROOT", tmp_path / "opening")
+    monkeypatch.setattr(opening, "_auction_files", lambda p: [])
+    monkeypatch.setattr(opening, "auctions", lambda p: _auctions(p, [(1, 10.6, 500)]))
+    p = _small([10, 11, 12], [10, 10.5, 11.5])
+    assert not (tmp_path / "opening").exists()
+    panel.save(p, tmp_path / "p.npz")
+    q = panel.load_file(tmp_path / "p.npz")
+    first = opening.prices(q)
+    monkeypatch.setattr(opening, "_prices", None)  # it is read from now on
+    again = opening.prices(q)
+    for k, v in first.items():
+        np.testing.assert_array_equal(v, again[k])
+        assert not again[k].flags.writeable
+    assert first["open_price"][1, 0] == np.float32(10.6)
+
+
 # --------------------------------------------------------------------------- evaluation
 
 
