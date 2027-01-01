@@ -407,7 +407,7 @@ def line(c: pl.DataFrame) -> dict:
     """One printed row out of the cuts of a variant."""
     h = c.filter(pl.col("value") == "hedged")
     one = {(r["cut"], r["key"]): r for r in h.iter_rows(named=True)}
-    a, yr = one["all", ""], [r["bps"] for (k, _), r in one.items() if k == "year"]
+    a, yr = one["all", ""], [r["bps"] for (k, _), r in one.items() if k == "year" and r["bps"] is not None]
     get = lambda *k: round(one[k]["bps"], 1) if k in one else None  # noqa: E731
     return {"trades": a["n"], "a day": round(a["per_day"], 1), "gross": round(a["bps"], 1), "t": round(a["t"], 1),
             "net": round(a["net_bps"], 1), "years up": f"{sum(v > 0 for v in yr)}/{len(yr)}", "long": get("side", "long"),
