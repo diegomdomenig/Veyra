@@ -36,7 +36,7 @@ def d(monkeypatch, tmp_path):
 
     d = Day()
     d.extras, d.extra_code, d.next = [], 0, None
-    d.texts, d.texts_code = [], 0
+    d.texts, d.texts_code, d.critical = [], 0, []
     d.codes, d.builds, d.said, d.loud, d.runs, d.built, d.killed, d.versions = [0], [(60, 0)], [], [], [], [], [], []
 
     class Popen:
@@ -109,6 +109,7 @@ def d(monkeypatch, tmp_path):
 
     def alert(text, critical=None):
         d.said.append(text)
+        d.critical.append(critical)
         d.loud += [text] if critical else []
 
     for m in (S, backup):
@@ -297,12 +298,14 @@ def test_the_evening_builds_the_next_session(d):
     assert d.extras[0][0] == hour(22, 20)  # EDGAR's index is there
 
 
-@pytest.mark.parametrize("code, said", [(0, ""), (1, "(1)"), (None, "too long"), (OSError("no memory"), "did not start")])
+@pytest.mark.parametrize("code, said", [(0, ""), (1, "(1)"), (None, "too long"),
+                                        (OSError("no memory"), "did not start"), (ValueError("anything"), "did not start")])
 def test_the_texts_of_the_news_are_read_beside_the_builds(d, code, said):
     d.at, d.texts_code = hour(20, 35), code
     assert S.prepare() == 0
     assert d.texts == [hour(20, 35)] and d.built[0] == hour(20, 35) and len(d.extras) == 2  # nothing waited for them
     assert len(d.said) == bool(said) and said in "".join(d.said) and not d.loud
+    assert d.critical == [False] * bool(said)  # not left to the wording
     assert len(d.killed) == (code is None)
 
 

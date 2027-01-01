@@ -23,3 +23,4 @@ def silent(monkeypatch):
     # it would read Massive's list into the real folder
     monkeypatch.setattr(newstext, "start", lambda: None)
     monkeypatch.setattr(newstext, "stop", lambda: None)
+    monkeypatch.setattr(newstext, "check", lambda: None)

@@ -319,8 +319,9 @@ def _texts(cwd: Path) -> subprocess.Popen | None:
     try:
         with _log(LIVE / "news", "text.log") as out:
             return subprocess.Popen([sys.executable, "-m", "veyra_live.newstext"], cwd=cwd, env=freeze.env(None), stdout=out, stderr=out)
-    except OSError as e:
-        alert(f"the catch-up of the news texts did not start: {type(e).__name__}")
+    except Exception as e:  # noqa: BLE001 - the norms must be built all the same
+        log.exception("news texts")
+        alert(f"the catch-up of the news texts did not start: {type(e).__name__}", critical=False)
         return None
 
 
@@ -328,13 +329,17 @@ def _texts_done(p: subprocess.Popen | None) -> None:
     if p is None:
         return
     try:
-        code = p.wait(TOOK_TEXTS)
-    except subprocess.TimeoutExpired:
-        p.kill()
-        code = "it took too long"
-    log.info("news texts: %s", code or "caught up")
+        try:
+            code = p.wait(TOOK_TEXTS)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            code = "it took too long"
+        log.info("news texts: %s", code or "caught up")
+    except Exception as e:  # noqa: BLE001 - what the evening has built counts
+        log.exception("news texts")
+        code = type(e).__name__
     if code:
-        alert(f"the news texts of this evening are not saved ({code}): the next session and the next evening try again")
+        alert(f"the news texts of this evening are not saved ({code}): the next session and the next evening try again", critical=False)
 
 
 def prepare() -> int:
@@ -347,8 +352,9 @@ def prepare() -> int:
     today = began.date()
     session = today if began.time() < NIGHT and sessions.close(today) else sessions.following(today)
     awake(True)
-    texts = _texts(Path(__file__).resolve().parents[1])
+    texts = None
     try:
+        texts = _texts(Path(__file__).resolve().parents[1])
         with _log(LIVE / "norms") as out:
             b, told = Builder(session, Path(__file__).resolve().parents[1], out, []), False
             while why := b.one():

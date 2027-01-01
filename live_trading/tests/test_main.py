@@ -119,19 +119,21 @@ def test_a_whole_session(w):
     assert "ready" in ready and "norms built this morning" in ready and "Nothing left over" in done and "no links" in ready
 
 
-@pytest.mark.parametrize("broken", [(), ("start",), ("stop",), ("start", "stop")])
+@pytest.mark.parametrize("broken", [(), ("start",), ("stop",), ("check",), ("start", "check", "stop")])
 def test_the_texts_of_the_news_are_kept_all_day_or_not_and_the_day_goes_on(w, monkeypatch, broken):
     from veyra_live import newstext
 
     calls = []
-    for k in ("start", "stop"):
+    for k in ("start", "check", "stop"):
         monkeypatch.setattr(newstext, k, lambda k=k: calls.append((k, len(w.rules), len(w.told))) or (k in broken and fail()))
     w.trades = [trade()]
     w.at = ny(D, 9, 5)
     assert R.run(shadow=False) == 0
     assert w.held == {} and len(w.told) == 2
-    assert calls == [("start", 0, 0), ("stop", 1, 2)]  # before the feeds begin; and when all else is done
-    assert len(w.said) == len(broken) and all("Trades are not affected" in x for x in w.said)
+    looks = [c for c in calls if c[0] == "check"]
+    assert [c for c in calls if c not in looks] == [("start", 0, 0), ("stop", 1, 2)]  # before the feeds begin; and when all else is done
+    assert len(looks) > 20 if not broken or broken == ("stop",) else len(looks) == ("start" not in broken)
+    assert len(w.said) == bool(broken) and all("Trades are not affected" in x for x in w.said)
 
 
 @pytest.mark.parametrize("cmd", ["start", "watch", "prepare", "run"])

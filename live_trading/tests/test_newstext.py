@@ -19,7 +19,7 @@ from test_news import DAY, World, feed, refs, stamp  # noqa: E402
 from test_news import raw as bare  # noqa: E402
 from veyra_live import edgar, news  # noqa: E402
 from veyra_live import newstext as T  # noqa: E402
-from veyra_live.newstext import start, stop  # noqa: E402 - before ``conftest`` takes them away
+from veyra_live.newstext import check, start, stop  # noqa: E402 - before ``conftest`` takes them away
 
 LATER = DAY + timedelta(days=30)
 
@@ -39,7 +39,7 @@ def w(monkeypatch, tmp_path):
     monkeypatch.setattr(T, "AGAIN", 0.05)
     monkeypatch.setattr(T, "TICK", 0.05)
     monkeypatch.setattr(T, "PATIENCE", 0.05)
-    monkeypatch.setattr(T, "alert", w.said.append)
+    monkeypatch.setattr(T, "alert", lambda text, critical=None: w.said.append((text, critical)))
     monkeypatch.setattr(news, "ANSWERS", [])
     w.k = T.Keeper(w.path)
     w.k.start()
@@ -313,7 +313,8 @@ def test_a_damaged_file_is_put_aside_and_what_we_know_goes_into_a_new_one(w, whe
     until(lambda: w.k.failures)
     go(w, minutes=1, settle=False)
     go(w, minutes=5)
-    assert len(list(w.path.parent.glob("text-damaged-*.sqlite"))) == 1 and "damaged" in w.said[0] and len(w.said) == 1
+    assert len(list(w.path.parent.glob("text-damaged-*.sqlite"))) == 1 and "damaged" in w.said[0][0]
+    assert [c for _, c in w.said] == [False]  # the word "disk" in a reason would make it urgent
     first = [(0, None, False)] if when == "during" else [(1, None, False)]
     assert seen(w, 1) == seen(w, 2) == first and seen(w, 3) == ([(1, 0, True)] if when == "during" else first)
 
@@ -361,14 +362,84 @@ def test_too_many_wait_for_the_disk(w, monkeypatch):
     assert len(w.k._waiting) == 3 and len(w.k.lost) == 5
 
 
-def test_the_owner_hears_of_it_once(w, monkeypatch):
-    monkeypatch.setattr(w.k._store, "add", lambda *a: 1 / 0)
-    go(w, settle=False)
-    until(lambda: w.k.failures > 2)
+@pytest.fixture
+def looked(w, monkeypatch):
+    """The session's round looks every time."""
+    monkeypatch.setattr(T, "_keeper", w.k)
+    monkeypatch.setattr(T, "_looked", 0.0)
+    monkeypatch.setattr(T, "_told", False)
+    monkeypatch.setattr(T, "LOOK", 0.0)
+    monkeypatch.setattr(T, "check", check)
+    go(w)
+    T.check()
     assert not w.said
+
+
+def told(w, *words):
+    for _ in range(3):
+        T.check()
+    ((text, critical),) = w.said
+    assert critical is False and all(x in text for x in (*words, "Trades are not affected"))
+
+
+def test_the_owner_hears_once_of_writes_that_fail(w, looked, monkeypatch):
+    monkeypatch.setattr(w.k._store, "add", lambda *a: (_ for _ in ()).throw(OSError("the disk is gone")))
+    go(w, raw(3, 0.5), minutes=1, settle=False)
+    until(lambda: w.k.failures > 2)
+    T.check()
+    assert not w.said  # it may pass
     monkeypatch.setattr(T, "TOLD", 0.0)
-    until(lambda: w.k.failures > 6)
-    assert len(w.said) == 1 and "Trades are not affected" in w.said[0]
+    told(w, "no write has worked", "the disk is gone")
+
+
+def test_the_owner_hears_once_of_a_write_that_never_returns(w, looked, monkeypatch):
+    hang = threading.Event()
+    monkeypatch.setattr(w.k._store, "add", lambda *a: hang.wait(10))
+    go(w, raw(3, 0.5), minutes=1, settle=False)
+    until(lambda: w.k._waiting)
+    threading.Event().wait(0.06)  # ``time.sleep`` does nothing here
+    T.check()
+    assert not w.said
+    monkeypatch.setattr(T, "HUNG", 0.02)
+    began = time.monotonic()
+    told(w, "stood still")
+    assert time.monotonic() - began < 0.1
+    hang.set()
+
+
+def test_the_owner_hears_once_of_a_dead_thread(w, looked):
+    w.k.leave()
+    told(w, "has ended")
+
+
+def test_a_look_a_minute_is_enough(w, looked, monkeypatch):
+    monkeypatch.setattr(T, "LOOK", 60.0)
+    w.k.leave()
+    T.check()
+    assert not w.said
+    monkeypatch.setattr(T, "_keeper", None)
+    monkeypatch.setattr(T, "LOOK", 0.0)
+    T.check()  # before the start and after the end
+    assert not w.said
+
+
+@pytest.mark.parametrize("how", ["well", "dead", "hangs"])
+def test_the_end_always_says_what_became_of_it(w, monkeypatch, caplog, how):
+    caplog.set_level("INFO")
+    go(w)
+    hang = threading.Event()
+    if how == "dead":
+        w.k._over.set()
+        w.k.join(5)
+    if how == "hangs":
+        monkeypatch.setattr(w.k._store, "add", lambda *a: hang.wait(5))
+        go(w, raw(3, 0.5), minutes=1, settle=False)
+        until(lambda: w.k._waiting)
+    w.k.leave(0.2)
+    (x,) = [r for r in caplog.records if "new versions written" in r.message]
+    assert "last write 08:00:00" in x.message and (x.levelname == "INFO") == (how == "well")
+    assert {"well": "written", "dead": "had ended before", "hangs": "did not wait"}[how] in x.message
+    hang.set()
 
 
 def test_the_end_waits_for_a_moment_only(w, monkeypatch):
@@ -479,6 +550,8 @@ def test_it_tries_until_it_gets_through(monkeypatch, tmp_path):
 def test_the_command(monkeypatch, tmp_path, w, m, capsys):
     monkeypatch.setattr(T.count, "__defaults__", (w.path,))
     monkeypatch.setattr(T.time, "sleep", lambda s: None)
+    phone = []
+    monkeypatch.setattr(T.alerts, "start", phone.append)
     monkeypatch.setattr(T, "catch_up", lambda: 1 / 0)
     assert T.main([]) == 1
     real = T.Store(w.path, 1)
@@ -487,6 +560,7 @@ def test_the_command(monkeypatch, tmp_path, w, m, capsys):
     monkeypatch.setattr(T, "catch_up", lambda: None)
     assert T.main([]) == 0 and T.main(["--count"]) == 0
     said = capsys.readouterr().out
+    assert len(phone) == 2  # not for ``--count``
     assert "1 articles in 1 versions" in said and "Something" not in said
 
 

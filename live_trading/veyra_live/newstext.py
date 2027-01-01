@@ -6,7 +6,7 @@ For a later reader that measures sentiment, and its change, live and in the hist
 there is no request more. The feed hands each answer over as it came (``take``: a place in a short queue, microseconds) and goes on.
 A thread of its own finds what is new in it and writes that down. Whatever happens there, a full disk, a locked or damaged file,
 a slow write, the feed does not notice: texts wait in memory, and what gets lost is counted, logged and read again from
-Massive's list.
+Massive's list. ``check``, once a minute in the session's rounds, tells the owner once if texts are not being saved.
 
 **A version** is a set of contents (``FIELDS``) that differs from those before. One row each, never changed and never deleted.
 Massive's list itself has two records for some articles, seconds apart in ``published``; both are kept. If a record goes back to
@@ -50,11 +50,11 @@ from typing import NamedTuple
 
 import polars as pl
 
-from . import news, prices
+from . import alerts, news, prices
 from .alerts import alert
 from .backup import LOW
 from .model import now
-from .settings import LIVE, NY
+from .settings import LIVE, NY, secret
 
 log = logging.getLogger(__name__)
 
@@ -67,7 +67,9 @@ FLIPS = 50  # changes of one record in a session that are written down; a list t
 TICK = 1.0  # seconds after which the thread looks up though no answer came
 PATIENCE = 2.0  # seconds for a lock on the file to go away
 AGAIN = 15.0  # seconds after a failed write until the next try
-TOLD = 900.0  # seconds without a good write after which the owner hears of it, once
+TOLD = 900.0  # seconds without a good write after which the owner hears of it, once,
+HUNG = 180.0  # and without a sign of life of the thread, which sits in one write then
+LOOK = 60.0  # seconds between two looks at it
 WATCHING = timedelta(minutes=2)  # without an answer for longer than this nobody was watching (as ``news.py`` has it)
 WHOLE = timedelta(minutes=15)  # and this is the most between two looks at older articles: five minutes, and eight more near the open
 
@@ -235,7 +237,7 @@ class Store:
             except OSError as x:  # somebody reads it: the next try
                 return log.error("news text: the damaged file cannot be put aside: %s", type(x).__name__)
             alert(f"the file with the news texts was damaged and is now {to.name}: a new one begins, Massive's list fills it again, "
-                  "without the times at which earlier articles were first seen")  # fmt: skip
+                  "without the times at which earlier articles were first seen", critical=False)  # fmt: skip
 
     def close(self) -> None:
         if self._db is not None:
@@ -266,7 +268,8 @@ class Keeper(threading.Thread):
         self._flips: Counter[tuple[int, str]] = Counter()
         self._next = 0.0  # no write before this
         self._since = 0.0  # of the first of the failures in a row
-        self._why, self._warned, self._told = "", False, 0
+        self._why, self._told = "", 0
+        self._beat, self.written = time.monotonic(), ""  # the last sign of life; when something was written last
         self.new = self.live = self.failures = self.dropped = self.unreadable = 0
         self.lost: set[tuple[int, str]] = set()  # versions that did not fit into the memory; later answers may bring them again
 
@@ -279,7 +282,7 @@ class Keeper(threading.Thread):
 
     def run(self) -> None:
         while True:
-            x = None
+            x, self._beat = None, time.monotonic()
             try:
                 over = self._over.is_set()
                 try:
@@ -302,11 +305,10 @@ class Keeper(threading.Thread):
         except Exception as e:  # noqa: BLE001
             self._fail(e)
         self._store.close()
-        (log.warning if self._waiting or self.dropped or self.failures or self.lost else log.info)("news text: %s", self.summary())
 
     def summary(self) -> str:
         return (f"{self.new} new versions written, {self.live} seen live; {len(self._waiting)} not written, {len(self.lost)} lost from "
-                f"memory, {self.failures} writes failed, {self.dropped} answers left out, {self.unreadable} records not understood")  # fmt: skip
+                f"memory, {self.failures} writes failed, {self.dropped} answers left out, {self.unreadable} records not understood; last write {self.written or 'never'}")  # fmt: skip
 
     def _note(self, raw: list, asked: datetime, since: datetime, got: datetime) -> None:
         versions, bad = _read(raw)
@@ -355,6 +357,7 @@ class Keeper(threading.Thread):
         self.lost.difference_update(self._waiting)
         self._waiting.clear()
         self._changes.clear()
+        self.written = f"{now().astimezone(NY):%H:%M:%S}"
         if self._why:
             log.warning("news text: written again, %d new versions (%s)", new, self._why)
         self._why = ""
@@ -370,18 +373,28 @@ class Keeper(threading.Thread):
         if why != self._why:  # once, not every few seconds
             log.error("news text: not written, %d versions wait: %s", len(self._waiting), why)
         self._why = why
-        if not self._warned and time.monotonic() - self._since > TOLD:
-            self._warned = True
-            alert(f"the texts of the news have not been saved for {TOLD / 60:.0f} minutes ({why}). Trades are not affected")
+
+    def trouble(self) -> str:
+        """Why texts are not being saved, or "". For other threads: reads only, and waits for nothing."""
+        t = time.monotonic()
+        if not self.is_alive():
+            return "the thread that saves them has ended"
+        if (still := t - self._beat) > HUNG:
+            return f"the thread that saves them has stood still for {still / 60:.0f} minutes, {self.dropped} answers were left out"
+        if (why := self._why) and t - self._since > TOLD:
+            return f"no write has worked for {(t - self._since) / 60:.0f} minutes: {why}"
+        return ""
 
     def leave(self, patience: float = 5.0) -> None:
-        """Write what waits, for at most so many seconds."""
+        """Write what waits, for at most so many seconds, and log what became of it all."""
+        ended = not self.is_alive()
         self._over.set()
         with suppress(queue.Full):
             self._queue.put_nowait(None)  # wakes it
         self.join(patience)
-        if self.is_alive():
-            log.warning("news text: the end did not wait for it: %s", self.summary())
+        how = "; the thread had ended before" if ended else "; the end did not wait for the last write" if self.is_alive() else ""
+        bad = how or self._waiting or self.dropped or self.failures or self.lost
+        (log.warning if bad else log.info)("news text: %s%s", self.summary(), how)
 
 
 # --------------------------------------------------------------------------- what nobody watched
@@ -437,17 +450,30 @@ def _catching(path: Path, over: threading.Event) -> None:
 # --------------------------------------------------------------------------- the session
 
 _keeper: Keeper | None = None
+_looked, _told = 0.0, False
 
 
 def start() -> None:
     """From here on the feed's answers are kept, until ``stop``. Called by the session only, so that no test and no replay writes
     times that are not true. Nothing is opened or asked for in this thread."""
-    global _keeper
+    global _keeper, _looked, _told
     if _keeper is None:
+        _looked, _told = time.monotonic(), False
         _keeper = Keeper(PATH)
         _keeper.start()
         news.ANSWERS.append(_keeper.take)
         threading.Thread(target=_catching, args=(PATH, _keeper._over), name="news text, gaps", daemon=True).start()
+
+
+def check() -> None:
+    """Tell the owner, once a session, if the texts are not being saved. In each round of the session: mostly it does nothing."""
+    global _looked, _told
+    if _keeper is None or _told or time.monotonic() - _looked < LOOK:
+        return
+    _looked = time.monotonic()
+    if why := _keeper.trouble():
+        _told = True
+        alert(f"the texts of the news are not saved ({why}). Trades are not affected", critical=False)
 
 
 def stop() -> None:
@@ -521,6 +547,8 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    if not a.count:
+        alerts.start(lambda: secret("NTFY_TOPIC"))  # for a damaged file; that it did not get through, ``supervise`` tells
     for i in range(0 if a.count else TRIES):
         try:
             catch_up()
