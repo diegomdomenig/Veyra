@@ -8,9 +8,10 @@ the return from there to the opening auction of t+1. What an idea reads is the o
 09:30 on any exchange (equal to the open of the first regular minute bar on 99.9% of stock-days),
 not the auction, which NYSE often holds seconds or minutes later. In 2012-2023 it is within half a
 basis point of the auction price on 78% (2012) to 92% (2019) of stock-days, more than 10 bp off on
-5-15% and more than 50 bp on 1-3%. Where they are far apart (200 bp and more) the auction price is
-the closer one to the next minutes' prices on about 75%, and 99.9% of the auction prices lie inside
-the day's range: the auction is right, and an order for the auction gets its price. So the trade
+5-15% and more than 50 bp on 1-3%. Where they are far apart (200 bp and more, 14 months looked at)
+the auction price is 1.2% from the median price of the five minutes after it, the daily open 2.8%,
+and 99.9% of the auction prices lie inside the day's range: the auction is right, and an order for
+the auction gets its price. So the trade
 tables' ``open_auction_price`` is used, unless it fails one of these tests:
 
 - at least ``MIN_SHARES`` (100) shares: the official open of a stock without an auction can be one
@@ -20,8 +21,8 @@ tables' ``open_auction_price`` is used, unless it fails one of these tests:
   reopening after a halt (MLM 2012-05-16: 65.273, trades at 75 then).
 
 Else the daily open stands in, also where the trade tables lack the stock (2.2% of stock-days).
-Prices more than 10% from the daily open are kept: of the 226 in 2012-2023 most are NYSE openings
-after the market-wide halts of March 2020, the others real moves within the first minutes.
+Prices more than 10% from the daily open are kept (226 in 2012-2023, 82 of them in 2020, mostly
+NYSE openings after the market-wide halts of March; looked at by hand, nearly all are real).
 
 **The trading panel** (``trading_panel``): ``p`` with ``ret`` from open to open,
 
@@ -469,7 +470,8 @@ def engine(
 
     Costs are those of the closing auction: 5 basis points a side in the headline, and the same
     model by spread and impact on the whole day's volume. An auction has one price and no spread,
-    but the opening one is much smaller (the median stock trades a tenth of its closing auction
-    there, see ``auction_dollars``), and its price is noisier: for a large book the 5 bp are too
-    kind, above all in small stocks. They rank the alphas; they do not say what a book can hold."""
+    but the opening one is small: 0.7-0.8% of the median stock's volume of the day ($60,000 in the
+    least liquid third in 2023, $1.5 million in the most liquid), a quarter of its closing
+    auction in 2012 and 7% of it in 2023 (``auction_dollars``). For a large book the 5 bp are too
+    kind, above all in small stocks: they rank the alphas, they do not say what a book can hold."""
     return OpenEngine(p, ctx, cost_model, window, threads, whole, close)
