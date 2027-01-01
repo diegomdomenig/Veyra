@@ -3,7 +3,7 @@
 ``python -m veyra_live.track``                 the evening job: the sessions that are new, and the last one again, whose data are final now
 ``python -m veyra_live.track --session D``     one session, once more
 ``python -m veyra_live.track --since D``       every session from ``D`` on, or up to ``--until D``
-``--no-insiders``                              don't read the insiders' filings (Forms 4) that the live program has not read, about 800 a session:
+``--no-insiders``                              don't read the insiders' filings (Forms 4) that the live program has not read, about 400 a session:
                                                EV110, EV110 3d and EV111 are then "not complete" there
 ``--again``                                    make our tables of the morning anew as well
 
@@ -32,7 +32,7 @@ A run replaces the rows of its sessions and of the three before, whose trades ma
 
 So one run in the evening tells the result, and the run of the next evening, which does the session before once more, corrects it. Recommended:
 17:00. At that hour the program that trades has finished, and its evening work (20:15 to 22:50) has not begun. A session takes 1 to 2
-minutes, two to three more if the program was off that morning, and 5 more if it has not read the insiders' filings.
+minutes, one to two more if the program was off that morning, and 3 to 4 more if it has not read the insiders' filings.
 """
 
 from __future__ import annotations
@@ -41,7 +41,6 @@ import argparse
 import contextlib
 import json
 import logging
-import os
 import sys
 import time
 from collections.abc import Collection, Iterator, Mapping, Sequence
@@ -245,6 +244,8 @@ def update(changed: Collection[date], failed: Mapping[date, str] | None = None) 
     """Price anew whatever a change of these sessions can move, and write the files. ``failed``: for the status."""
     stored = sorted(date.fromisoformat(f.stem) for f in (WORK / "decisions").glob("*.parquet"))
     every = [d for d in I.calendar(stored[-1]) if d >= stored[0]]
+    if not (changed := [d for d in changed if d in every]):
+        return status(every, failed or {})
     k = max(every.index(min(changed)) - HELD, 0)  # what was open then is priced again: its last closes may not have been final
     odd, holes = [], {}
     for i in range(k, len(every), AT_ONCE):
@@ -341,7 +342,7 @@ def main(argv: list[str] | None = None) -> int:
                 log.exception("%s", d)
                 failed[d] = f"{type(e).__name__}: {e}"
         if any((WORK / "decisions").glob("*.parquet")):
-            update(good or days, failed)
+            update(good, failed)
     log.info("%d sessions in %.0f s; %d requests to Massive, %d to the SEC", len(good), time.monotonic() - t0, I.COUNT.massive, I.COUNT.sec)
     for d, why in failed.items():
         print(f"{d} is not calculated: {why}")
@@ -349,5 +350,4 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    os.environ.setdefault("POLARS_MAX_THREADS", "4")
     sys.exit(main())

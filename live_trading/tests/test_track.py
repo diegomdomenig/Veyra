@@ -291,8 +291,11 @@ def test_a_price_that_could_not_be_had_makes_the_alpha_incomplete(folder, monkey
 
 def test_what_the_last_run_could_not_do_is_told(folder):
     folder.keep(DAYS[0], frame())
-    T.update([DAYS[0]], {DAYS[1]: "NotReady: no norms"})
-    s = folder.read()[2]
+    T.update([DAYS[0]])
+    before = folder.read()
+    T.update([], {DAYS[1]: "NotReady: no norms"})
+    t, d, s = folder.read()
+    assert t.equals(before[0]) and d.equals(before[1])
     assert s["last"] == str(DAYS[0]) and s["missing"] == [] and s["failed"] == {str(DAYS[1]): "NotReady: no norms"}
 
 
