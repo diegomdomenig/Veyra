@@ -230,6 +230,21 @@ def test_a_run_stopped_between_the_two_files_is_repaired(w, monkeypatch):
     assert d["gross"].sum() == pytest.approx((t["gross"] * t["usd"]).sum())
 
 
+def test_sessions_that_were_only_priced_again_are_repaired_too(w, monkeypatch):
+    """The decisions of the first session are final; only what it holds is priced with the third one."""
+    w.says = {DAYS[0]: frame(("EV34", "AAA", DAYS[0], 1, 30))}
+    for d in DAYS[:2]:
+        w.evening(d)
+    right, write = w.read(), I._write
+    monkeypatch.setattr(I, "_write", lambda x, path, **k: write(x.head(0), path) if path.name == "trades.parquet" else (_ for _ in ()).throw(KeyboardInterrupt))
+    with pytest.raises(KeyboardInterrupt):
+        T.update([DAYS[1]])
+    assert pl.read_parquet(w.path / "trades.parquet").height == 0 and not T.priced(DAYS[0])
+    monkeypatch.setattr(I, "_write", write)
+    T.update([])
+    assert w.read()[0].equals(right[0]) and w.read()[1].equals(right[1])
+
+
 def test_when_the_prices_cannot_be_had_the_status_says_so(w, monkeypatch):
     w.says = {d: one("AAA", d) for d in DAYS}
     w.evening(DAYS[0])
@@ -334,6 +349,9 @@ def test_an_auction_that_was_not_there_is_asked_for_again_until_the_day_is_final
     assert again == ["B", "C"] and got["B"] == 2e4
     assert ask(later, eve)[0] == ["C"]  # the last time
     assert ask(later, later) == ([], got | {"C": pytest.approx(nan, nan_ok=True)})
+    # a file of an evening that kept them, as an earlier version did
+    I._write(pl.DataFrame([("A", *tape["A"]), ("B", 20.0, 3, nan)], schema=I.OPENS, orient="row"), tmp_path / "opens" / f"{day}.parquet")
+    assert ask(later, eve) == (["B", "C"], got | {"C": pytest.approx(nan, nan_ok=True)})
 
 
 def test_the_requests_of_the_builders_count(monkeypatch):
@@ -435,6 +453,20 @@ def test_a_stock_that_does_not_trade_on_its_last_day_leaves_on_the_next_one(w, l
     assert t["open"].to_list() == [False] and t["x_session"].to_list() == [DAYS[8]] and t["x_flag"].to_list() == ["late"]
     assert t["ret"][0] == pytest.approx(46 / 51.5 - 1, abs=1e-6)
     assert d["gross"].sum() == pytest.approx(t["gross"][0] * t["usd"][0], rel=1e-6)
+
+
+def test_a_stock_that_never_trades_again_ends_with_its_last_price(w, monkeypatch):
+    monkeypatch.setattr(P.r3, "LATE_EXIT", 3)
+    monkeypatch.setattr(P, "LATE", 3)
+    monkeypatch.setattr(T, "SPAN", 6)
+    w.halted = {("AAA", d) for d in DAYS[3:]}
+    x = frame(("EV34", "AAA", DAYS[0], 1, 30))
+    assert nightly(w, x, 6)[0]["open"].to_list() == [True]
+    for d in DAYS[6:9]:
+        w.evening(d)
+    t, d, _ = w.read()
+    assert t["open"].to_list() == [False] and t["x_session"].to_list() == [DAYS[2]] and t["x_flag"].to_list() == ["gone"]
+    assert t["ret"][0] == pytest.approx(50 / 50.5 - 1, abs=1e-6) and d["gross"].sum() == pytest.approx(t["gross"][0] * t["usd"][0], rel=1e-6)
 
 
 def test_a_price_that_came_later_completes_the_session_before(w):
