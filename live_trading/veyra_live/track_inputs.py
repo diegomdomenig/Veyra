@@ -273,8 +273,8 @@ def minutes(day: date, names: Iterable[Norm]) -> tuple[pl.DataFrame, set[str]]:
 
 
 def _kept(kind: str, day: date, schema: dict, ticker: dict[str, str], one: Callable[[str], tuple]) -> pl.DataFrame:
-    """A row for each name of ``ticker``, out of our file or asked for. That there was no auction is kept only when the day is final: in the
-    evening it may not be on the tape yet."""
+    """A row for each name of ``ticker``, out of our file or asked for. That there was no auction is believed only if it was asked for
+    when the day was final: in the evening it may not be on the tape yet."""
     path = WORK / kind / f"{day}.parquet"
     whole = pl.all_horizontal(c(k).is_not_null() & c(k).is_not_nan() for k, t in schema.items() if t == pl.Float64)
     have = pl.read_parquet(path) if path.exists() else pl.DataFrame(schema=schema)
@@ -282,7 +282,7 @@ def _kept(kind: str, day: date, schema: dict, ticker: dict[str, str], one: Calla
     if todo := sorted(set(ticker) - set(have["security_id"])):
         got = px._each(lambda i: (i, *one(ticker[i])), todo)
         have = pl.concat([have, pl.DataFrame(list(got.values()), schema=schema, orient="row")])
-        _write(have if datetime.now(NY) >= due(day) else have.filter(whole), path)
+        _write(have, path)
     return have.filter(c("security_id").is_in(list(ticker)))
 
 

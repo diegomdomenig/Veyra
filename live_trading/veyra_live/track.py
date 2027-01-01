@@ -108,7 +108,7 @@ def decide(day: date, insiders: bool, again: bool) -> None:
 def keep_prices(day: date, table: pl.DataFrame, bars: pl.DataFrame) -> None:
     """The rows of ``day`` for the engine, without the close, and the day's sums for the spreads."""
     fund = c("ticker").is_in(ETFS) & (c("ref") > 0) & c("sector").is_null() & ~c("member")
-    x = table.with_columns(date=pl.lit(day), etf=pl.when(fund).then("ticker"), div=c("dps") * c("split"))
+    x = table.with_columns(date=pl.lit(day), etf=pl.when(fund).then("ticker"), div=c("dps"))  # as announced, for a share of before a split: research's ``div``
     I._write(x.select(c(k).cast(t) for k, t in P.ROW.items() if k != "close"), _file("rows", day))
     keep_sums(day, bars)
 

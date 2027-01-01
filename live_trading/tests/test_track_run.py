@@ -264,6 +264,15 @@ def test_when_the_prices_cannot_be_had_the_status_says_so(w, monkeypatch):
     assert w.read()[1]["date"].n_unique() == 3 and w.read()[2]["missing"] == []
 
 
+def test_a_fault_with_nothing_new_is_told_too(w, monkeypatch):
+    w.evening(DAYS[0])
+    w.evening(DAYS[0] + timedelta(days=1), "--since", str(DAYS[0]), at=(8, 0))
+    w.evening(DAYS[1])
+    w.evening(DAYS[1] + timedelta(days=1))  # all is final
+    monkeypatch.setattr(T, "update", lambda *a: (_ for _ in ()).throw(OSError("disk")))
+    assert w.evening(DAYS[1] + timedelta(days=2)) == 1 and w.ran == [] and list(w.read()[2]["failed"]) == [str(DAYS[1])]
+
+
 def test_a_newest_session_that_fails_is_missing_and_moves_no_prices(w, monkeypatch):
     w.evening(DAYS[0])
     seen, update = [], T.update
@@ -429,13 +438,29 @@ def test_a_split_and_a_dividend_while_it_is_held(w, left):
     assert d["gross"].sum() == pytest.approx(t["gross"][0] * t["usd"][0], rel=1e-6)
 
 
-def test_the_dividend_of_a_split_day_is_in_old_shares(w, monkeypatch):
-    """``dps`` is for a share of today, and the engine pays it on the shares before the split."""
+def test_a_dividend_on_the_day_of_the_split_for_a_name_that_left(w):
+    """In at 51.50; the next day $1 on each old share, which buys more at the close, and two for one: two shares at 27 for one of 53."""
+    halve(w, DAYS[4])
+    w.left, w.actions = {"AAA"}, {DAYS[4]: ({"AAA": 2.0}, {"AAA": 1.0})}
+    t, _, _ = nightly(w, frame(("EV34", "AAA", DAYS[3], 1, 30)))
+    assert t["ret"][0] == pytest.approx((2 + 1 / 27) * 22 / 51.5 - 1, abs=1e-6)
+
+
+def test_a_split_while_it_is_halted(w):
+    """AAA stands still at 40 from 4 January, is split two for one that day, and comes back on the 6th at 23."""
+    halve(w, DAYS[6])
+    w.halted, w.left, w.actions = {("AAA", DAYS[6]), ("AAA", DAYS[7])}, {"AAA"}, {DAYS[6]: ({"AAA": 2.0}, {})}
+    t, _, _ = nightly(w, frame(("EV34", "AAA", DAYS[3], 1, 30)), 9)
+    assert t["x_session"].to_list() == [DAYS[8]] and t["ret"][0] == pytest.approx(2 * 23 / 51.5 - 1, abs=1e-6)
+
+
+def test_the_dividend_of_a_split_day_is_as_research_has_it(w, monkeypatch):
+    """The norms have it as Massive announced it, and so has research's table: CBSH on 2026-12-01, $0.275 with 1.05 for one."""
     kept = {}
     monkeypatch.setattr(I, "_write", lambda x, path, **k: kept.update({path.parent.name: x}))
     x = w.rows.filter(c("date") == DAYS[0]).drop("div", "etf").with_columns(dps=pl.lit(0.5), split=pl.lit(2.0), sector=pl.lit("XLF"))
     T.keep_prices(DAYS[0], x, w.bars.filter(c("date") == DAYS[0]))
-    assert kept["rows"]["div"].unique().to_list() == [1.0]
+    assert kept["rows"]["div"].unique().to_list() == [0.5]
 
 
 @pytest.mark.parametrize("left", [False, True])
