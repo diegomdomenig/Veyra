@@ -271,6 +271,7 @@ class Alphas:
         self.first, self.last = self.daily["date"].min(), self.daily["date"].max()
         got = set(self.daily["trade"])
         self.names = [a["name"] for a in self.reg["alphas"] if a["name"] in got]  # the others have not been computed yet
+        self.held = {a["name"]: a.get("days") for a in self.reg["alphas"]}  # sessions, of those that are in no strategy and so not in its table
         self.since = {a["name"]: date.fromisoformat(a["tracked_since"]) for a in self.reg["alphas"]}
         try:
             self.table = {r["trade"]: r for r in strategy_table(root, "tilt", date.fromisoformat(self.reg["tracked_since"]), self.trades)}
@@ -292,7 +293,7 @@ class Alphas:
 
     def _stats(self, name: str) -> dict:
         d, z = self._of(name)
-        days = self.table.get(name, {}).get("days")
+        days = self.table.get(name, {}).get("days", self.held.get(name))
         lag = None if days is None else 2 * int(days)
         out = {p: alpha_stats(_within(d, "date", *s), _within(z, "session", *s), lag) for p, s in self._spans(name).items()}
         since = self.since[name]

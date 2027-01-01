@@ -126,6 +126,7 @@ function alphaList(main, D) {
         segmented(LIST_SPANS, P, (k) => { I.span = k; render(); }, "Backtest years")),
       table, trackNote(D),
       h("p", { class: "note" }, "Net profit is what our own system makes with up to $25k a trade, at Massive's prices and after modelled costs; it can also come from trades that were entered before that day or are still open. A dash means that there is nothing to show yet."),
+      ...D.alphas.filter((a) => a.caution).map((a) => h("p", { class: "note" }, `${a.name}: ${a.caution}.`)),
       late.length ? h("p", { class: "note" }, `Not up to that day: ${inOrder(late.map((a) => `${a.name} (${fmt.date(a.last)})`))}.`) : null),
     trustNote()));
 }
@@ -254,7 +255,7 @@ function alphaPage(main, A) {
         ...A.strategies.map((q) => h("div", {}, h("p", { class: "sub" }, "Part of ", h("a", { class: "link", href: "#intraday/strategy/" + encodeURIComponent(q.key) }, q.title), "."),
           book ? h("div", { class: "kpis" }, kpi("Weight now", fmt.n(book.weight), "Multiplier on the size of its positions, set every quarter; 1 is neutral"), kpi("Average order", money(book.size), "2024-26"),
             kpi("Trades a year", fmt.int(book.a_year), "2024-26"), kpi("Net profit a year", money(book.ret * 1e6), "On $1M, 2024-26"), kpi("Net Sharpe there", fmt.n(book.sharpe), "2024-26")) : null)),
-        h("p", { class: "note" }, "In the strategy its size carries a weight and it gives way when the capital is used up, so it can earn more or less there than on this page. Figures for 2024-26 on $1M, up to the day before tracking began.")))));
+        h("p", { class: "note" }, !A.strategies.length ? "In none. It is only tracked, and no orders are sent for it." : "In the strategy its size carries a weight and it gives way when the capital is used up, so it can earn more or less there than on this page. Figures for 2024-26 on $1M, up to the day before tracking began.")))));
 
   const leg = (id, ser, trk = false) => $("#leg-" + id).replaceChildren(legend(ser, trk));
   const has = i1 > t0 && T.days > 0, opt = { since };

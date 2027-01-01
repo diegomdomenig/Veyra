@@ -88,7 +88,7 @@ def test_the_register_and_the_periods(reg):
 def test_the_real_register_is_whole():
     r = intraday.register()
     names = [a["name"] for a in r["alphas"]]
-    from veyra.research.intraday.strategy import NAMES as TRADED
+    from veyra.research.intraday.alone import NAMES as TRADED
 
     assert len(set(names)) == len(names) and set(TRADED) <= set(names)
     for a in r["alphas"]:
@@ -304,6 +304,18 @@ def test_shared_trades(root, reg, tracked):
     w = intraday.Alphas(root, reg, tracked).page("L-04")["without"]
     assert w["to"] == "ZZ 3d" and w["shared"] == 7 and w["before_with"]["n"] - w["before_without"]["n"] == 7
     assert w["ho_with"] == w["ho_without"]
+
+
+def test_an_alpha_in_no_strategy(root, reg, tracked):
+    a = intraday.Alphas(root, reg, tracked)
+    with_ = a.page("L-04")
+    reg["strategies"][0]["alphas"].remove("L-04")
+    table = json.loads((root / "table_tilt.json").read_text(encoding="utf-8"))
+    (root / "table_tilt.json").write_text(json.dumps([r for r in table if r["trade"] != "L-04"]), encoding="utf-8")
+    p = intraday.Alphas(root, reg, tracked).page("L-04")
+    assert p["strategies"] == [] and p["book"] is None and p["stats"]["all"]["t"] is None  # it is not known how long a trade is held
+    reg["alphas"][0]["days"] = 0
+    assert intraday.Alphas(root, reg, tracked).page("L-04")["stats"] == with_["stats"]
 
 
 def test_an_alpha_without_results_is_listed(root, reg, tracked):

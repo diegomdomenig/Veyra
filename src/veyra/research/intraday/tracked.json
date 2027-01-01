@@ -340,6 +340,30 @@
    "round": "Round 6",
    "idea_id": "UD-03",
    "added": "2026-12-23"
+  },
+  {
+   "name": "NE65",
+   "title": "Analysts' calls weighted by the broker's record",
+   "kind": "Company news",
+   "idea": "Upgrades, downgrades and new price targets come out every morning, and most investors treat them alike. But the calls of some brokers were followed by further moves and those of others by nothing, or by the opposite. Weighting each call by its broker's record tells them apart. On the other side are people who trade on the headline at the open, or do not look at who wrote it.",
+   "signal": "Between yesterday's close and 09:25 brokers raise or lower their rating on a stock, or move their price target by at least 10% more or less than the price has moved since their last one. Each call counts with what the same broker's calls of that kind were followed by in 2012-2017. We trade when the sum is above 0.10% either way. A trade is left out when the newest call only confirms the tone of the analysts' calls of the 20 sessions before.",
+   "stocks": "The 2,000 most traded US stocks. Only articles about one company that were not rewritten more than 30 minutes later.",
+   "side": "Long and short",
+   "entry": "Decided at 09:25, at the price of the opening auction.",
+   "exit": "Same day, at the price of the closing auction.",
+   "hedge": "The stock's sector ETF the other way, for the amount that fits how strongly the stock moves with it. The S&P 500 ETF if the sector is not known.",
+   "data": [
+    "Benzinga analyst headlines"
+   ],
+   "limits": "Many trades at about 12 bp each after costs, so a little slippage takes much of it. Needs the opening auction price, and shares to borrow for falls. That confirming calls should be left out was found on 2012-21 among some 2,000 combinations. It then held in 2022-23 and in each of the years 2024, 2025 and 2026.",
+   "created": "2027-01-01",
+   "round": "News sentiment study",
+   "idea_id": "NE65",
+   "added": "2027-01-01",
+   "tracked_since": "2027-01-04",
+   "days": 0,
+   "alone": "2012-2017 looks better than it was: the brokers' records come from those years. Judge it by 2018 and later. It is only tracked: it is in no strategy, and no orders are sent for it.",
+   "caution": "its years 2012-2017 look better than they were, because the brokers' records come from them"
   }
  ],
  "strategies": [
