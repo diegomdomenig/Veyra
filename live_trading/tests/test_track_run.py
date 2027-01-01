@@ -361,7 +361,7 @@ def test_the_task_of_windows(tmp_path, monkeypatch):
     monkeypatch.setattr(T.subprocess, "run", lambda args, **k: ran.append(args) or SimpleNamespace(returncode=0))
     assert T.main(["--task"]) == 0
     text = ran[0][-1]
-    assert "pythonw.exe' -Argument '-m veyra_live.track --log'" in text and "-At 17:00" in text and "Monday,Tuesday,Wednesday,Thursday,Friday" in text
+    assert "pythonw.exe' -Argument '-m veyra_live.track --log'" in text and "= '2026-12-31T17:00:00'" in text and "Monday,Tuesday,Wednesday,Thursday,Friday" in text
     (tmp_path / ".git").write_text("gitdir: elsewhere")
     with pytest.raises(SystemExit, match="worktree"):
         T.main(["--task"])

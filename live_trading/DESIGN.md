@@ -163,7 +163,7 @@ Commands from `live_trading/`, with `../.venv-live/Scripts/python -m veyra_live 
 | `release` | Undo `kill`; refuses while positions and book differ (then `adopt` first) |
 | `report --session D` | Write a session's page again |
 | `python -m veyra_live.compare` | Our system against the paper account again, with all prices there are now: `--session D` until a day, `--since D` from a day on, `--out FOLDER`. The session does it by itself at its end: page and `lots.parquet` in `data/live/paper/compare/`, one line to the phone |
-| `python -m veyra_live.track` | In the evening: the new sessions, and the last one again, whose data are final now. `--session D`, `--since D` for past ones. Not registered as a task yet |
+| `python -m veyra_live.track` | In the evening: every session that is not final yet (the new one, the one before, gaps). `--session D`, `--since D` for past ones, `--force` at any hour. A failure of the evening job goes to the phone. `--task` registers it with Windows at 17:00 on weekdays ("Veyra track", log in `data/live/tracked/work/track.log`); not done yet |
 
 - The PC must stay awake with the lid open and the network on. `watch` keeps Windows from sleeping, not a closed lid
   or an update from restarting it. After a restart somebody has to log on, then the task "Veyra start" goes on: the state is in the journal.

@@ -466,10 +466,12 @@ def task() -> str:
         raise SystemExit(f"{python} is not there")
     if datetime.now().astimezone().utcoffset() != datetime.now(NY).utcoffset():
         raise SystemExit("this PC is not on New York time")
+    first = datetime.now(NY) + timedelta(hours=7)  # today if it is not 17:00 yet
     return f"""$ErrorActionPreference = 'Stop'
 $set = New-ScheduledTaskSettingsSet -StartWhenAvailable -WakeToRun -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
   -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 4)
 $at = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At 17:00
+$at.StartBoundary = '{first:%Y-%m-%d}T17:00:00'  # without a zone: else it would be 18:00 in summer
 $do = New-ScheduledTaskAction -Execute '{python}' -Argument '-m veyra_live.track --log' -WorkingDirectory '{here}'
 Register-ScheduledTask -TaskName '{TASK}' -Trigger $at -Settings $set -Action $do -Force | Out-Null
 """
