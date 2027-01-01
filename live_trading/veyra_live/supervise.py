@@ -84,6 +84,7 @@ EXTRAS = (("links", "veyra_live.build_links", "links/{}.parquet", clock(20, 30))
           ("table of private investors", "veyra_live.build_flow", "flow/share/{}.parquet", clock(5, 30)))  # fmt: skip
 SAYS = {TWICE: "another program is building it", NOT_READY: "something in it is lacking"}  # what an exit code means
 TOOK_EXTRA = 3600  # seconds after which such a program is stopped; one that waits for the night's files has until the opening
+TOOK_TEXTS = 900  # seconds that the evening waits at its end for the catch-up of the news texts
 BESIDE = "3"  # requests a second to the SEC that it may send beside a session, which sends up to five
 
 
@@ -313,8 +314,37 @@ def _morning(session: date, cwd: Path, out: IO[str], running: list) -> None:
         failed = extras(session, cwd, out, running)
 
 
+def _texts(cwd: Path) -> subprocess.Popen | None:
+    """What was written in the news since the session, beside the builds. None of them needs it or waits for it."""
+    try:
+        with _log(LIVE / "news", "text.log") as out:
+            return subprocess.Popen([sys.executable, "-m", "veyra_live.newstext"], cwd=cwd, env=freeze.env(None), stdout=out, stderr=out)
+    except Exception as e:  # noqa: BLE001 - the norms must be built all the same
+        log.exception("news texts")
+        alert(f"the catch-up of the news texts did not start: {type(e).__name__}", critical=False)
+        return None
+
+
+def _texts_done(p: subprocess.Popen | None) -> None:
+    if p is None:
+        return
+    try:
+        try:
+            code = p.wait(TOOK_TEXTS)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            code = "it took too long"
+        log.info("news texts: %s", code or "caught up")
+    except Exception as e:  # noqa: BLE001 - what the evening has built counts
+        log.exception("news texts")
+        code = type(e).__name__
+    if code:
+        alert(f"the news texts of this evening are not saved ({code}): the next session and the next evening try again", critical=False)
+
+
 def prepare() -> int:
-    """The norms of the next session and what is built from them, on the evening before. Returns the exit code."""
+    """The norms of the next session and what is built from them, on the evening before, and the texts of the news that no session
+    saw. Returns the exit code."""
     began = ny()
     if not (began.time() >= EVENING or began.time() < NIGHT):
         log.info("the norms of the next session are built from %s New York time on", f"{EVENING:%H:%M}")
@@ -322,7 +352,9 @@ def prepare() -> int:
     today = began.date()
     session = today if began.time() < NIGHT and sessions.close(today) else sessions.following(today)
     awake(True)
+    texts = None
     try:
+        texts = _texts(Path(__file__).resolve().parents[1])
         with _log(LIVE / "norms") as out:
             b, told = Builder(session, Path(__file__).resolve().parents[1], out, []), False
             while why := b.one():
@@ -339,6 +371,7 @@ def prepare() -> int:
             if failed := extras(session, b.cwd, out, [], evening=True):
                 alert(f"not built for {session} this evening: {', '.join(failed)}. The morning tries again")
     finally:
+        _texts_done(texts)
         awake(False)
     return 0
 

@@ -606,7 +606,7 @@ def told(day: date, days: list[date], names: dict[str, Norm], by_cik: dict[str, 
     cal = px.pages("/benzinga/v1/earnings", {"date.gte": str(first), "date.lte": str(day), "limit": 10_000})
     if len(raw) < 100 or not cal:
         raise NotReady(f"{len(raw)} articles and {len(cal)} results from Massive are too few")
-    articles, releases = _all(news.read_article, raw), _all(news.read_release, cal)
+    articles, releases = news.latest(_all(news.read_article, raw)), _all(news.read_release, cal)
     ticker = {n.ticker: n.security_id for n in names.values() if n.ticker}
     who = lambda t, _: ticker.get(t)  # noqa: E731
     ciks = {k: [n.security_id for n in x] for k, x in by_cik.items()}
