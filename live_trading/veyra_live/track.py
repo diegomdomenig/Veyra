@@ -57,7 +57,8 @@ log = logging.getLogger(__name__)
 
 HERE = LIVE / "tracked"
 WORK = I.WORK
-FIRST = date(2026, 10, 1)  # the first session; until 19 November only for the insiders' alphas (``track_inputs.WHOLE``)
+FIRST = date(2026, 9, 24)  # the first session, a holding time before the insiders' data of the backtest end; until 19 November only for the
+# insiders' alphas (``track_inputs.WHOLE``)
 HELD = 3  # a trade leaves at most so many sessions after its first one
 AT_ONCE = 25  # sessions priced together
 c = pl.col

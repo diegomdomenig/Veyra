@@ -92,7 +92,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def serve(port: int = 8765, open_browser: bool = True) -> None:
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    httpd = type("Server", (ThreadingHTTPServer,), {"request_queue_size": 64})(("127.0.0.1", port), Handler)  # 5 refuses a page's files at times
     url = f"http://127.0.0.1:{port}/"
     print(f"Veyra dashboard at {url}  (Ctrl+C to stop)")
     if open_browser:

@@ -89,7 +89,7 @@ const inOrder = (xs) => (xs.length < 2 ? xs.join("") : xs.slice(0, -1).join(", "
 function seamText(last, x) {
   if (!x) return [];
   const out = [`Computed up to ${fmt.date(last)}` + (x.backtest_to && x.backtest_to < last ? `: the full backtest to ${fmt.date(x.backtest_to)}, the days after it one by one by the same rules.` : ".")];
-  if (x.missing.length) out.push(`Not computed yet, and in no sum: ${inOrder(x.missing.map(fmt.date))}.`);
+  if (x.missing.length) out.push(`Not computed: ${inOrder(x.missing.map((r) => (r.n === 1 ? fmt.date(r.from) : `${fmt.date(r.from)} to ${fmt.date(r.to)} (${r.n} sessions)`)))}. No new trades are counted there, only what was already held.`);
   for (const [why, days] of Object.entries(Object.groupBy(x.incomplete, (q) => q.why))) out.push(`Not complete on ${inOrder(days.map((q) => fmt.date(q.date)))}: ${why}${/[.!?]$/.test(why) ? "" : "."}`);
   return out;
 }
@@ -125,7 +125,7 @@ function alphaList(main, D) {
       h("div", { class: "card-head" }, h("div", {}, h("h2", {}, `${D.alphas.length} alphas`), h("p", { class: "sub" }, "Each alpha traded on its own. Click a heading to sort.")),
         segmented(LIST_SPANS, P, (k) => { I.span = k; render(); }, "Backtest years")),
       table, trackNote(D),
-      h("p", { class: "note" }, "Net profit is what our own system makes with up to $25k a trade, at Massive's prices and after modelled costs. A dash means that there are no results yet."),
+      h("p", { class: "note" }, "Net profit is what our own system makes with up to $25k a trade, at Massive's prices and after modelled costs; it can also come from trades that were entered before that day or are still open. A dash means that there is nothing to show yet."),
       late.length ? h("p", { class: "note" }, `Not up to that day: ${inOrder(late.map((a) => `${a.name} (${fmt.date(a.last)})`))}.`) : null),
     trustNote()));
 }
@@ -202,7 +202,7 @@ function alphaPage(main, A) {
   const W = A.without, side = (q) => `${fmt.int(q.n)} trades, gross ${bp(q.gross)} bp, ${money(q.net_usd)} net`;
   const tracked = h("div", { class: "card trackcard" }, h("div", { class: "card-head" }, h("div", {}, h("h2", {}, "Since we started tracking it in paper"),
     h("p", { class: "sub" }, `From ${fmt.date(since)}. Our own system on the alpha alone, at Massive's prices, beside its backtest.`))),
-    grid(cells, [["Backtest", B], ["Tracked in paper", T]], { on: (r) => r[1] === T }),
+    grid(cells, [["Before that day", B], ["Tracked in paper", T]], { on: (r) => r[1] === T }),
     T.days ? h("div", {}, h("div", { id: "leg-a-new", style: "margin-top:16px" }), h("div", { id: "a-new" }), h("p", { class: "note" }, usualText(mean, sd, T.days, T.net_usd, late)),
         T.carried ? h("p", { class: "note" }, `${T.carried === 1 ? "1 trade was" : T.carried + " trades were"} entered before that day and closed on it or later. What ${T.carried === 1 ? "it" : "they"} made since then is in the net profit but not in the number of trades.`) : null)
       : h("p", { class: "note" }, `Our own results are computed up to ${fmt.date(A.last)}, so there is nothing to show yet.`),
@@ -306,7 +306,7 @@ function strategyPage(main, D) {
   const net = st.daily.net.slice(t0), sum = net.reduce((a, v) => a + v, 0) * K, mean = B.ret_net / 252 * K, sd = B.vol / Math.sqrt(252) * K, late = st.stats.ho?.ret_net == null ? null : st.stats.ho.ret_net / 252 * K;
   const pr = (r, k) => (r[1] ? r[1][k] ?? null : null), pc = (v) => fmt.pct(v), first = Tr || { days: nT };
   const tracked = h("div", { class: "card trackcard" }, h("h2", {}, "Since we started tracking it in paper"),
-    h("p", { class: "sub" }, `From ${fmt.date(since)}. Our own system on ${money(K)} at Massive's prices, beside its backtest.`),
+    h("p", { class: "sub" }, `From ${fmt.date(since)}${nT ? " to " + fmt.date(D.last) : ""}. Our own system on ${money(K)} at Massive's prices, beside its backtest. ${lateText(D)}`),
     grid([["", (r) => r[0], null, "", true], ["Sessions", (r) => pr(r, "days"), fmt.int], ["Trades a day", (r) => pr(r, "trades"), fmt.int], ["Gross, bp", (r) => pr(r, "bp_gross"), bp, "Per dollar bought or shorted"], ["Cost, bp", (r) => pr(r, "bp_cost"), bp],
       ["Net, bp", (r) => pr(r, "bp_net"), bp], ["Days up", (r) => pr(r, "hit"), (v) => fmt.pct(v, 0)], ["Net profit", (r) => (r[1].sum_net == null ? null : r[1].sum_net * K), money],
       ["Net a session", (r) => (r[1].days ? r[1].sum_net * K / r[1].days : null), money], ["Best day", (r) => pr(r, "best"), (v) => money(v * K)], ["Worst day", (r) => pr(r, "worst"), (v) => money(v * K)], ["Max drawdown", (r) => pr(r, "mdd"), pc],
@@ -351,7 +351,7 @@ function strategyPage(main, D) {
     card("Long and short trades", "Cumulative gross profit, each trade after its hedge.", "s-legs"),
     strategyCosts(D, st),
     h("div", { class: "card" }, h("h2", {}, "How alike the alphas are"), h("p", { class: "sub" }, "Correlation of their daily net profit in the strategy, 2012-21. Near zero means they win and lose on different days."), h("div", { id: "s-corr", style: "overflow-x:auto" })),
-    strategyNotes()));
+    strategyNotes(D)));
 
   const dates = x.date, opt = { since }, has = nT > 0 && i1 > t0;
   const draw = (id, ser, o = {}, trk = false) => { if (ser.length > 1 || trk) $("#leg-" + id).replaceChildren(legend(ser, trk)); lines($("#" + id), dates, ser, { ...opt, ...o }); };
@@ -389,7 +389,7 @@ function strategyAlphas(D, st, R, P) {
     ["Cost", (r) => r[q].cost, bp, "Modelled cost, basis points per dollar traded"], ["Weight now", (r) => (r.weights ? r.weights[r.weights.length - 1] : null), (v) => fmt.n(v), "Multiplier on the position size this quarter; 1 is neutral, 0.5 to 2 is possible"],
     ["Order", (r) => r[q].size, money, "Average dollars a trade in this strategy"], ["Net a year", (r) => (r[q].ret == null ? null : r[q].ret * K), money, "Net profit a year in this strategy"],
     ["Share", (r) => (tot > 0 ? r[q].ret / tot : null), (v) => fmt.pct(v, 0), "Part of the strategy's net profit"], ["Net Sharpe", (r) => r[q].sharpe, (v) => fmt.n(v), "Of its daily net profit in this strategy"],
-    ["Tracked", (r) => (D.last >= D.tracked_since ? r.tracked * K : null), money, "Net profit in this strategy since tracking began"]];
+    ["Tracked", (r) => (D.last >= D.tracked_since && !D.late[r.trade] ? r.tracked * K : null), money, "Net profit in this strategy since tracking began"]];
   const { j, desc } = I.srt, rows = sorted(st.alphas, cols[j][1], desc);
   return h("div", { class: "card" }, h("h2", {}, `Its ${st.alphas.length} alphas`),
     h("p", { class: "sub" }, `The three edges are before costs with every trade at full size; the other columns are what the alpha does in this strategy, ${q === "all" ? "all years" : spanName(q)}. Click a row for the alpha's page.`),
@@ -415,10 +415,12 @@ function strategyCosts(D, st) {
     h("p", { class: "sub" }, "Volatility: $25k, but less in stocks that move more than 2% a day, down to $5k. Alpha weights: that size times 0.5 to 2, never over $25k, set each quarter half way between 1 and the best mean-variance mix of the last two years. Equal dollars: $25k each. Most of the money enters in auctions, whose real cost only live orders can show."), table);
 }
 
-function strategyNotes() {
+// the alphas whose data come late: nothing of them is in the strategy's last months
+const lateText = (D) => { const k = Object.keys(D.late); return k.length ? `${inOrder(k)} ${k.length === 1 ? "has" : "have"} no trades in this strategy after ${fmt.date(Object.values(D.late).sort()[0])}, until the next set of their data is out; their own pages go on.` : ""; };
+function strategyNotes(D) {
   const li = (b, t) => h("li", {}, h("b", {}, b + " "), t);
   return h("div", { class: "card" }, h("h2", {}, "Definitions"), h("ul", { class: "defs" },
-    li("How far to trust it.", "The alphas were found on 2012-21 and chosen on 2022-23. Seven of the first 22 were removed after looking at 2024-26, so no backtest year is an untouched test. The insider alphas (EV110, EV110 3d, EV111) have no backtest trades after 1 October 2026 until the next set of insider data is out."),
+    li("How far to trust it.", "The alphas were found on 2012-21 and chosen on 2022-23. Seven of the first 22 were removed after looking at 2024-26, so no backtest year is an untouched test. " + lateText(D)),
     li("Turnover.", "Dollars of stock entered plus dollars closed that day, over the capital. 200% means the whole capital was put to work and taken out again."),
     li("Trades.", "One alpha entering one stock. Two alphas in the same stock are two trades and one stock."),
     li("Alpha weights", "were chosen after their 2024-26 result was known. Until 2014 there are not two years of history, so every weight is 1. The gain over plain volatility sizing is small and may be luck."),

@@ -155,7 +155,8 @@ def test_the_evenings_go_on_where_the_backtest_ends(root, reg, tracked):
             assert a.stats[k][p]["net_usd"] == pytest.approx(old.stats[k][p]["net_usd"] + more, abs=1e-3)
             assert a.stats[k][p]["n"] == old.stats[k][p]["n"] + n
         assert a.stats[k]["before"] == old.stats[k]["before"]
-    assert a.seam["L-04"] == {"backtest_to": str(LAST), "missing": [str(NEXT[1])], "incomplete": []}
+    gap = {"from": str(NEXT[1]), "to": str(NEXT[1]), "n": 1}
+    assert a.seam["L-04"] == {"backtest_to": str(LAST), "missing": [gap], "incomplete": []} and a.seam["ZZ 3d"]["missing"] == [gap]
     assert a.seam["ZZ 3d"]["incomplete"] == [{"date": str(NEXT[2]), "why": "no news"}]
     # a session without a result is a gap, not a zero
     p, q = a.page("L-04"), a.page("ZZ 3d")
@@ -201,7 +202,61 @@ def test_data_that_come_late_end_the_backtest_early(root, reg, tracked):
     a = intraday.Alphas(root, reg, tracked)
     assert a.seam["L-04"]["backtest_to"] == a.page("L-04")["last"] <= str(until) and a.last == LAST
     evenings(root, tracked, [(LAST, "L-04", 5.0)])
-    assert intraday.Alphas(root, reg, tracked).page("L-04")["daily"]["net"][-1] == 5.0
+    b = intraday.Alphas(root, reg, tracked)
+    assert b.page("L-04")["daily"]["net"][-1] == 5.0
+    (gap,) = b.seam["L-04"]["missing"]  # the evenings began later: a gap that is told
+    assert gap["from"] > a.seam["L-04"]["backtest_to"] and gap["to"] < str(LAST) and gap["n"] > 1
+
+
+def test_a_trade_held_over_the_end_of_late_data_counts_once(root, reg, tracked):
+    p, q = root / "alone_trades.parquet", root / "alone_daily.parquet"
+    d, z = pl.read_parquet(q), pl.read_parquet(p)
+    x = d.filter(pl.col("trade") == "ZZ 3d")["date"].sort()[-8:].to_list()
+    reg["alphas"][1]["data_until"] = str(x[3])
+    one = z.filter(pl.col("trade") == "ZZ 3d").row(0, named=True)
+    over = one | {"session": x[3], "x_session": x[5], "security_id": "OVER@2010-01-01"}  # the backtest has its days to the exit
+    part = one | {"session": x[4], "x_session": x[4], "security_id": "PART@2010-01-01"}  # and a bit of the day after its data ended
+    mine = pl.col("trade") == "ZZ 3d"
+    z = pl.concat([z.filter(~mine | (pl.col("x_session") <= x[3])), pl.DataFrame([over, part], schema=z.schema)])
+    z.write_parquet(p)
+    late = mine & (pl.col("date") > x[3])
+    d.with_columns(pl.when(late & (pl.col("date") <= x[5])).then(40.0).when(late).then(0.0).otherwise("net").alias("net")).write_parquet(q)
+    base = d.filter(mine, pl.col("date") <= x[3])["net"].sum()
+    # without evenings: to the exit of the last trade
+    a = intraday.Alphas(root, reg, tracked)
+    assert a.seam["ZZ 3d"]["backtest_to"] == str(x[5]) and a.stats["ZZ 3d"]["all"]["net_usd"] == pytest.approx(base + 80, abs=1e-3)
+    # the evenings began early enough to know the trade: their days from the day after the data's end
+    days = [(k, "ZZ 3d", 50.0) for k in x]
+    evenings(root, tracked, days, [over, part, part | {"security_id": "MORE@2010-01-01"}])
+    a = intraday.Alphas(root, reg, tracked)
+    assert a.seam["ZZ 3d"] == {"backtest_to": str(x[3]), "missing": [], "incomplete": []}
+    assert a.stats["ZZ 3d"]["all"]["net_usd"] == pytest.approx(base + 200, abs=1e-3)
+    assert {"PART", "MORE", "OVER"} <= {r["symbol"] for r in a.page("ZZ 3d")["recent"]}
+    # they do not know it: the seam moves before its entry, where both hold the same
+    evenings(root, tracked, days, [part])
+    a = intraday.Alphas(root, reg, tracked)
+    assert a.seam["ZZ 3d"]["backtest_to"] < str(x[3]) and "OVER" not in {r["symbol"] for r in a.page("ZZ 3d")["recent"]}
+
+
+def test_half_an_evening_leaves_the_backtest_alone(root, reg, tracked):
+    old = intraday.Alphas(root, reg, tracked)
+    evenings(root, tracked, [(NEXT[0], "L-04", 25.0)])
+    (tracked / "status.json").write_text("{", encoding="utf-8")
+    assert intraday.Alphas(root, reg, tracked).stats == old.stats
+
+
+def test_a_file_that_changes_while_it_is_read_is_read_again(root, tracked, monkeypatch):
+    monkeypatch.setattr(intraday, "ROOT", root)
+    monkeypatch.setattr(intraday, "TRACKED", tracked)
+    intraday._cache.clear()
+
+    def slow():
+        tracked.mkdir(exist_ok=True)
+        (tracked / "status.json").write_text("{}", encoding="utf-8")
+        return "old"
+
+    assert intraday._kept("x", slow) == "old" and intraday._kept("x", lambda: "new") == "new" and intraday._kept("x", slow) == "new"
+    intraday._cache.clear()
 
 
 @pytest.mark.parametrize("n", [1, 2, 19, 20])

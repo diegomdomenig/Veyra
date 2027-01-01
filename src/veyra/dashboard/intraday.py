@@ -34,6 +34,7 @@ DAYS = 252
 ENOUGH = 20  # sessions a period needs for a Sharpe ratio, a t or a figure a year; below it there are sums, counts and basis points
 CAPITAL, UNIT = 1e6, 25_000.0
 RECENT, EXTREMES, BINS, SPARK = 25, 10, 41, 160
+BACK = 10  # sessions before the backtest's end in which the seam is looked for
 SIZINGS = {"tilt": "Volatility + alpha weights", "vol": "Volatility", "equal": "Equal dollars"}
 MEANS = ("trades", "names", "n_long", "n_short", "alphas", "n_overnight", "etfs", "p10", "p50", "p90", "bought", "long", "short",
          "overnight", "peak", "max_pos", "top10", "turnover", "hedge_turnover")  # fmt: skip
@@ -191,42 +192,72 @@ def histogram(z: pl.DataFrame, spans: dict) -> dict:
             "counts": {p: np.bincount(k[s.is_between(a, b).to_numpy()], minlength=BINS).tolist() for p, (a, b) in spans.items()}}  # fmt: skip
 
 
-def _none(p: Path) -> pl.DataFrame:
-    return pl.read_parquet(p) if p.exists() else pl.DataFrame()
+def _evenings(tracked: Path, d: pl.DataFrame, z: pl.DataFrame) -> tuple[pl.DataFrame, pl.DataFrame, dict]:
+    """What the evening's job has left, in the backtest's columns. Nothing yet, or a file that can't be read: the backtest stands alone."""
+    try:
+        if not (tracked / "daily.parquet").exists():
+            return d.clear(), z.clear(), {}
+        new = [pl.read_parquet(tracked / f).select(x.columns).cast(dict(x.schema)) for f, x in (("daily.parquet", d), ("trades.parquet", z))]
+        return new[0], new[1], json.loads((tracked / "status.json").read_text(encoding="utf-8"))
+    except Exception:
+        log.exception("the evenings' results")
+        return d.clear(), z.clear(), {}
+
+
+def _end(d: pl.DataFrame, z: pl.DataFrame, dn: pl.DataFrame, zn: pl.DataFrame, dates: list[date], until: str | None) -> date:
+    """The last session that one alpha takes from the backtest: the latest over which both have the same trades held, so that the days that these
+    still earned are there once, whoever entered them. ``until``: the day with which the alpha's data end, though the backtest's rows go on."""
+    if d.is_empty():
+        return date.min
+    last = d["date"].max()
+    top = min(last, date.fromisoformat(until)) if until else last
+
+    def held(x: pl.DataFrame, e: date) -> set:
+        return set(x.filter((C("session") <= e) & (C("open") | (C("x_session") > e))).select("security_id", "session", "side", "t").iter_rows())
+
+    began = dn["date"].min()
+    for e in [x for x in reversed(dates) if x <= top][:BACK]:
+        if began is None or began > min((x for x in dates if x > e), default=date.max):
+            break  # the evenings do not go on from there
+        if held(z, e) == held(zn, e):
+            return e
+    return min(last, max(top, z["x_session"].max() or date.min))
+
+
+def _runs(days: list[date], dates: list[date]) -> list[dict]:
+    """Days in stretches of sessions that follow each other."""
+    at, out = {x: i for i, x in enumerate(dates)}, []
+    for x in days:
+        if out and at[x] == at[out[-1][-1]] + 1:
+            out[-1].append(x)
+        else:
+            out.append([x])
+    return [{"from": str(r[0]), "to": str(r[-1]), "n": len(r)} for r in out]
 
 
 def join(root: Path, tracked: Path, alphas: list[dict]) -> tuple[pl.DataFrame, pl.DataFrame, dict[str, dict]]:
     """Sessions and trades by alpha, the backtest's and after its end those that ``veyra_live.track`` adds every evening, and where the seam is.
 
-    The backtest ends with its data: at ``data_until`` in the register (plus the days that its last trades were still held) for an alpha whose data comes
-    late. A trade that the evening's job has and the backtest had to leave out, because it was not over when the data ended, moves the end back to the
-    session before that trade: no profit is lost or counted twice. A session that could not be calculated has no row: it is a gap, not a zero."""
+    Where the backtest ends: :func:`_end`. ``missing``: sessions after it without a result, in stretches: gaps, no zeros. A trade that was held over
+    such a session may still have its profit there."""
     d, z = pl.read_parquet(root / "alone_daily.parquet"), pl.read_parquet(root / "alone_trades.parquet")
     z = z.with_columns(open=pl.lit(False))
-    d2, z2 = _none(tracked / "daily.parquet"), _none(tracked / "trades.parquet")
-    status = json.loads(f.read_text(encoding="utf-8")) if (f := tracked / "status.json").exists() else {}
-    if d2.is_empty():
-        d2, z2, status = d.clear(), z.clear(), {}
-    d2, z2 = (new.select(old.columns).cast(dict(old.schema)) for new, old in ((d2, d), (z2, z)))
-    dates, key, days, trades, seam = d["date"].unique().sort(), ["security_id", "session", "side", "t"], [], [], {}
+    d2, z2, status = _evenings(tracked, d, z)
+    gaps, sessions = {date.fromisoformat(x) for x in status.get("missing", [])}, status.get("sessions", {})
+    dates = sorted(set(d["date"]) | set(d2["date"]) | gaps)
+    days, trades, seam = [], [], {}
     for a in alphas:
         d_, z_, dn, zn = (x.filter(C("trade") == a["name"]) for x in (d, z, d2, z2))
         if d_.is_empty() and dn.is_empty():
             continue
-        end = d_["date"].max()
-        if end and (until := a.get("data_until")):
-            end = min(end, max(date.fromisoformat(until), z_["x_session"].max() or date.min))
-        if end:
-            over = C("open") | (C("x_session") > end)
-            if (lost := zn.filter((C("session") <= end) & over).join(z_, on=key, how="anti")).height:
-                end = dates.filter(dates < lost["session"].min()).max()
-        end = end or date.min  # no backtest at all
+        end = _end(d_, z_, dn, zn, dates, a.get("data_until"))
         days += [d_.filter(C("date") <= end), dn.filter(C("date") > end)]
         trades += [z_.filter(C("session") <= end), zn.filter(C("session") > end)]
-        gaps = [x for x in status.get("missing", []) if x > str(end)]
-        bad = [{"date": k, "why": v["incomplete"][a["name"]]} for k, v in sorted(status.get("sessions", {}).items())
-               if a["name"] in v.get("incomplete", {}) and k > str(end)]  # fmt: skip
-        seam[a["name"]] = {"backtest_to": str(end) if end > date.min else None, "missing": gaps, "incomplete": bad}
+        bad = [{"date": k, "why": v["incomplete"][a["name"]]} for k, v in sorted(sessions.items()) if a["name"] in v.get("incomplete", {}) and k > str(end)]
+        got = (set(days[-2]["date"]) | set(days[-1]["date"]) | {date.fromisoformat(x["date"]) for x in bad}) - gaps
+        first = end if end > date.min else min(dn["date"])
+        seam[a["name"]] = {"backtest_to": str(end) if end > date.min else None, "incomplete": bad,
+                           "missing": _runs([x for x in dates if x > first and x not in got], dates) if d2.height else []}  # fmt: skip
     return pl.concat(days).sort("trade", "date"), pl.concat(trades).sort("trade", "session", "t"), seam
 
 
@@ -256,7 +287,8 @@ class Alphas:
 
     def _spans(self, name: str) -> dict:
         years = range(self.first.year, self.last.year + 1)
-        return periods(self.since[name], self.last) | {str(y): (date(y, 1, 1), date(y, 12, 31)) for y in years}
+        last = self.daily.filter(C("trade") == name)["date"].max()  # its own: an evening can leave one alpha out
+        return periods(self.since[name], last) | {str(y): (date(y, 1, 1), date(y, 12, 31)) for y in years}
 
     def _stats(self, name: str) -> dict:
         d, z = self._of(name)
@@ -418,7 +450,8 @@ def strategy(key: str, root: Path, reg: dict) -> dict | None:
     titles = {a["name"]: a["title"] for a in reg["alphas"]}
     books = [book(root, k, since, titles) for k in got]
     dates = books[0]["daily"]["date"]
-    return s | {"capital": CAPITAL, "first": dates[0], "last": dates[-1], "sizings": books}
+    late = {a["name"]: a["data_until"] for a in reg["alphas"] if a["name"] in s["alphas"] and a.get("data_until", "9") < min(dates[-1], s["tracked_since"])}
+    return s | {"capital": CAPITAL, "first": dates[0], "last": dates[-1], "sizings": books, "late": late}
 
 
 # --------------------------------------------------------------------------- what the page asks for
@@ -431,13 +464,16 @@ def _stamp(root: Path, tracked: Path) -> tuple:
 
 def _kept(what: str, make):
     """``make()``, kept until one of the files changes."""
-    key = _stamp(ROOT, TRACKED)  # taken before ``make`` reads: a file that changes meanwhile is read again next time
+    key = _stamp(ROOT, TRACKED)
     if _cache.get("key") != key:
         _cache.clear()
         _cache["key"] = key
-    if what not in _cache:
-        _cache[what] = make()
-    return _cache[what]
+    if what in _cache:
+        return _cache[what]
+    out = make()
+    if _stamp(ROOT, TRACKED) == key == _cache.get("key"):  # a file that changed meanwhile is read again next time
+        _cache[what] = out
+    return out
 
 
 def _alphas() -> Alphas:
@@ -464,7 +500,7 @@ def overview() -> dict:
             out.append(s | {"stats": {k: b["stats"].get(k) for k in ("all", "is", "cf", "ho", "before", "tracked")}, "capital": CAPITAL,
                             "last": p["last"], "spark": spark(days, np.array(b["daily"]["net"]), date.fromisoformat(s["tracked_since"]))})  # fmt: skip
         return {"built": datetime.now(UTC).isoformat(timespec="seconds"), "first": str(a.first), "last": str(a.last), "tracked_since": a.reg["tracked_since"],
-                "backtest_to": max((x["backtest_to"] for x in a.seam.values() if x["backtest_to"]), default=None), "unit": UNIT, "alphas": [a.row(x) for x in a.reg["alphas"]],
+                "unit": UNIT, "alphas": [a.row(x) for x in a.reg["alphas"]],
                 "strategies": out}  # fmt: skip
 
     return _kept("overview", make)
