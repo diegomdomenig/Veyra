@@ -1,4 +1,4 @@
-"""Every alpha of the intraday strategy traded on its own (``python -m veyra.research.intraday.alone``), for its page on the dashboard.
+"""Every alpha of the intraday strategy, and those tracked beside it (``beside``), traded on its own (``python -m veyra.research.intraday.alone``), for its page on the dashboard.
 
 In the book an alpha gives way when the capital is used up, and its size carries a weight that moves each quarter. Both blur what the
 alpha itself does. Here every trade gets the size it has before that: $25,000, less in stocks that move more than 2% a day (down to
@@ -18,12 +18,19 @@ import numpy as np
 import polars as pl
 
 from veyra.ingest.storage import write_parquet_atomic
-from veyra.research.intraday import r3
+from veyra.research.intraday import beside, r3
 from veyra.research.intraday import r3_book as B
 from veyra.research.intraday import r6_holdout as H
-from veyra.research.intraday.strategy import NAMES, ROOT, load
+from veyra.research.intraday import strategy as ST
+from veyra.research.intraday.strategy import ROOT
 
+NAMES = (*ST.NAMES, *beside.NAMES)
 C = pl.col
+
+
+def load() -> pl.DataFrame:
+    x = pl.concat([ST.load().drop("i"), beside.load()], how="diagonal_relaxed")
+    return x.sort("session", "t", "trade", "security_id", "side").with_row_index("i")
 
 
 def sized(x: pl.DataFrame) -> pl.DataFrame:
@@ -50,7 +57,8 @@ def daily(z: pl.DataFrame, m: pl.DataFrame) -> pl.DataFrame:
 def build() -> None:
     H._open()
     x = load()
-    z = sized(x)
+    own = C("trade").is_in(beside.NAMES)  # apart: a volatility that is not known takes the mean of its group, and the strategy's stays as it was
+    z = pl.concat([sized(x.filter(~own)), sized(x.filter(own))]).sort("i")
     d = daily(z, B.marks(x))
     want = z.group_by("trade").agg(g=(C("gross") * C("usd")).sum(), n=pl.len())
     got = d.group_by("trade").agg(g2=C("gross").sum(), n2=C("n").sum()).join(want, on="trade")
