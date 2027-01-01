@@ -352,6 +352,39 @@ class Ctx:
             raise TooEarly(f"{what} is not known at 09:25, when an alpha with at=\"open\" decides: "
                            f"use {instead}")  # fmt: skip
 
+    def row_of(self, known, stamp=None) -> np.ndarray:
+        """The first row whose decision may use each event (``p.T``: none). ``known``: the day from
+        which a 15:30 decision may, as the tables have it, weekends included. ``stamp``: when it
+        came out (UTC). At the close the first session on or after ``known``; at the open the same
+        one if the stamp is before its 09:25, else the next. Use ``events`` where you can: it knows
+        which tables are out the evening before."""
+        from veyra.research import timing
+
+        return timing.row_of(self.p.dates, known, stamp, self.at)
+
+    def events(self, path, columns=()):
+        """A table as a polars frame, ``path`` relative to ``data/`` (a pattern for several files),
+        with the session that may use each row first, for this kind of alpha:
+
+        - ``_t``: that row of the panel. Rows that only count after the last session are left out;
+          what was known before the first one has 0.
+        - ``_i``: the stock's column, where the table has ``security_id``; other securities are
+          left out. Tables of links have ``_i`` for ``src_id`` and ``_j`` for ``dst_id``.
+
+        ``columns``: those you want (default all). The dates are done with this: no ``known``, no
+        shift. Of bars and features by session, ``_t`` is the session after, except when you ask
+        for nothing but columns that the day's own decision knows (``_1530``, ``_0925``)::
+
+            e = ctx.events("clean/sec/events.parquet", ["event_type"])
+            e = e.filter(pl.col("event_type") == "8k_5.02")
+            x = np.zeros(p.ret.shape, np.float32)
+            x[e["_t"], e["_i"]] = 1.0
+
+        The rules per table, with the reasons, are in ``veyra.research.timing``."""
+        from veyra.research import timing
+
+        return timing.events(self.p, self.at, path, columns)
+
     def by_now(self, x: np.ndarray) -> np.ndarray:
         """``x``, whose row t holds what was known at 15:30 of t (fundamentals, and what the
         library's helpers give: filings, news, short sales), as this kind may read it: as it is

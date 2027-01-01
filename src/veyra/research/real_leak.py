@@ -13,12 +13,17 @@ row up to ``c``. :func:`check` returns the differences as problems (empty = pass
   (``same_day``: ``r2_`` and ``lab_`` names and bare functions) the post-15:30 fields of row
   ``c`` are moved too, consistently, as in ``leak``: the close by a random factor per name,
   the returns and log price with it, high, low, VWAP and volumes at random; the 15:30
-  snapshot stays.
+  snapshot stays. For an alpha that decides at 09:25 (``Alpha.at == "open"``) every field of
+  row ``c`` is moved, the open and ``r_on`` too, and some names have no bar that day; the
+  snapshot of 09:25, the splits and dividends of the day and the members stay.
 - *Tables.* Every parquet file under the data root is cut to the rows known at ``c``, by the
   rule :data:`RULES` gives for it, or, without a rule, by its ``known`` or ``avail`` column.
   Columns that hold today's value of something that changed later (:class:`Rule`, ``blank``)
   are emptied. polars is met where it opens a file (:class:`_Native`), so it does not matter
-  by which name a reader was called.
+  by which name a reader was called. At 09:25 the rows of ``c`` itself stay only where
+  ``veyra.research.timing`` can tell that they were out by then; the same rules give ideas their
+  rows (``ctx.events``). Of ``c``'s rows by session only what is named ``_0925``, the split and the
+  dividend stay.
 - *Not covered.* What is read but not cut is a problem of the kind ``NOT_COVERED``, never a
   pass: a table without a rule and without such a column, any other format (csv, json, ipc,
   npy, zip, pickle, sqlite, a file through SQL), any file outside the data root, another
@@ -31,6 +36,10 @@ row up to ``c``. :func:`check` returns the differences as problems (empty = pass
 - *Per-session arrays from intraday data* (:data:`SESSION_ARRAYS`) take many minutes to
   compute again. They hold row t's value of session t, so the stored array is cut at ``c``
   (and row ``c`` moved where it is not known by 15:30) instead of rebuilt.
+- *The library's helpers* (``alphas/dx``, ``ix``, ``rx``) and ``ctx.fund`` give rows by the 15:30
+  rule. In the world of 09:25 they are computed from tables cut at 09:25, so their row ``c`` differs
+  from the full data's wherever something came out in between: an open alpha that reads them
+  without ``ctx.by_now`` (one session later) is found here.
 
 **Before a problem is reported** the alpha is computed once more on the full data with empty
 caches. When that already differs from the first score, the stored arrays are out of date or
@@ -84,7 +93,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, fields
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -93,8 +102,8 @@ from scipy.stats import rankdata
 
 from veyra import config
 from veyra.research import panel as P
-from veyra.research import snapshot
-from veyra.research.alphas.base import Alpha, Ctx
+from veyra.research import snapshot, timing
+from veyra.research.alphas.base import SNAP_0925, Alpha, Ctx
 from veyra.research.leak import FULL_DAY, SUSPECT_FLIP, SUSPECT_LOG
 from veyra.research.panel import Panel
 
@@ -104,6 +113,7 @@ MOVE = 0.15  # row c's close moves by up to exp(+-MOVE)
 PAD = 25  # empty sessions kept after c: "the next session", "the last session of the month"
 RTOL = 1e-5  # differences below RTOL x the row's spread are rounding
 FEW_CHANGES = 20  # a cut on whose session fewer scores change is replaced by a busier one
+NO_BAR = 0.05  # share of names without a bar on row c, in a world of 09:25
 KEEP_WORLDS = 4  # worlds kept between calls (their caches are files in the scratch folder)
 
 
@@ -125,6 +135,8 @@ class Rule:
       later ones only a dividend that was declared by c;
     - ``session``: intraday sums per ``col`` session: the same, by column name;
     - ``static``: not cut (``why`` says what it is).
+
+    At 09:25 the rows of all kinds but the last follow ``timing.TABLES``.
 
     ``blank``: columns that hold today's value, not the value of the day: emptied. ``clip``:
     end dates that move with time: at most c; a span (``start``: the columns of its beginning)
@@ -157,6 +169,7 @@ RULES: list[tuple[str, Rule]] = [
     ("clean/delistings.parquet", Rule("known", "first_missing")),
     ("clean/intraday/daily_features.parquet", Rule("session", "session_date")),
     ("clean/intraday/parts/*/*.parquet", Rule("session", "session_date")),
+    ("clean/intraday/premarket*/*.parquet", Rule("session", "session_date")),
     ("clean/intraday/trades/parts*/*/*.parquet", Rule("session", "session_date")),
     ("raw/dividends.parquet", Rule("dividends", blank=("historical_adjustment_factor",),
                                     basis="dividends")),
@@ -271,12 +284,9 @@ SESSION_ARRAYS = (
     (_IX, "bars", "bs_"),
 )
 
-# Column names of session tables: known by 15:30, prices that move with the close, and values
-# that include trading after the close (not known at the close either)
-_BY_1530 = re.compile(
-    r"1530|first30|^open|^r_on|official_open|^split|^dividend$|_e$|^r_cut$|^r_pre_cut$|^vs_"
-    r"|^vhhi$|^range_cut$|^clv_cut$|_pre$|^pre_volume$|^daily_open$|^listing_exchange$"
-)
+# Column names of session tables: prices that move with the close, and values that include
+# trading after the close (not known at the close either). What is known on the day itself:
+# ``timing.known_same_day``
 _CLOSE = re.compile(r"close(?!.*(volume|share|time|source))")
 _AFTER = re.compile(r"post|_all$")
 
@@ -327,11 +337,7 @@ def _factor(ids: pl.Expr, seed: int) -> pl.Expr:
 
 def cutoff_utc(d: date) -> datetime:
     """The decision time of session ``d`` (15:30 New York, 12:30 on an early close) in UTC."""
-    from veyra.qa.nyse_calendar import cutoff_minutes
-
-    m = int(np.asarray(cutoff_minutes(np.array([d], dtype="datetime64[D]"))).ravel()[0])
-    t = datetime(d.year, d.month, d.day, tzinfo=config.NY) + timedelta(minutes=m)
-    return t.astimezone(UTC)
+    return timing.moment(d)
 
 
 def _before(col: str, dtype, moment: datetime) -> pl.Expr:
@@ -387,18 +393,19 @@ for _n in _array_fields():
 
 
 class _Snap(Mapping):
-    """The 15:30 snapshot of a cut panel: the raw fields cut, the derived ones computed again
-    from the cut panel."""
+    """The snapshots of a cut panel. 15:30: the raw fields cut, the derived ones computed again
+    from the cut panel. 09:25: cut; row c stays, it holds nothing of that day's session."""
 
     def __init__(self, world: World, given: Mapping[str, np.ndarray] | None):
         self.w, self.given, self.done = world, given, {}
 
     def __contains__(self, name) -> bool:
-        return name in snapshot.FIELDS and (
-            self.given is None or "last_1530" in self.given or name in self.given)  # fmt: skip
+        return name in SNAP_0925 + snapshot.FIELDS and (
+            self.given is None or name in self.given
+            or ("last_1530" in self.given and name not in SNAP_0925))  # fmt: skip
 
     def __iter__(self):
-        return iter(n for n in snapshot.FIELDS if n in self)
+        return iter(n for n in SNAP_0925 + snapshot.FIELDS if n in self)
 
     def __len__(self) -> int:
         return sum(1 for _ in self)
@@ -406,7 +413,10 @@ class _Snap(Mapping):
     def __getitem__(self, name: str) -> np.ndarray:
         if name not in self:
             raise KeyError(name)
-        if name not in self.done:
+        if name not in self.done and name in SNAP_0925:
+            src = self.w.base_opening() if self.given is None else self.given
+            self.done[name] = self.w.rows(src[name], f"snap_{name}")
+        elif name not in self.done:
             src = self.w.base_snapshot() if self.given is None else self.given
             if name in src and name != "q_1530":  # known at 15:30: what the close of c leaves
                 self.done[name] = self.w.rows(src[name], f"snap_{name}")
@@ -419,19 +429,22 @@ class _Snap(Mapping):
 
 class World:
     """The inputs as they stood on session row ``c`` of panel ``p`` (see the module docstring).
-    ``cut=False`` is the full data with empty caches (the control run); ``drop_edited`` leaves
+    ``at``: the alpha decides at 09:25 of c (``"open"``), else at the close, with ``same_day`` at
+    15:30. ``cut=False`` is the full data with empty caches (the control run); ``drop_edited`` leaves
     out the articles edited after c (:func:`_late_edits`); ``uncut`` names tables
     (relative paths) or ``"panel"`` to leave whole (:func:`explain`)."""
 
     def __init__(self, p: Panel, ctx: Ctx, c: int, same_day: bool, *, cut: bool = True,
                  future_members: bool = False, uncut: Iterable[str] = (), seed: int = 0,
-                 drop_edited: bool = False):  # fmt: skip
+                 drop_edited: bool = False, at: str = "close"):  # fmt: skip
         self.base, self.base_ctx = p, ctx
+        self.at, self.morning = at, at == "open"
         self.c = int(c)
         self.n = self.c + 1  # rows with data
         self.T = min(self.n + PAD, p.T) if cut else self.n
         self.day: date = p.dates[self.c].astype("datetime64[D]").item()
-        self.same_day, self.cut, self.seed = same_day, cut, seed + 1000 * self.c
+        self.moment = timing.moment(self.day, at)
+        self.same_day, self.cut, self.seed = same_day or self.morning, cut, seed + 1000 * self.c
         self.uncut = set(uncut)
         self.drop_edited = drop_edited  # leave out the articles edited after c
         self.dir = Path(tempfile.mkdtemp(prefix="leak_", dir=_scratch()))
@@ -441,6 +454,7 @@ class World:
         self._f: np.ndarray | None = None
         self._early: pl.Series | None = None
         self._via: dict[tuple[str, str], pl.Series] = {}
+        self._keys: dict[str, tuple[pl.Series, pl.Series]] = {}
         self.gone: np.ndarray | None = None
         if cut and future_members:
             here = np.asarray(p.member[: self.T]).any(axis=0)
@@ -459,6 +473,14 @@ class World:
             ids = pl.DataFrame({"i": pl.Series(self.base.ids, dtype=pl.String)})
             self._f = ids.select(_factor(pl.col("i"), self.seed).alias("f"))["f"].to_numpy()
         return self._f
+
+    def no_bar(self) -> np.ndarray:
+        """(N,) names without a bar on row c in a world of 09:25: nobody knows then who trades."""
+        ids = pl.DataFrame({"security_id": pl.Series(self.base.ids, dtype=pl.String)})
+        return ids.select(self._no_bar())["security_id"].to_numpy()
+
+    def _no_bar(self) -> pl.Expr:
+        return pl.col("security_id").hash(self.seed + 1) < int(NO_BAR * 2.0**64)
 
     def store(self, name: str, a: np.ndarray) -> np.ndarray:
         """``a`` read-only: a memory map of a scratch file (not private memory) unless small."""
@@ -496,10 +518,13 @@ class World:
             return None
         if np.ndim(a) == 1:  # the sessions and the formation dates: a calendar
             return np.asarray(a)[: self.T]
-        moved = self.same_day and "panel" not in self.uncut and name in (*FULL_DAY, "suspect")
+        late = (*FULL_DAY, "suspect", *(("open", "r_on") if self.morning else ()))
+        moved = self.same_day and "panel" not in self.uncut and name in late
         return self.rows(a, name, functools.partial(self._moved, name) if moved else None)
 
     def _moved(self, name: str, r: np.ndarray) -> np.ndarray:
+        if self.morning:
+            return self._moved_all(name, r)
         f = self.factor()
         with np.errstate(all="ignore"):
             if name == "close":
@@ -517,7 +542,36 @@ class World:
                 return ((1.0 + r.astype(np.float64)) * g - 1.0).astype(r.dtype)
             return (r.astype(np.float64) * g).astype(r.dtype)
 
+    def _moved_all(self, name: str, r: np.ndarray) -> np.ndarray:
+        """Row c of a field in a world of 09:25: every price, return and volume of the day."""
+        f, rng = self.factor(), np.random.default_rng(self.seed + sum(map(ord, name)))
+        g = np.exp(np.random.default_rng(self.seed + 7).uniform(-MOVE, MOVE, r.size))  # the open's
+        by = {"close": f, "ret": f, "logp": f, "r_id": f / g, "open": g, "r_on": g}.get(name)
+        if name == "suspect":
+            return (r ^ (rng.random(r.size) < SUSPECT_FLIP)) & ~self.no_bar()
+        if by is None:
+            by = np.exp(rng.uniform(-MOVE, MOVE, r.size))
+        x = r.astype(np.float64)
+        with np.errstate(all="ignore"):
+            if name == "logp":
+                x = x + np.log(by)
+            elif name in ("ret", "r_id", "r_on", "r_vwap"):
+                x = (1.0 + x) * by - 1.0
+            else:
+                x = x * by
+        return np.where(self.no_bar(), np.nan, x).astype(r.dtype)
+
     # ---- the context
+    def base_opening(self) -> Mapping[str, np.ndarray]:
+        """The full panel's snapshot of 09:25, found before the world is entered."""
+        k = -id(self.base)
+        if _SNAPSHOTS.get(k, (None,))[0] is not self.base:
+            from veyra.research import opening
+
+            with _outside(), _no_writes():
+                _SNAPSHOTS[k] = (self.base, opening.snapshot_arrays(self.base))
+        return _SNAPSHOTS[k][1]
+
     def base_snapshot(self) -> Mapping[str, np.ndarray]:
         """The full panel's snapshot (memory maps), found before the world is entered."""
         k = id(self.base)
@@ -553,7 +607,7 @@ class World:
         companies. (It holds the other class at its close of that day instead of at 15:30:
         some basis points of the market cap of about 20 names, left out of the check.)"""
         base, co = self.base_mcap(), self.p.company
-        if base is None or co is None or not self.same_day or not self.cut:
+        if base is None or co is None or not self.same_day or not self.cut or self.morning:
             return mcap
         here = np.where(np.isfinite(np.asarray(self.p.close[self.c])), co[self.c], -1)
         ids, n = np.unique(here[here >= 0], return_counts=True)
@@ -565,14 +619,17 @@ class World:
         b = self.base_ctx
         fund = None
         if b._fund is not None:  # given arrays (tests)
+            # (at 09:25 row c of each: it holds what is filed until 15:30)
             fund = {
                 k: self.rows(v, f"fund_{k}", (lambda x: x * self.factor()) if (
-                    k == "mcap" and self.same_day) else None)
+                    self.morning or k == "mcap" and self.same_day) else None)
                 for k, v in b._fund.items()
             }  # fmt: skip
         snap = _Snap(self, b._snapshot)
         # of the same class: the lab's keeps what an idea stores under a name apart from others'
-        return type(b)(self.p, b.start_row, fund=fund, persist=b._persist, snapshot=snap)
+        out = type(b.view("close"))(self.p, b.start_row, fund=fund, persist=b._persist,
+                                    snapshot=snap)  # fmt: skip
+        return out.view(self.at)
 
     # ---- tables
     def early(self) -> pl.Series:
@@ -590,6 +647,30 @@ class World:
                 .select("accn").unique().collect()["accn"]
             )  # fmt: skip
         return self._early
+
+    def keys(self, table: str, key: str, day: date) -> tuple[pl.Series, pl.Series]:
+        """``timing.early_keys``, read once."""
+        if table not in self._keys:
+            self._keys[table] = timing.early_keys(table, key, day)
+        return self._keys[table]
+
+    def _out_by_0925(self, lf: pl.LazyFrame, rel: str, k: str) -> pl.LazyFrame:
+        """The rows of ``rel`` (a rule of the kind ``k``) that were out at 09:25 of c."""
+        schema = lf.collect_schema()
+        keep = timing.usable_expr(schema, rel, self.day, keys=self.keys)
+        if k != "vintage":
+            return lf.filter(keep)
+        ends = [(c, None if c == "known_end" else date(9999, 12, 31))
+                for c in ("known_end", "realtime_end") if c in schema]  # fmt: skip
+        if "known_est" in schema:
+            by = timing.usable_expr(schema, rel, self.day, "known_est", self.keys)
+            keep = keep | (pl.col("backfill") & by)
+        # a value ends when the next one comes: on c itself only if that is out by 09:25
+        next_out = timing.usable_expr(schema, rel, self.day, "known_end", self.keys)
+        next_out = next_out & pl.col("known_end").is_not_null()
+        return lf.filter(keep).with_columns(
+            pl.when(next_out).then(pl.col(c)).otherwise(pl.lit(v, dtype=pl.Date)).alias(c)
+            for c, v in ends)  # fmt: skip
 
     def _filed(self, lf: pl.LazyFrame, cols: Iterable[str]) -> pl.Expr:
         keep = pl.col("filed") < self.day
@@ -645,7 +726,9 @@ class World:
         if not self.cut or rel in self.uncut:
             return lf
         d, k = pl.lit(self.day), r.kind
-        if k == "known":
+        if self.morning and k not in ("static", "via", "fomc", "bars", "session"):
+            lf = self._out_by_0925(lf, rel, k)
+        elif k == "known":
             t = schema[r.col]
             lf = lf.filter(
                 (pl.col(r.col).cast(pl.Date) if t == pl.Datetime else pl.col(r.col)) <= d
@@ -688,14 +771,19 @@ class World:
             lf = lf.filter((pl.col("declaration_date") <= s) | (pl.col("ex_dividend_date") <= s))
         elif k == "fomc":  # the meeting calendar is published ahead, calls and minutes are not
             st, mr = pl.col("statement_date"), pl.col("minutes_released")
+            if self.morning:  # statements and minutes come at 14:00
+                d = pl.lit(self.day - timedelta(days=1))
             lf = lf.filter((pl.col("type") == "meeting") | (pl.col("meeting_start") <= d))
             lf = lf.with_columns(
                 pl.when((pl.col("type") == "meeting") | (st <= d)).then(st).alias("statement_date"),
                 pl.when(mr <= d).then(mr).alias("minutes_released"),
             )
+            d = pl.lit(self.day)
         elif k in ("bars", "session"):
             later = lf
             lf = lf.filter(pl.col(r.col) <= d)
+            if self.morning and not any(c.endswith("_0925") for c in schema):
+                lf = lf.filter((pl.col(r.col) < d) | ~self._no_bar())
             lf = lf.with_columns(self._moved_columns(schema, r))
             if k == "bars" and {"security_id", "ticker", "dividend"} <= set(schema.names()):
                 lf = pl.concat([lf, self._declared(later, schema, r.col)])
@@ -703,7 +791,7 @@ class World:
             raise ValueError(f"unknown rule {k!r} for {rel}")
         if self.drop_edited and rel in EDITED and r.edited[0] in schema.names():
             t = r.edited[0]
-            lf = lf.filter(_before(t, schema[t], cutoff_utc(self.day)).fill_null(True))
+            lf = lf.filter(_before(t, schema[t], self.moment).fill_null(True))
         if r.basis:
             lf = getattr(self, f"_{r.basis}_as_of_c")(lf)
         begun = pl.max_horizontal([pl.col(b) for b in r.start if b in schema.names()] or [d]) <= d
@@ -712,11 +800,23 @@ class World:
         out += [pl.when(begun & (pl.col(b) > d)).then(d).otherwise(pl.col(b)).alias(b)
                 for b in r.clip if b in schema.names()]  # fmt: skip
         out += self._unedited(schema, r)
-        out += [pl.when(pl.col(w) + pl.duration(days=n) <= d).then(pl.col(b)).alias(b)
+        out += [pl.when(self._shown(schema, w, n)).then(pl.col(b)).alias(b)
                 for b, w, n in r.later if b in schema.names()]  # fmt: skip
         if "active" in schema.names() and "last_date" in r.clip:
             out.append((pl.col("active") | (pl.col("last_date") > d)).alias("active"))
         return lf.with_columns(out) if out else lf
+
+    def _shown(self, schema, day: str, days: int) -> pl.Expr:
+        """Whether what counts from the date ``day`` plus ``days`` is known at c. At 09:25 from the
+        day after that date, or on it when the 8-K was in by then (``sec_known``)."""
+        d = pl.lit(self.day)
+        if not self.morning:
+            return pl.col(day) + pl.duration(days=days) <= d
+        out = pl.col(day) + pl.duration(days=max(days, 1)) <= d
+        if day == "sec_known":
+            out = out | ((pl.col(day) == d)
+                         & _before("sec_accepted", schema["sec_accepted"], self.moment))  # fmt: skip
+        return out
 
     def _declared(self, lf: pl.LazyFrame, schema, day: str) -> pl.LazyFrame:
         """The bars after c on which a stock goes ex a dividend declared by c: the company named
@@ -725,9 +825,9 @@ class World:
         if not f.exists():
             return lf.filter(False)
         s = self.day.isoformat()
-        ex = pl.col("ex_dividend_date")
+        ex, said = pl.col("ex_dividend_date"), pl.col("declaration_date")
         known = (
-            _SCAN(f).filter((pl.col("declaration_date") <= s) & (ex > s))
+            _SCAN(f).filter((said < s if self.morning else said <= s) & (ex > s))
             .select("ticker", ex.str.to_date(strict=False).alias(day)).unique()
         )  # fmt: skip
         keep = (day, "security_id", "ticker", "dividend")
@@ -743,7 +843,7 @@ class World:
         if not r.edited or r.edited[0] not in schema.names():
             return []
         col, *days = r.edited
-        cutoff = cutoff_utc(self.day)
+        cutoff = self.moment
         zone = getattr(schema[col], "time_zone", None)
         lit = pl.lit((cutoff + timedelta(days=1)).replace(tzinfo=None)).cast(pl.Datetime("us"))
         if zone:
@@ -807,6 +907,9 @@ class World:
         out = []
         on = pl.col(r.col) == pl.lit(self.day)
         for name, t in schema.items():
+            if self.morning and (t == pl.Boolean or t.is_temporal()) and name not in (
+                    r.col, "known") and not timing.known_same_day(name, "open"):  # fmt: skip
+                out.append(pl.when(~on).then(pl.col(name)).alias(name))
             if not t.is_numeric() or name in ("year", "gap_cal_days"):
                 continue
             how = self._how(name)
@@ -825,9 +928,11 @@ class World:
 
     def _how(self, name: str) -> str:
         """``keep``, ``close`` (moves with the close) or ``free`` for a column of session c."""
+        if self.morning:
+            return "keep" if timing.known_same_day(name, "open") else "free"
         if _AFTER.search(name):
             return "free"
-        if not self.same_day or _BY_1530.search(name):
+        if not self.same_day or timing.known_same_day(name, "close"):
             return "keep"
         if name in ("ret", "ret_price", "r_id", "tr_index") or _CLOSE.search(name):
             return "close"
@@ -837,7 +942,8 @@ class World:
         """A stored per-session array (``SESSION_ARRAYS``) as known at c."""
         col = re.sub(r"^(tr|ft|bs)_", "", name)
         # the dx_px statistics use the buckets to 15:30 only
-        how = "keep" if name.startswith(("bars_", "delay_")) else self._how(col)
+        by_1530 = name.startswith(("bars_", "delay_")) and not self.morning
+        how = "keep" if by_1530 else self._how(col)
         if how == "keep":
             return self.rows(a, f"day_{name}")
         rng = np.random.default_rng(self.seed)
@@ -845,7 +951,8 @@ class World:
         return self.rows(a, f"day_{name}", lambda x: x * g)
 
     def bars5(self, path: Path, **kw) -> np.ndarray:
-        """One array of a year of 5-minute bars, through c (its buckets after 15:30 moved)."""
+        """One array of a year of 5-minute bars, through c (its buckets after 15:30 empty; at 09:25
+        all of them, the first starts at 9:30)."""
         self.read["research/intraday/bars5"] = "session"
         if not self.cut or "research/intraday/bars5" in self.uncut:
             return _NP_LOAD(path, **kw)
@@ -856,17 +963,17 @@ class World:
             return _NP_LOAD(path, **kw)[:n]
         a = _NP_LOAD(path, mmap_mode="c")[:n]  # copy on write: only the last session is private
         early = bool(_NP_LOAD(path.parent / "early.npy")[n - 1])
-        a[n - 1, (36 if early else 72) :] = np.nan
+        a[n - 1, 0 if self.morning else 36 if early else 72 :] = np.nan
         return a
 
     # ---- running
     def score(self, fn: AlphaFn) -> np.ndarray:
         """The alpha's raw score in this world."""
         self.read, self.unmapped, self.uncovered = {}, set(), set()
-        if self.base_ctx._snapshot is None:
+        if self.base_ctx._snapshot is None and not self.morning:
             with suppress(Exception):
                 self.base_snapshot()
-        if self.base_ctx._fund is None and self.same_day and self.cut:
+        if self.base_ctx._fund is None and self.same_day and self.cut and not self.morning:
             self.base_mcap()
         for _ in range(2):
             known = set(sys.modules)
@@ -1565,16 +1672,17 @@ def _varies(x: np.ndarray) -> bool:
 _WORLDS: OrderedDict[tuple, World] = OrderedDict()
 
 
-def world(p: Panel, ctx: Ctx, c: int, same_day: bool, future_members: bool = False) -> World:
+def world(p: Panel, ctx: Ctx, c: int, same_day: bool, future_members: bool = False,
+          at: str = "close") -> World:  # fmt: skip
     """The world of (panel, cut), kept between calls: its shared arrays (market cap, style
     exposures, ...) are built once for all the alphas checked in this process."""
-    k = (id(p), id(ctx), int(c), same_day, future_members)
+    k = (id(p), id(vars(ctx)), int(c), same_day, future_members, at)  # (views share their state)
     if k in _WORLDS and _WORLDS[k].base is p:
         _WORLDS.move_to_end(k)
         return _WORLDS[k]
     while len(_WORLDS) >= KEEP_WORLDS:
         _WORLDS.popitem(last=False)[1].close()
-    _WORLDS[k] = World(p, ctx, c, same_day, future_members=future_members)
+    _WORLDS[k] = World(p, ctx, c, same_day, future_members=future_members, at=at)
     return _WORLDS[k]
 
 
@@ -1585,8 +1693,14 @@ def close_worlds() -> None:
 
 
 def decides_at_1530(alpha: Alpha | AlphaFn) -> bool:
-    """Round-2 and lab alphas (and bare functions) decide at 15:30, the others at the close."""
-    return not isinstance(alpha, Alpha) or alpha.name.startswith(("r2_", "lab_"))
+    """Round-2 and lab alphas (and bare functions) decide at 15:30, the others at the close; those
+    of the opening auction (``Alpha.at``) before it."""
+    return not isinstance(alpha, Alpha) or alpha.at == "open" or (
+        alpha.name.startswith(("r2_", "lab_")))  # fmt: skip
+
+
+def kind(alpha: Alpha | AlphaFn) -> str:
+    return alpha.at if isinstance(alpha, Alpha) else "close"
 
 
 LOOK_AHEAD, STALE, ERROR = "look-ahead", "stale", "error"
@@ -1712,6 +1826,7 @@ def check(
     cuts: Iterable | None = None,
     raw: np.ndarray | None = None,
     same_day: bool | None = None,
+    at: str | None = None,
     future_members: bool = False,
     rtol: float = RTOL,
     seed: int = 0,
@@ -1726,7 +1841,8 @@ def check(
 
     ``cuts``: rows or dates (default: ``choose_cuts``, ``new_year`` with its third one). ``raw``: the alpha's score on ``p`` when
     the caller has it already (saves one run). ``same_day``: the alpha decides at 15:30
-    (default ``decides_at_1530``). ``future_members``: also empty the columns of securities
+    (default ``decides_at_1530``). ``at``: ``"open"`` for one that decides at 09:25 (default: the
+    alpha's own kind; a bare function is of the close). ``future_members``: also empty the columns of securities
     that join the universe only after the cut. ``info``: filled with the cuts, the tables read
     the inputs not covered and the number of scores compared.
 
@@ -1734,6 +1850,8 @@ def check(
     more run on everything when a difference is found."""
     fn = alpha.fn if isinstance(alpha, Alpha) else alpha
     same_day = decides_at_1530(alpha) if same_day is None else same_day
+    at = at or kind(alpha)
+    ctx = ctx.view(at)
     info = {} if info is None else info
     info.update(cuts=[], read={}, compared=0, not_covered=[])
     if raw is None:
@@ -1757,7 +1875,7 @@ def check(
         day = p.dates[c]
         if not _varies(raw[max(c - 252, 0) : c + 1]):
             continue  # nothing to compare in the year before this cut
-        w = world(p, ctx, c, same_day, future_members)
+        w = world(p, ctx, c, same_day, future_members, at)
         try:
             x = w.score(fn)
         except NotBuilt as e:
@@ -1777,7 +1895,7 @@ def check(
         if d is None:
             continue
         if fresh is None:
-            control = control or World(p, ctx, p.T - 1, same_day, cut=False)
+            control = control or World(p, ctx, p.T - 1, same_day, cut=False, at=at)
             try:
                 fresh = control.score(fn)
             except Exception as e:  # noqa: BLE001
@@ -1790,12 +1908,14 @@ def check(
                 "stale: the scores change when the stored arrays are computed again "
                 f"({d.text(p)}); without them no look-ahead at {day}", STALE))  # fmt: skip
         else:
-            what = "after 15:30 of that day" if same_day else "after that day"
+            what = "after that day"
+            if at == "open" or same_day:
+                what = f"after {'09:25' if at == 'open' else '15:30'} of that day"
             out.append(Problem(
                 f"look-ahead: with nothing known {what}, scores up to {day} change: "
                 f"{d2.text(p)}", LOOK_AHEAD))  # fmt: skip
     if not out and set(EDITED) & set(info["read"]) and _reaches(fn, set(EDITED.values())):
-        uncovered |= _late_edits(fn, p, ctx, rows, same_day, future_members, raw, rtol)
+        uncovered |= _late_edits(fn, p, ctx, rows, same_day, future_members, raw, rtol, at)
     if control is not None:
         control.close()
     info["not_covered"] = sorted(unmapped | uncovered)
@@ -1866,11 +1986,12 @@ def by_calendar(fn: AlphaFn) -> bool:
                for w in _code_names(c) | {t for t in _texts(c) if " " not in t})  # fmt: skip
 
 
-def _late_edits(fn, p: Panel, ctx: Ctx, rows, same_day, future_members, raw, rtol) -> set[str]:
+def _late_edits(fn, p: Panel, ctx: Ctx, rows, same_day, future_members, raw, rtol,
+                at: str = "close") -> set[str]:  # fmt: skip
     """What to report when a score depends on articles edited after the cut: at the cut nobody
     knew that they would be. An alpha that waits for the last edit does not depend on them."""
     for c in sorted(rows):
-        w = World(p, ctx, c, same_day, future_members=future_members, drop_edited=True)
+        w = World(p, ctx, c, same_day, future_members=future_members, drop_edited=True, at=at)
         try:
             d = compare(raw, w.score(fn)[: c + 1], p.primary, rtol=rtol)
         except Exception as e:  # noqa: BLE001 - reported
@@ -1892,7 +2013,7 @@ def _full_score(fn: AlphaFn, p: Panel, ctx: Ctx) -> np.ndarray:
             with _no_writes():
                 return np.asarray(fn(p, ctx))
         except PermissionError:
-            w = World(p, ctx, p.T - 1, False, cut=False)
+            w = World(p, ctx, p.T - 1, False, cut=False, at=ctx.at)
             try:
                 return w.score(fn)
             finally:
@@ -1922,11 +2043,13 @@ def explain(alpha: Alpha | AlphaFn, p: Panel, ctx: Ctx, cut, *, same_day: bool |
     input with which the difference is gone or smaller is named."""
     fn = alpha.fn if isinstance(alpha, Alpha) else alpha
     same_day = decides_at_1530(alpha) if same_day is None else same_day
+    at = kind(alpha)
+    ctx = ctx.view(at)
     raw = _full_score(fn, p, ctx) if raw is None else np.asarray(raw)
     c = _rows(p, [cut])[0]
 
     def run(**kw):
-        w = World(p, ctx, c, same_day, **kw)
+        w = World(p, ctx, c, same_day, at=at, **kw)
         try:
             return compare(raw, w.score(fn)[: c + 1], p.primary), dict(w.read)
         finally:
