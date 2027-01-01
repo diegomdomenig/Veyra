@@ -9,7 +9,8 @@ a slow write, the feed does not notice: texts wait in memory, and what gets lost
 Massive's list.
 
 **A version** is a set of contents (``FIELDS``) that differs from those before. One row each, never changed and never deleted.
-Massive's list itself has two records for some articles, seconds apart in ``published``; both are kept.
+Massive's list itself has two records for some articles, seconds apart in ``published``; both are kept. If a record goes back to
+contents it had before, there is no new row in ``versions``, but one in ``returns``, with the time: ``known`` heeds it.
 
 **Times of a version**
 
@@ -39,7 +40,7 @@ import shutil
 import sqlite3
 import threading
 import time
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import closing, suppress
 from datetime import UTC, datetime, timedelta
@@ -62,6 +63,7 @@ FIRST = datetime(2026, 12, 10, tzinfo=UTC)  # research's history ends on this da
 FIELDS = ("published", "last_updated", "title", "teaser", "body", "author", "url", "channels", "tags", "tickers")
 QUEUE = 60  # answers that wait for the thread; a minute near the open
 MOST = 20_000  # versions that wait for the disk; the feed's whole window has 2,000 to 5,000
+FLIPS = 50  # changes of one record in a session that are written down; a list that swings to and fro must not fill the disk
 TICK = 1.0  # seconds after which the thread looks up though no answer came
 PATIENCE = 2.0  # seconds for a lock on the file to go away
 AGAIN = 15.0  # seconds after a failed write until the next try
@@ -81,9 +83,17 @@ CREATE TABLE IF NOT EXISTS versions (
     id INTEGER NOT NULL, hash TEXT NOT NULL, published TEXT, last_updated TEXT, title TEXT, teaser TEXT, body TEXT, author TEXT,
     url TEXT, channels TEXT, tags TEXT, tickers TEXT, got TEXT NOT NULL, absent TEXT, live INTEGER NOT NULL, UNIQUE (id, hash));
 CREATE INDEX IF NOT EXISTS by_time ON versions (published);
+CREATE TABLE IF NOT EXISTS returns (id INTEGER NOT NULL, hash TEXT NOT NULL, at TEXT NOT NULL, live INTEGER NOT NULL, PRIMARY KEY (id, at, hash));
 CREATE TABLE IF NOT EXISTS marks (name TEXT PRIMARY KEY, at TEXT NOT NULL);
 """
 _ADD = f"INSERT OR IGNORE INTO versions (id, hash, {', '.join(FIELDS)}, got, absent, live) VALUES ({', '.join('?' * (len(FIELDS) + 5))})"
+# the contents of the record ``:id, :published`` at the time ``:at``
+_CURRENT = """
+SELECT hash FROM (
+    SELECT hash, got AS at, 0 AS again, last_updated FROM versions WHERE id = :id AND published = :published AND got <= :at
+    UNION ALL
+    SELECT r.hash, r.at, 1, last_updated FROM returns r JOIN versions v USING (id, hash) WHERE r.id = :id AND published = :published AND r.at <= :at)
+ORDER BY at DESC, again DESC, last_updated DESC, hash DESC LIMIT 1"""
 
 
 # --------------------------------------------------------------------------- a version
@@ -99,6 +109,14 @@ class Version(NamedTuple):
 class Sight(NamedTuple):
     got: datetime
     absent: datetime | None
+    live: bool
+
+
+class Current(NamedTuple):
+    """What a record of the list contains at a time."""
+
+    version: Version
+    at: datetime
     live: bool
 
 
@@ -140,6 +158,16 @@ def _read(raw: Iterable) -> tuple[list[Version], int]:
     return out, bad
 
 
+def _records(versions: Iterable[Version]) -> dict[tuple[int, str], Version]:
+    """By id and time of publication. Should an answer have two contents for one of them, it is always the same that counts."""
+    out: dict[tuple[int, str], Version] = {}
+    for v in versions:
+        k = v.id, v.fields[0]
+        if k not in out or (v.fields[1] or "", v.hash) > (out[k].fields[1] or "", out[k].hash):
+            out[k] = v
+    return out
+
+
 # --------------------------------------------------------------------------- the file
 
 
@@ -163,8 +191,9 @@ class Store:
             self._db = db
         return self._db
 
-    def add(self, rows: Iterable[tuple[Version, Sight]], mark: datetime | None = None) -> int:
-        """All or none. A version that is there stays as it is. ``mark``: all published before was read. Returns how many are new."""
+    def add(self, rows: Iterable[tuple[Version, Sight]], current: Iterable[Current] = (), mark: datetime | None = None) -> int:
+        """All or none. A version that is there stays as it is. ``current``: in order of time; where the file says otherwise, the record
+        went back to this version. ``mark``: all published before was read. Returns how many versions are new."""
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             if (free := shutil.disk_usage(self.path.parent).free) < LOW:  # the journal needs what is left
@@ -175,6 +204,10 @@ class Store:
                 db.executemany(_ADD, [(v.id, v.hash, *v.fields, _stamp(s.got), s.absent and _stamp(s.absent), int(s.live))
                                       for v, s in rows])  # fmt: skip
                 new = db.total_changes - before
+                for v, at, live in current:
+                    x = db.execute(_CURRENT, {"id": v.id, "published": v.fields[0], "at": _stamp(at)}).fetchone()
+                    if x and x[0] != v.hash:
+                        db.execute("INSERT OR IGNORE INTO returns VALUES (?, ?, ?, ?)", (v.id, v.hash, _stamp(at), int(live)))
                 if mark:
                     db.execute("INSERT INTO marks VALUES ('complete', ?) ON CONFLICT (name) DO UPDATE SET at = max(at, excluded.at)", (_stamp(mark),))
             return new
@@ -228,6 +261,9 @@ class Keeper(threading.Thread):
         self._sights: dict[tuple[int, str], Sight] = {}  # of every version since the start
         self._waiting: dict[tuple[int, str], Version] = {}  # not on the disk yet
         self._written: set[tuple[int, str]] = set()
+        self._current: dict[tuple[int, str], str] = {}  # by record, what it contained in the last answer that had it
+        self._changes: list[Current] = []  # not on the disk yet
+        self._flips: Counter[tuple[int, str]] = Counter()
         self._next = 0.0  # no write before this
         self._since = 0.0  # of the first of the failures in a row
         self._why, self._warned, self._told = "", False, 0
@@ -256,12 +292,12 @@ class Keeper(threading.Thread):
                     self._told = self.dropped
                 if x:
                     self._note(*x)
-                if self._waiting and time.monotonic() >= self._next:
+                if (self._waiting or self._changes) and time.monotonic() >= self._next:
                     self._write()
             except Exception as e:  # noqa: BLE001 - nobody else would go on
                 self._fail(e)
         try:
-            if self._waiting:
+            if self._waiting or self._changes:
                 self._write()
         except Exception as e:  # noqa: BLE001
             self._fail(e)
@@ -277,16 +313,25 @@ class Keeper(threading.Thread):
         if bad > self.unreadable:  # the same ones come with every answer
             log.error("news text: %d records not understood", bad)
             self.unreadable = bad
-        watching = bool(self._looks) and got - self._looks[-1][0] <= WATCHING
         for v in versions:
             key = v.id, v.hash
             if key not in self._sights:
-                before = next((a for a, lo in reversed(self._looks) if lo <= v.published), None)
-                live = watching and before is not None and got - before <= WHOLE
-                self._sights[key] = Sight(got, before if live else None, live)
-                self.live += live
+                before = self._before(v, got)
+                self._sights[key] = Sight(got, before, before is not None)
+                self.live += before is not None
             if key not in self._written:
                 self._waiting.setdefault(key, v)
+        for k, v in _records(versions).items():
+            if (old := self._current.get(k)) != v.hash:
+                self._current[k] = v.hash
+                self._flips[k] += old is not None
+                if self._flips[k] <= FLIPS:
+                    self._changes.append(Current(v, got, self._before(v, got) is not None))
+                elif self._flips[k] == FLIPS + 1:
+                    log.error("news text: %d swings to and fro, what it goes back to is not written down any more", v.id)
+        if len(self._changes) > MOST:
+            self._changes.clear()
+            self._current.clear()
         while len(self._waiting) > MOST:
             key = next(iter(self._waiting))
             del self._waiting[key]
@@ -296,12 +341,20 @@ class Keeper(threading.Thread):
                 self._looks.pop()
             self._looks.append((asked, since))
 
+    def _before(self, v: Version, got: datetime) -> datetime | None:
+        """When an answer last had no such thing, though it reached so far back; None: nobody was watching."""
+        if not self._looks or got - self._looks[-1][0] > WATCHING:
+            return None
+        x = next((a for a, lo in reversed(self._looks) if lo <= v.published), None)
+        return x if x and got - x <= WHOLE else None
+
     def _write(self) -> None:
-        new = self._store.add([(v, self._sights[k]) for k, v in self._waiting.items()])
+        new = self._store.add([(v, self._sights[k]) for k, v in self._waiting.items()], self._changes)
         self.new += new
         self._written.update(self._waiting)
         self.lost.difference_update(self._waiting)
         self._waiting.clear()
+        self._changes.clear()
         if self._why:
             log.warning("news text: written again, %d new versions (%s)", new, self._why)
         self._why = ""
@@ -309,6 +362,7 @@ class Keeper(threading.Thread):
     def _fail(self, e: Exception) -> None:
         self.failures += 1
         self._next = time.monotonic() + AGAIN
+        self._current.clear()
         self._written.clear()  # the next answers bring all of it again, in case the file is a new one then; what is there stays as it is
         if not self._why:
             self._since = time.monotonic()
@@ -361,7 +415,7 @@ def catch_up(path: Path = PATH, get: Callable[..., dict] = prices.get, over: thr
                 log.error("news text: %d of %d records not understood", bad, len(raw))
             ask = (d["next_url"],) if d.get("next_url") else None
             mark = max((v.published for v in versions), default=None) if ask else end
-            new += store.add([(v, Sight(got, None, False)) for v in versions], mark)
+            new += store.add([(v, Sight(got, None, False)) for v in versions], [Current(v, got, False) for v in _records(versions).values()], mark)
             n += len(raw)
     log.info("news text: caught up from %s to %s: %d articles read, %d versions new", f"{since:%Y-%m-%d}", f"{end:%Y-%m-%d %H:%M}", n, new)
     return n, new
@@ -408,12 +462,13 @@ def stop() -> None:
 
 
 def known(at: datetime, since: datetime | None = None, every: bool = False, path: Path = PATH) -> pl.DataFrame:
-    """The articles published from ``since`` on, as this PC knew them at ``at``: of each the latest version it had by then, or
-    ``every`` one of them, in order (``version``). Sorted by time of publication; with ``every`` by article and version.
+    """The articles published from ``since`` on, as this PC knew them at ``at``: of each the version that the list had when it was last
+    read by then, or ``every`` version until then, in order of arrival (``version``), ``current`` the one that counted at ``at``. Sorted by
+    time of publication; with ``every`` by article and version. Of two records of one article that with the later ``last_updated`` counts.
 
     As in the history (``data/clean/benzinga``; same names, types and contents): ``id``, ``published``, ``last_updated``, ``title``,
     ``teaser``, ``author``, ``url``, ``channels``, ``tags``, ``tickers``, ``n_tickers``, ``body_len`` of ``news.parquet`` and ``body`` of
-    ``news_body/``. There the latest version is the one with the latest ``last_updated``, as here. The history's ``known``,
+    ``news_body/``. There too the latest version is the one with the latest ``last_updated``. The history's ``known``,
     ``id_lag_days`` and ``security_id`` are not here; ``news_tickers.parquet`` has ``tickers`` as ``common.norm_ticker`` writes them.
 
     Ours: ``seen``, when it appeared, EMPTY IF IT WAS NOT SEEN LIVE; ``absent``, the last time it was not there yet; ``got``, when this PC
@@ -422,21 +477,34 @@ def known(at: datetime, since: datetime | None = None, every: bool = False, path
     if at.tzinfo is None or since and since.tzinfo is None:
         raise ValueError("a time needs a time zone")
     with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=10)) as db:
-        rows = db.execute(f"SELECT id, {', '.join(FIELDS)}, got, absent, live FROM versions WHERE published >= ? AND got <= ?",
-                          (_stamp(since, "seconds") if since else "", _stamp(at))).fetchall()  # fmt: skip
+        db.execute("BEGIN")  # both tables of one moment
+        ask = {"since": _stamp(since, "seconds") if since else "", "at": _stamp(at)}
+        rows = db.execute(f"SELECT id, {', '.join(FIELDS)}, got, absent, live, hash FROM versions WHERE got <= :at"
+                          " AND (:since = '' OR id IN (SELECT id FROM versions WHERE published >= :since))", ask).fetchall()  # fmt: skip
+        back = db.execute("SELECT id, hash, max(at) FROM returns WHERE at <= :at GROUP BY id, hash", ask).fetchall()
     utc, words = pl.Datetime("us", "UTC"), pl.List(pl.String)
     c = pl.col
-    x = pl.DataFrame(rows, orient="row", schema={"id": pl.Int64} | dict.fromkeys(FIELDS, pl.String) | {"got": pl.String, "absent": pl.String, "live": pl.Int64})
+    x = pl.DataFrame(rows, orient="row", schema={"id": pl.Int64} | dict.fromkeys(FIELDS, pl.String) | {"got": pl.String, "absent": pl.String, "live": pl.Int64, "hash": pl.String})
     x = x.with_columns(c("published", "last_updated", "got", "absent").str.to_datetime(time_unit="us", time_zone="UTC").cast(utc),
                        c("channels", "tags", "tickers").str.json_decode(words), c("live") == 1).with_columns(
         n_tickers=c("tickers").list.len().cast(pl.Int16), body_len=c("body").str.len_chars().fill_null(0).cast(pl.Int32),
         seen=pl.when("live").then("got"))  # fmt: skip
-    x = x.sort("id", "last_updated", "got", nulls_last=False).with_columns(version=pl.int_range(1, pl.len() + 1).over("id"))
+    x = x.sort("id", "got", "last_updated", "hash", nulls_last=False).with_columns(version=pl.int_range(1, pl.len() + 1).over("id"))
+    b = pl.DataFrame(back, orient="row", schema={"id": pl.Int64, "hash": pl.String, "back": pl.String})
+    now_ = x.join(b.with_columns(c("back").str.to_datetime(time_unit="us", time_zone="UTC").cast(utc)), on=["id", "hash"], how="left")
+    # a return counts before a version of the same moment (``_CURRENT``); then the contents of each record, then the record of each article
+    now_ = now_.sort(pl.max_horizontal("got", "back"), c("back").is_not_null(), "last_updated", "hash", nulls_last=False)
+    now_ = now_.unique(["id", "published"], keep="last", maintain_order=True)
+    now_ = now_.sort("last_updated", "got", "published", nulls_last=False, maintain_order=True).unique("id", keep="last")
+    x = x.join(now_.select("id", "hash", current=True), on=["id", "hash"], how="left").with_columns(c("current").fill_null(False))
     if not every:
-        x = x.unique("id", keep="last")
+        x = x.filter("current")
+    if since:
+        keep = x.filter("current", c("published") >= since)["id"]
+        x = x.filter(c("id").is_in(keep.implode()))
     return x.sort(*(("id", "version") if every else ("published", "id"))).select(
         "id", "published", "last_updated", "title", "teaser", "author", "url", "channels", "tags", "tickers", "n_tickers", "body_len", "body",
-        "version", "live", "seen", "absent", "got")  # fmt: skip
+        "version", "current", "live", "seen", "absent", "got")  # fmt: skip
 
 
 def count(path: Path = PATH) -> str:

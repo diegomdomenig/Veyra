@@ -108,6 +108,83 @@ def test_two_records_of_one_article_in_the_same_answer_are_both_kept(w):
     assert T.known(LATER, path=w.path).filter(id=3)["body"].to_list() == ["new"]  # the latest by ``last_updated``, as in the history
 
 
+def bodies(w, i, *minutes):
+    """What the article said so many minutes after ``DAY``, as far as known then."""
+    return [T.known(DAY + timedelta(minutes=m), path=w.path).filter(id=i)["body"].to_list() for m in minutes]
+
+
+def returns(w):
+    with sqlite3.connect(w.path) as db:
+        x = db.execute("SELECT id, at, live FROM returns ORDER BY at").fetchall()
+    db.close()
+    return [(i, (datetime.fromisoformat(at) - DAY).total_seconds() / 60, live) for i, at, live in x]
+
+
+def test_contents_that_come_back_count_again_and_not_before(w):
+    """One faulty answer under the same ``last_updated``, or an article that is put back to what it was."""
+    go(w, raw(3, -2, body="A"))
+    for body in "BBAAB":
+        w.articles[-1] = raw(3, -2, body=body, tickers=("AAA",) if body == "A" else ())
+        go(w, minutes=1)
+    assert bodies(w, 3, 0, 0.99, 1, 2, 2.99, 3, 4.99, 5, 60) == [["A"], ["A"], ["B"], ["B"], ["B"], ["A"], ["A"], ["B"], ["B"]]
+    assert seen(w, 3) == [(0, None, False), (1, 0, True)] and returns(w) == [(3, 3, 1), (3, 5, 1)]
+    assert rows(w).filter(id=3)["current"].to_list() == [False, True]
+    assert T.known(DAY + timedelta(minutes=4), every=True, path=w.path).filter(id=3)["current"].to_list() == [True, False]
+
+
+def test_an_answer_that_the_feed_refuses_is_not_kept(w):
+    go(w, *(raw(i, -i / 10) for i in range(3, 203)))
+    good, w.articles = w.articles, [r | {"tickers": []} for r in w.articles]
+    w.now += timedelta(minutes=1)
+    w.feed.poll()
+    assert "have tickers" in w.feed.health().failing["articles"]
+    w.articles = good
+    go(w, raw(900, 1.5), minutes=1)
+    assert len(rows(w)) == 203 and not returns(w) and rows(w)["n_tickers"].min() == 1
+    assert seen(w, 900) == [(2, 0, True)]  # and it is no look
+
+
+def test_contents_that_come_back_while_the_disk_is_full(w, monkeypatch):
+    go(w, raw(3, -2, body="A"))
+    with monkeypatch.context() as m:
+        m.setattr(w.k._store, "add", lambda *a: 1 / 0)
+        for body in "BA":
+            w.articles[-1] = raw(3, -2, body=body)
+            go(w, minutes=1, settle=False)
+        until(lambda: w.k.failures and w.k._queue.empty())
+    go(w, minutes=1)
+    assert bodies(w, 3, 0, 1, 2, 3) == [["A"], ["B"], ["A"], ["A"]] and returns(w) == [(3, 2, 1)]
+
+
+@pytest.mark.parametrize("by", ["the next start", "a catch-up"])
+def test_contents_that_came_back_while_nobody_watched(w, monkeypatch, by):
+    go(w, raw(3, -2, body="A"))
+    w.articles[-1] = raw(3, -2, body="B")
+    go(w, minutes=1)
+    w.articles[-1] = raw(3, -2, body="A")
+    w.k.leave()
+    w.now += timedelta(hours=10)
+    if by == "a catch-up":
+        monkeypatch.setattr(T, "FIRST", DAY - timedelta(days=3))
+        T.catch_up(w.path, Massive(w))
+        T.catch_up(w.path, Massive(w))
+    else:
+        w.k = T.Keeper(w.path)
+        w.k.start()
+        news.ANSWERS[:] = [w.k.take]
+        go(w)
+    assert returns(w) == [(3, 601, 0)] and bodies(w, 3, 600, 601) == [["B"], ["A"]]
+
+
+def test_a_list_that_swings_to_and_fro_does_not_fill_the_disk(w, monkeypatch, caplog):
+    monkeypatch.setattr(T, "FLIPS", 4)
+    go(w, raw(3, -2, body="A"))
+    for i in range(12):
+        w.articles[-1] = raw(3, -2, body="AB"[i % 2])
+        go(w, seconds=5)
+    assert len(returns(w)) == 3 and caplog.text.count("swings") == 1
+
+
 def test_an_old_article_found_when_everything_is_read_again_was_seen_live(w):
     go(w)
     for _ in range(4):

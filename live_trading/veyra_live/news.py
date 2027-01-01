@@ -80,7 +80,7 @@ FEWER, FROM = 0.05, 20  # an earnings calendar of at least 20 records that loses
 FEWER_FOR = timedelta(minutes=15)  # unless it stays so
 GONE = 3  # answers in a row without a record before it is believed to be gone
 LATELY = 20  # of so many articles that we know, an answer must have half
-# who else gets each answer with articles as it came, with the times when it was asked for, from which its articles were published, and
+# who else gets each answer with articles that is believed (``_judge``), as it came, with the times when it was asked for, from which its articles were published, and
 # when it was here. Called in the feed's thread: must not wait, raise or change anything
 ANSWERS: list[Callable[[list[dict], datetime, datetime, datetime], None]] = []
 NEWEST, LEARN = 30, 100  # articles whose tickers and channels are compared with those of at least so many before
@@ -383,6 +383,7 @@ class NewsFeed:
         self._gone: Counter[str] = Counter()  # by record of the earnings calendar, answers in a row without it
         self._size = 0  # records in the last answer that was accepted
         self._fewer: datetime | None = None  # since when that calendar has been too short
+        self._raw: tuple = ()  # the last answer with articles: as it came, when it was asked for, from when on, and when it was here
         self._dropped = False
         self._told: set[tuple[str, str, str]] = set()
         self._delays: list[float] = []
@@ -443,6 +444,8 @@ class NewsFeed:
                     self._take_index(asked, got)
                 else:
                     self._judge(k, got)
+                    for take in ANSWERS if k == "articles" else ():
+                        take(*self._raw)
                     self._take(k, got)
             except Exception as e:  # noqa: BLE001 - the other sources go on, this one is tried again
                 if self._failing.get(k) != why(e):  # once, not every few seconds
@@ -507,6 +510,7 @@ class NewsFeed:
             frm = max(lo, self._good["articles"] - AGAIN)
         asked, raw = self._massive("/benzinga/v2/news", {"published.gte": f"{frm:%Y-%m-%dT%H:%M:%SZ}",
                                                          "sort": "published.asc", "limit": 10_000}, whole)  # fmt: skip
+        came = now()
         if whole and not raw:
             raise ValueError("no article at all")
         got = self._read(read_article, raw)
@@ -514,8 +518,7 @@ class NewsFeed:
         due = [a for a in known if frm <= a.at][-LATELY:]
         if len(due) >= 4 and sum(a.id not in ids for a in due) > len(due) / 2:  # a few can be withdrawn
             raise ValueError("the answer lacks articles that we have")
-        for take in ANSWERS:
-            take(raw, asked, frm, now())
+        self._raw = raw, asked, frm, came
         return asked, got
 
     def _earnings(self, new: bool) -> tuple[datetime, list[Release]]:
