@@ -14,6 +14,8 @@ In the same way results have the time and the numbers that Benzinga gives now; b
 **Sources.** Massive's ``/benzinga/v2/news`` can be asked by publication time only (it ignores other
 filters without saying so), so every poll reads the last two hours again, and now and then the whole
 window: that finds articles entered late, revised ones, and all that a break of ours missed.
+Some articles are on the list twice, mostly seconds apart in their time of publication and with different words: as in research the
+record with the latest ``last_updated`` counts (``latest``).
 ``/benzinga/v1/earnings`` is read again whole. 8-Ks come from EDGAR's list of latest filings, which has
 their items. **One accepted after 17:30 is published at about 06:00 of the next business day** and then
 enters the list below newer ones, so each poll also reads one page further down, in turn. Finished days are compared
@@ -185,6 +187,15 @@ def read_article(raw: Mapping, seen: datetime | None = None) -> Article:
         channels=len(channels),
         **facts.headline(raw),
     )
+
+
+def latest(articles: Iterable[Article]) -> list[Article]:
+    """One record of each article, the one updated last; of two updated at the same time the later one in the list."""
+    out: dict[int, Article] = {}
+    for a in articles:
+        if a.id not in out or a.updated >= out[a.id].updated:
+            out[a.id] = a
+    return list(out.values())
 
 
 def read_filings(atom: str) -> list[Filing]:
@@ -513,7 +524,7 @@ class NewsFeed:
         came = now()
         if whole and not raw:
             raise ValueError("no article at all")
-        got = self._read(read_article, raw)
+        got = latest(self._read(read_article, raw))
         ids, known = {a.id for a in got}, sorted(self._items["articles"].values(), key=lambda a: a.at)
         due = [a for a in known if frm <= a.at][-LATELY:]
         if len(due) >= 4 and sum(a.id not in ids for a in due) > len(due) / 2:  # a few can be withdrawn
@@ -652,8 +663,14 @@ class NewsFeed:
         for x in got:
             key = _key(x)
             old = have.get(key)
-            if old:
+            if old and source == "articles" and x.at != old.at:  # the other of two records
+                if x.updated < old.updated:  # the one that counts has just left the two hours
+                    continue
+                # Until January 2027 the older one was kept: it gives way at the first reading, and what was there then is not new now
+                x = replace(_merge(old, x), seen=old.seen) if last is None and old.seen and x.updated <= old.seen else _merge(old, x)
+            elif old:
                 x = _merge(old, x)
+            if old:
                 if x == old:
                     continue
             elif source == "articles" and watched:

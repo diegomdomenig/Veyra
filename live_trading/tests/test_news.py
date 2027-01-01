@@ -1,6 +1,7 @@
 """``news.py`` on invented items: what becomes which event, and a feed that loses nothing."""
 
 import math
+import sqlite3
 import sys
 import threading
 from datetime import UTC, date, datetime, timedelta
@@ -338,6 +339,84 @@ def test_a_changed_article(world, tmp_path):
         world.articles[1] = raw(2, -5, channels=["fda"], revised=45)
         f.poll()
         assert refs(f.events(), "story") == ["1"]
+
+
+def pair(**by):
+    """One article in two records: first as it is now, then, a few seconds later in ``published``, as it was."""
+    return [raw(3, -30, channels=["fda"], revised=by.get("revised", 10)), raw(3, -29.9, channels=["earnings"])]
+
+
+def story(f, i="3"):
+    (e,) = (x for x in f.events() if x.kind == "story" and x.ref == i)
+    return e.tag, e.at, e.seen
+
+
+@pytest.mark.parametrize("order", [1, -1])
+def test_of_two_records_of_an_article_the_one_updated_last_counts(world, tmp_path, order):
+    world.articles += pair()[::order]
+    with feed(world, tmp_path) as f:
+        assert refs(f.poll()).count("3") == 1
+        for _ in range(4):
+            assert story(f) == ("fda", DAY - timedelta(minutes=30), DAY)  # and it does not become new with every look
+            world.now += timedelta(seconds=5)
+            assert f.poll() == []
+    a, b = (news.read_article(r) for r in pair(revised=0.1))
+    assert a.updated == b.updated and news.latest([a, b]) == [b] and news.latest([b, a]) == [a]  # as they stand in the list
+
+
+def test_the_older_record_does_not_come_back_when_the_other_leaves_the_two_hours(world, tmp_path):
+    world.articles += pair()
+    with feed(world, tmp_path) as f:
+        f.poll()
+        later(world, f, minutes=89.5)
+        world.now += timedelta(seconds=33)
+        for _ in range(3):  # two hours after the first record, and not yet after the second
+            f.poll()
+            assert story(f) == ("fda", DAY - timedelta(minutes=30), DAY)
+            world.now += timedelta(seconds=1)
+
+
+def kept_before(tmp_path, seen):
+    """``index.sqlite`` as the program left it that took the last record in the list."""
+    a = news.read_article(pair()[1], seen)
+    with sqlite3.connect(tmp_path / "index.sqlite") as db:
+        db.execute("INSERT INTO items VALUES ('articles', '3', ?, ?, 1, ?)", (a.at.isoformat(), a.seen.isoformat(), news._dump(a)))
+    db.close()
+
+
+def test_a_record_that_the_earlier_program_kept_gives_way_and_is_not_new(world, tmp_path):
+    with feed(world, tmp_path):
+        pass
+    kept_before(tmp_path, seen := DAY - timedelta(minutes=10))
+    world.articles += pair()
+    for _ in range(2):
+        world.now += timedelta(minutes=3)
+        with feed(world, tmp_path) as f:
+            f.poll()
+            assert story(f) == ("fda", DAY - timedelta(minutes=30), seen)
+            assert f._items["articles"]["3"].first == seen and f.health().late == 0
+            world.now += timedelta(seconds=5)
+            assert f.poll() == [] and story(f)[2] == seen
+
+
+def test_a_second_record_that_came_while_we_were_away_is_new(world, tmp_path):
+    with feed(world, tmp_path):
+        pass
+    kept_before(tmp_path, DAY - timedelta(minutes=25))  # it was revised at -20
+    world.articles += pair()
+    with feed(world, tmp_path) as f:
+        f.poll()
+        assert story(f) == ("fda", DAY - timedelta(minutes=30), DAY)
+
+
+def test_a_second_record_that_comes_while_we_watch_is_a_revision(world, tmp_path):
+    world.articles.append(pair()[1])
+    with feed(world, tmp_path) as f:
+        f.poll()
+        world.now += timedelta(minutes=1)
+        world.articles.append(pair(revised=30.9)[0])
+        assert f.poll() == [] and not [e for e in f.events() if e.kind == "story" and e.ref == "3"]  # more than 30 minutes: no trigger
+        assert f._items["articles"]["3"].seen == world.now and f._items["articles"]["3"].first == DAY
 
 
 def test_results_wait_for_their_time_and_follow_the_calendar(world, tmp_path):
