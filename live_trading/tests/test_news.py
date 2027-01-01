@@ -360,8 +360,17 @@ def test_of_two_records_of_an_article_the_one_updated_last_counts(world, tmp_pat
             assert story(f) == ("fda", DAY - timedelta(minutes=30), DAY)  # and it does not become new with every look
             world.now += timedelta(seconds=5)
             assert f.poll() == []
+
+
+def test_of_two_records_updated_at_the_same_time_it_is_always_the_same_that_counts(world, tmp_path):
     a, b = (news.read_article(r) for r in pair(revised=0.1))
     assert a.updated == b.updated and news.latest([a, b]) == [b] and news.latest([b, a]) == [a]  # as they stand in the list
+    world.articles += pair(revised=0.1)
+    with feed(world, tmp_path) as f:
+        for _ in range(4):
+            f.poll()
+            assert story(f) == ("earnings", b.at, DAY)
+            world.now += timedelta(seconds=5)
 
 
 def test_the_older_record_does_not_come_back_when_the_other_leaves_the_two_hours(world, tmp_path):
