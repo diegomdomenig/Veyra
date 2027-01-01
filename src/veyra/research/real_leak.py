@@ -36,10 +36,11 @@ row up to ``c``. :func:`check` returns the differences as problems (empty = pass
 - *Per-session arrays from intraday data* (:data:`SESSION_ARRAYS`) take many minutes to
   compute again. They hold row t's value of session t, so the stored array is cut at ``c``
   (and row ``c`` moved where it is not known by 15:30) instead of rebuilt.
-- *The library's helpers* (``alphas/dx``, ``ix``, ``rx``) and ``ctx.fund`` give rows by the 15:30
-  rule. In the world of 09:25 they are computed from tables cut at 09:25, so their row ``c`` differs
-  from the full data's wherever something came out in between: an open alpha that reads them
-  without ``ctx.by_now`` (one session later) is found here.
+- *The library's helpers* (``alphas/dx``, ``ix``, ``rx``) give rows by the 15:30 rule. In the world
+  of 09:25 they are computed from tables cut at 09:25, so their row ``c`` differs from the full
+  data's wherever something came out in between: an open alpha that reads them without
+  ``ctx.by_now`` (one session later) is found here. ``ctx.fund``, ``ctx.news_count`` and
+  ``ctx.macro`` give each kind its own.
 
 **Before a problem is reported** the alpha is computed once more on the full data with empty
 caches. When that already differs from the first score, the stored arrays are out of date or
@@ -619,10 +620,11 @@ class World:
         b = self.base_ctx
         fund = None
         if b._fund is not None:  # given arrays (tests)
-            # (at 09:25 row c of each: it holds what is filed until 15:30)
+            # (at 09:25 row c of what an earnings release can change until 15:30, too)
+            late = {"mcap"} | set(timing.fund_items(b._fund) if self.morning else ())
             fund = {
                 k: self.rows(v, f"fund_{k}", (lambda x: x * self.factor()) if (
-                    self.morning or k == "mcap" and self.same_day) else None)
+                    k in late and self.same_day) else None)
                 for k, v in b._fund.items()
             }  # fmt: skip
         snap = _Snap(self, b._snapshot)

@@ -336,16 +336,20 @@ class Ctx:
         the same name to two different arrays (one with the 15:30 price, one without), so in the
         open kind its keys get a prefix. The library's shared arrays and its helper modules
         (``veyra.research...``, or ``_name`` under ``alphas``) give the same array to both."""
-        if self.at == "close":
+        if self.at == "close" or key.startswith("open__"):
             return key
-        f = sys._getframe(1)
+        return f"open__{key}" if self._for_an_idea() else key
+
+    @staticmethod
+    def _for_an_idea() -> bool:
+        """Whether the code that called the context's method is an idea's, not the library's."""
+        f = sys._getframe(2)
         while f.f_back is not None and f.f_code.co_name in ("get", "group_mean", "own_key"):
             f = f.f_back
         name = f.f_globals.get("__name__", "")
-        shared = name.startswith("veyra.") and not name.startswith("veyra.lab.") and (
+        return not (name.startswith("veyra.") and not name.startswith("veyra.lab.") and (
             not name.startswith("veyra.research.alphas.") or name == __name__
-            or name.rpartition(".")[2].startswith("_"))  # fmt: skip
-        return key if shared or key.startswith("open__") else f"open__{key}"
+            or name.rpartition(".")[2].startswith("_")))  # fmt: skip
 
     def _needs_close(self, what: str, instead: str) -> None:
         if self.at == "open":
@@ -386,10 +390,11 @@ class Ctx:
         return timing.events(self.p, self.at, path, columns)
 
     def by_now(self, x: np.ndarray) -> np.ndarray:
-        """``x``, whose row t holds what was known at 15:30 of t (fundamentals, and what the
-        library's helpers give: filings, news, short sales), as this kind may read it: as it is
-        at the close, one session later at the open. Whole-day values need ``ops.delay(x, 1)`` in
-        both kinds."""
+        """``x``, whose row t holds what was known at 15:30 of t (what the library's helpers give of
+        filings, links and news), as this kind may read it: as it is at the close, one session
+        later at the open, which loses the evening and the morning. So rather take what is there
+        for both kinds: ``events``, ``fund``, ``news_count``, ``macro``. Whole-day values need
+        ``ops.delay(x, 1)`` in both kinds."""
         return ops.delay(x, 1) if self.at == "open" else x
 
     def _bound(self, key: str, value) -> None:
@@ -460,14 +465,45 @@ class Ctx:
 
     # ---- fundamentals
     def fund(self, item: str) -> np.ndarray:
-        """Point-in-time fundamental ``item`` (``veyra.research.fund.ITEMS``), NaN unknown. Row t
-        holds what was filed by 15:30 of t (``mcap``: at the close of t): at the open read it
-        through ``by_now``."""
+        """Point-in-time fundamental ``item`` (``veyra.research.fund.ITEMS``), NaN unknown: row t
+        has what the decision of t knows. Filings count from the day after they were filed; what
+        an earnings release dates (``eps_q``, ``eps_sue``, ``revenue_q``, ``revenue_sue``,
+        ``net_income_q``, ``earnings_ann``) from the first decision after it. ``mcap`` is
+        ``mcap_now`` at the open, but at the close it holds the close of t itself (an alpha that
+        decides at 15:30 takes ``mcap_now``)."""
         from veyra.research import fund
 
+        def own(key: str) -> np.ndarray:
+            return self._fund.get(key, np.full(self.p.ret.shape, np.nan, dtype=self.float_dtype))
+
+        if self.at == "open" and self._for_an_idea():  # (the library's styles are of 15:30)
+            from veyra.research import timing
+
+            if item == "mcap":
+                return self.mcap_now
+            if timing.fund_items([item]):
+                if self._fund is None:
+                    return self.get(f"fund_{item}__open", lambda: timing.fund(self.p, item))
+                # given arrays: without one of its own a session later
+                key = f"{item}__open"
+                return self._fund[key] if key in self._fund else ops.delay(own(item), 1)
         if self._fund is not None:
-            return self._fund.get(item, np.full(self.p.ret.shape, np.nan, dtype=self.float_dtype))
+            return own(item)
         return self.get(f"fund_{item}", lambda: fund.load(self.p, [item])[item])
+
+    def news_count(self, max_tickers: int = 3) -> np.ndarray:
+        """Articles about each stock since the last decision (``timing.news_count``)."""
+        from veyra.research import timing
+
+        key = f"timing__news{max_tickers}_{self.at}"
+        return self.get(key, lambda: timing.news_count(self.p, self.at, max_tickers))
+
+    def macro(self, series_id: str, lag: int = 0, backfill: bool | None = None) -> np.ndarray:
+        """(T,) the latest value of a FRED series that the decision of each session knows, or the one
+        ``lag`` observations before it (``veyra.macro.asof``)."""
+        from veyra.research import timing
+
+        return timing.macro(self.p.dates, self.at, series_id, lag, backfill)
 
     # ---- the snapshots of 15:30 (round-2 decision 1) and of 09:25
     def snap(self, name: str) -> np.ndarray:
