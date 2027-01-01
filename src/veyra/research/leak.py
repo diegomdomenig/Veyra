@@ -18,7 +18,14 @@ Four reusable assertions:
   older than ``LOOKBACK_SESSIONS`` (1,008) sessions before a row leaves the score at that row
   unchanged (on ``synthetic(T=1300, low_turnover=True)`` or any panel longer than the cap).
 
-What stays fixed is what is observed by 15:30: the raw snapshot (``snapshot.RAW``: the last
+**Alphas of the opening auction** (``Alpha.at == "open"``) decide at 09:25. For them the same-day
+test moves all of row t that a session makes: the fields above, the open and ``r_on``, every
+fundamental (row t holds what is filed until 15:30), and a few names have no bar at all. The snapshot
+of 09:25 (``last_0925``, ``r_0925`` ...), the splits and dividends of t and the members stay. The
+context they get is that of their kind: the fields of 15:30 raise an error. An alpha of the
+closing auction may use the snapshot of 09:25 of t as well.
+
+For the closing auction, what stays fixed is what is observed by 15:30: the raw snapshot (``snapshot.RAW``: the last
 price, high, low, VWAP and volume before the cutoff), the open and ``r_on`` of t, filings.
 The close of t moves by a random factor per name and everything computed from it moves with
 it consistently: the return and log price of t, the open->close return, the market
@@ -63,8 +70,8 @@ from dataclasses import replace
 import numpy as np
 
 from veyra.research import fund as fundmod
-from veyra.research import snapshot
-from veyra.research.alphas.base import Alpha, Ctx
+from veyra.research import ops, snapshot
+from veyra.research.alphas.base import SNAP_0925, Alpha, Ctx
 from veyra.research.panel import LOOKBACK_SESSIONS, Panel
 
 # full-session (post-cutoff) panel fields of session t
@@ -76,6 +83,8 @@ FULL_DAY = (
 SAME_DAY_OK = ("open", "r_on", *snapshot.RAW, "r_1530", "logp_1530", "r_id_1530")
 # moved consistently with the close of t (``_move_close``), the others of FULL_DAY at random
 WITH_CLOSE = ("close", "ret", "logp", "r_id")
+MORNING = ("open", "r_on")  # moved with row t for an alpha that decides at 09:25
+NO_BAR = 0.05  # share of names that have no bar on the moved row then
 SUSPECT_LOG = math.log(5.0)  # ``ret_suspect``: moves beyond 5x either way (veyra.clean.prices)
 SUSPECT_FLIP = 0.25  # share of names whose suspect flag of t is flipped
 DEFAULT_ROWS = 10  # random perturbed rows per same-day test (besides the block)
@@ -91,7 +100,8 @@ def synthetic(
 ) -> tuple[Panel, dict[str, np.ndarray], dict[str, np.ndarray]]:
     """(panel, snapshot, fundamentals) of random but internally consistent data: the 15:30
     price is between the open and the close path, every snapshot field is NaN where a stock
-    has no 15:30 bar (about 2% of name-sessions).
+    has no 15:30 bar (about 2% of name-sessions). The snapshot of 09:25 (``morning``) is in the
+    same dictionary.
 
     The market cap is 50 x the dollar volume: every name trades about 2% of its shares a day.
     With ``low_turnover`` every other name trades ``LOW_TURNOVER`` (0.05%) a day instead
@@ -139,7 +149,7 @@ def synthetic(
     }
     gone = rng.random((T, N)) < 0.02
     raw = {k: np.where(gone, np.nan, v).astype(f32) for k, v in raw.items()}
-    snap = raw | snapshot.derive(p, raw)
+    snap = raw | snapshot.derive(p, raw) | morning(p, seed)
     q = np.arange(T) // 63  # fundamentals: a new value each quarter
     fd = {}
     for item in fundmod.ITEMS:
@@ -150,6 +160,28 @@ def synthetic(
         mult[1::2] = 1.0 / LOW_TURNOVER
     fd["mcap"] = p.dv * mult[None, :]
     return p, snap, fd
+
+
+def morning(p: Panel, seed: int = 0) -> dict[str, np.ndarray]:
+    """The snapshot of 09:25 for a synthetic panel: prices most of the way from the last close to the
+    open, NaN for the 40% of name-sessions without a trade before the open and on the first row.
+    Random numbers of its own, so that the rest of ``synthetic`` is what it was before."""
+    rng = np.random.default_rng(seed + 9925)
+    shape = p.ret.shape
+    before = ops.delay(np.asarray(p.close, np.float64), 1)
+    last = before * np.exp(0.7 * np.log(p.open / before) + rng.normal(0, 0.003, shape))
+    last = np.where(rng.random(shape) < 0.4, np.nan, last)
+    r = last / before - 1.0
+    wide = np.exp(np.abs(rng.normal(0, 0.004, shape)))
+    vol = p.volume * rng.uniform(0.001, 0.02, shape)
+    out = {
+        "last_0925": last, "high_0925": last * wide, "low_0925": last / wide,
+        "vwap_0925": last * np.exp(rng.normal(0, 0.001, shape)), "volume_0925": vol,
+        "trades_0925": np.ceil(vol / 200), "n_minutes_0925": rng.integers(1, 60, shape) * 1.0,
+        "r_0925": r,
+    }  # fmt: skip
+    out = {k: np.where(np.isfinite(last), v, np.nan).astype(np.float32) for k, v in out.items()}
+    return out | {"logp_0925": ops.delay(p.logp, 1) + np.log1p(r)}
 
 
 def sessions(start: str, T: int) -> np.ndarray:
@@ -221,7 +253,11 @@ def _fn(alpha: Alpha | AlphaFn) -> AlphaFn:
     return alpha.fn if isinstance(alpha, Alpha) else alpha
 
 
-def _ctx(p, snap, fund, start_row, seed: Mapping[str, np.ndarray] | None) -> Ctx:
+def _kind(alpha: Alpha | AlphaFn, at: str | None = None) -> str:
+    return at or (alpha.at if isinstance(alpha, Alpha) else "close")
+
+
+def _ctx(p, snap, fund, start_row, seed: Mapping[str, np.ndarray] | None, at="close") -> Ctx:
     """A context that never reads data/: fundamentals and snapshot not given are empty (NaN)
     rather than loaded from the real data root."""
     if snap is None:
@@ -229,7 +265,7 @@ def _ctx(p, snap, fund, start_row, seed: Mapping[str, np.ndarray] | None) -> Ctx
     c = Ctx(p, start_row, fund={} if fund is None else fund, snapshot=snap)
     for k, v in (seed or {}).items():
         c._cache[k] = v
-    return c
+    return c.view(at)
 
 
 def _snap_for(p: Panel, snap: Mapping[str, np.ndarray]) -> dict[str, np.ndarray]:
@@ -280,9 +316,24 @@ def _move_close(p: Panel, fund, t: int, rng: np.random.Generator):
     return p2, f2
 
 
-def _score(fn: AlphaFn, p, snap, fund, start_row, seed) -> np.ndarray:
+def _move_day(p: Panel, fund, t: int, rng: np.random.Generator):
+    """(panel, fund) with everything a session makes of row t changed, for an alpha that decides
+    before it: ``_move_close``, the open and ``r_on``, every fundamental, and a share ``NO_BAR`` of
+    the names without a bar."""
+    p2, f2 = _move_close(p, fund, t, rng)
+    gone = rng.random(p.N) < NO_BAR
+    fields = {k: _bump(getattr(p, k), t, rng) for k in MORNING if getattr(p, k) is not None}
+    fields |= {k: getattr(p2, k) for k in FULL_DAY if getattr(p2, k) is not None}  # (copies)
+    for v in fields.values():
+        v[t, gone] = np.nan
+    if fund is not None:
+        f2 = {k: _bump(np.asarray(v), t, rng) for k, v in f2.items()}
+    return replace(p2, **fields), f2
+
+
+def _score(fn: AlphaFn, p, snap, fund, start_row, seed, at: str = "close") -> np.ndarray:
     with np.errstate(all="ignore"):
-        out = np.asarray(fn(p, _ctx(p, snap, fund, start_row, seed)), dtype=np.float64)
+        out = np.asarray(fn(p, _ctx(p, snap, fund, start_row, seed, at)), dtype=np.float64)
     if out.shape != p.ret.shape:
         raise AssertionError(f"score shape {out.shape}, panel {p.ret.shape}")
     return out
@@ -306,6 +357,15 @@ def _bump(x: np.ndarray, rows, rng: np.random.Generator) -> np.ndarray:
     return y
 
 
+def _bump_all(d, rows, rng: np.random.Generator, own: np.random.Generator):
+    """``d`` with the given rows of every array changed. The snapshot of 09:25 takes its numbers from
+    ``own``, so that the others get the same ones with and without it."""
+    if d is None:
+        return None
+    return {k: _bump(np.asarray(v), rows, own if k in SNAP_0925 else rng)
+            if np.asarray(v).ndim >= 1 else v for k, v in d.items()}  # fmt: skip
+
+
 def _check(a: np.ndarray, b: np.ndarray, upto: int, what: str) -> None:
     np.testing.assert_allclose(
         b[: upto + 1], a[: upto + 1], rtol=1e-9, atol=1e-12, equal_nan=True,
@@ -325,11 +385,13 @@ def _perturb_rows(
     rng_seed: int,
     what: str,
     block: int = DEFAULT_BLOCK,
+    at: str = "close",
 ) -> list[int]:
     rng = np.random.default_rng(rng_seed)
     fund = dict(fund) if fund is not None else None
     seed = dict(seed or {})
-    base = _score(score, p, _snap_for(p, snap), fund, start_row, {**seed, **(post_cutoff or {})})
+    base = _score(score, p, _snap_for(p, snap), fund, start_row, {**seed, **(post_cutoff or {})},
+                  at)  # fmt: skip
     if isinstance(rows, int):
         lo = max(start_row, p.T // 2)
         fixed = block_rows(p.T, start_row, block)
@@ -341,10 +403,11 @@ def _perturb_rows(
         raise AssertionError(f"no finite {what} that varies across names on the tested rows: "
                              "the test checks nothing")  # fmt: skip
     for t in rows:
-        p2, f2 = _move_close(p, fund, t, rng)
-        extra = {k: _bump(v, t, rng) for k, v in (post_cutoff or {}).items()}
-        b = _score(score, p2, _snap_for(p2, snap), f2, start_row, {**seed, **extra})
-        _check(base, b, t, f"row {t}'s full-day data changed ({what})")
+        p2, f2 = (_move_day if at == "open" else _move_close)(p, fund, t, rng)
+        late = (post_cutoff or {}) | (seed if at == "open" else {})  # (``seed``: out by 15:30)
+        extra = {k: _bump(v, t, rng) for k, v in late.items()}
+        b = _score(score, p2, _snap_for(p2, snap), f2, start_row, {**seed, **extra}, at)
+        _check(base, b, t, f"row {t}'s {'' if at == 'open' else 'full-day '}data changed ({what})")
     return rows
 
 
@@ -369,10 +432,13 @@ def assert_no_same_day_leak(
     fundamentals other than ``mcap`` and the ``seed`` arrays are the same in both runs; the
     derived snapshot fields are recomputed from each run's panel. Returns the rows tested.
 
+    For an alpha of the opening auction all of row t is changed but what 09:25 knows (see the module
+    docstring), the ``seed`` arrays too.
+
     One run of the alpha per tested row. Fails also when the score is NaN on every tested
     row (the test would check nothing)."""
     return _perturb_rows(_fn(alpha), p, snap, fund, rows, start_row, post_cutoff, seed,
-                         rng_seed, "score", block)  # fmt: skip
+                         rng_seed, "score", block, _kind(alpha))  # fmt: skip
 
 
 def assert_no_same_day_leak_weights(
@@ -412,7 +478,7 @@ def assert_no_same_day_leak_weights(
         return evaluate.weights(x, c, neutral, halflife, scale, gated=gated)
 
     return _perturb_rows(w, p, snap, fund, rows, start_row, post_cutoff, seed, rng_seed,
-                         "weights", block)  # fmt: skip
+                         "weights", block, _kind(alpha))  # fmt: skip
 
 
 def assert_no_future_rows(
@@ -433,11 +499,11 @@ def assert_no_future_rows(
 
     Fails also when the score is NaN on the 20 rows up to every t0 (the test would check
     nothing)."""
-    fn = _fn(alpha)
-    rng = np.random.default_rng(rng_seed)
+    fn, at = _fn(alpha), _kind(alpha)
+    rng, own = np.random.default_rng(rng_seed), np.random.default_rng(rng_seed + 925)
     t0s = future_t0s(p.T, start_row) if t0 is None else ([t0] if isinstance(t0, int) else t0)
     t0s = sorted(int(t) for t in t0s)
-    base = _score(fn, p, snap, fund, start_row, seed)
+    base = _score(fn, p, snap, fund, start_row, seed, at)
     if not any(_varies(base[max(t - 20, 0) : t + 1]) for t in t0s):
         raise AssertionError("no finite score that varies across names before t0: the test "
                              "checks nothing")  # fmt: skip
@@ -450,13 +516,8 @@ def assert_no_future_rows(
     }
 
     def bumped(d):
-        if d is None:
-            return None
-        out = {}
-        for k, v in d.items():
-            a = np.asarray(v)
-            out[k] = (a, _bump(a, lo, rng) if a.ndim >= 1 else a)
-        return out
+        new = _bump_all(d, lo, rng, own)
+        return None if d is None else {k: (np.asarray(v), new[k]) for k, v in d.items()}
 
     snap_b, fund_b, seed_b = bumped(snap), bumped(fund), bumped(seed)
 
@@ -473,7 +534,7 @@ def assert_no_future_rows(
 
     for t in t0s:
         p2 = replace(p, **cut(fields, t))
-        b = _score(fn, p2, cut(snap_b, t), cut(fund_b, t), start_row, cut(seed_b, t))
+        b = _score(fn, p2, cut(snap_b, t), cut(fund_b, t), start_row, cut(seed_b, t), at)
         _check(base, b, t, f"rows after {t} changed")
     return t0s
 
@@ -497,10 +558,10 @@ def assert_no_future_availability(
     another industry code and suspect flags. Returns the t0 tested.
 
     Not part of ``check_alpha`` (the gate of ``library.run``): run it by hand."""
-    fn = _fn(alpha)
+    fn, at = _fn(alpha), _kind(alpha)
     rng = np.random.default_rng(rng_seed)
     t0s = [int(0.9 * p.T)] if t0 is None else ([t0] if isinstance(t0, int) else list(t0))
-    base = _score(fn, p, snap, fund, start_row, seed)
+    base = _score(fn, p, snap, fund, start_row, seed, at)
     if not any(_varies(base[max(t - 20, 0) : t + 1]) for t in t0s):
         raise AssertionError("no finite score that varies across names before t0: the test "
                              "checks nothing")  # fmt: skip
@@ -519,7 +580,7 @@ def assert_no_future_availability(
         fields["suspect"][t + 1 :] ^= rng.random(p.ret.shape)[t + 1 :] < SUSPECT_FLIP
         snap2, fund2, seed2 = (None if d is None else {k: stop(np.asarray(v)) for k, v in d.items()}
                                for d in (snap, fund, seed))  # fmt: skip
-        b = _score(fn, replace(p, **fields), snap2, fund2, start_row, seed2)
+        b = _score(fn, replace(p, **fields), snap2, fund2, start_row, seed2, at)
         _check(base, b, t, f"names stopped after {t}")
     return t0s
 
@@ -557,8 +618,8 @@ def assert_lookback_cap(
     half-life without a cut-off (``ops.ewm`` without ``max_gap``) fails, as does any
     expanding window. The error gives the size of the change. Fails also when the score is
     NaN on every checked row (the test would check nothing) or the panel is too short."""
-    fn = _fn(alpha)
-    rng = np.random.default_rng(rng_seed)
+    fn, at = _fn(alpha), _kind(alpha)
+    rng, own = np.random.default_rng(rng_seed), np.random.default_rng(rng_seed + 925)
     T = p.T
     if isinstance(cuts, int):
         hi = T - max_lookback - 20  # leave at least 20 checked rows
@@ -566,7 +627,7 @@ def assert_lookback_cap(
             raise AssertionError(f"panel of {T} rows is too short for a {max_lookback}-row cap")
         cuts = sorted(rng.choice(np.arange(1, hi), size=min(cuts, hi - 1), replace=False))
     cuts = [int(c) for c in cuts]
-    base = _score(fn, p, snap, fund, start_row, seed)
+    base = _score(fn, p, snap, fund, start_row, seed, at)
     checked = base[min(cuts) + max_lookback :]
     if not _varies(checked):
         raise AssertionError("no finite score that varies across names on the checked rows: "
@@ -582,13 +643,8 @@ def assert_lookback_cap(
         }
         p2 = replace(p, **fields)
 
-        def bump_all(d, before=before):
-            if d is None:
-                return None
-            return {k: _bump(np.asarray(v), before, rng) if np.asarray(v).ndim >= 1 else v
-                    for k, v in d.items()}  # fmt: skip
-
-        b = _score(fn, p2, bump_all(snap), bump_all(fund), start_row, bump_all(seed))
+        snap2, fund2, seed2 = (_bump_all(d, before, rng, own) for d in (snap, fund, seed))
+        b = _score(fn, p2, snap2, fund2, start_row, seed2, at)
         r = c + max_lookback
         np.testing.assert_allclose(
             b[r:], base[r:], rtol=rtol, atol=atol, equal_nan=True,
@@ -682,7 +738,7 @@ def check_alpha(
 
     ``same_day`` (the 15:30 rule of decision 1) defaults to round-2 alphas only (``r2_``
     names, and bare functions): the earlier rounds (dx, rx, ix, the top-level modules) decide
-    at the close by design.
+    at the close by design. An alpha of the opening auction (``Alpha.at``) is held to 09:25.
 
     The same-day and future-rows checks run on ``synthetic(T, N)``, the look-back check on
     ``synthetic(T_long, N_long, low_turnover=True)`` (longer than the 1,008-session cap, half
@@ -693,7 +749,8 @@ def check_alpha(
     rows`` runs of the alpha for the same-day check, ``1 + len(future_t0s(T))`` (about 11)
     for the future rows and 2 longer runs for the look-back."""
     if same_day is None:
-        same_day = not isinstance(alpha, Alpha) or alpha.name.startswith("r2_")
+        same_day = (not isinstance(alpha, Alpha) or alpha.at == "open"
+                    or alpha.name.startswith("r2_"))  # fmt: skip
     out: list[str] = []
     with _no_data_writes(), np.errstate(all="ignore"), warnings.catch_warnings():
         warnings.simplefilter("ignore")

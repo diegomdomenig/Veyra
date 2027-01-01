@@ -67,6 +67,7 @@ def test_open_kind_has_no_1530():
     with pytest.raises(KeyError, match="last_0925"):
         o.snap("nothing")
     assert ctx.snap("last_0925") is o.snap("last_0925")
+    del ctx._snapshot["volume_0925"]  # not given: no trades
     assert np.isnan(o.snap("volume_0925")).all()
 
 
