@@ -395,7 +395,8 @@ for _n in _array_fields():
 
 class _Snap(Mapping):
     """The snapshots of a cut panel. 15:30: the raw fields cut, the derived ones computed again
-    from the cut panel. 09:25: cut; row c stays, it holds nothing of that day's session."""
+    from the cut panel; in a world of 09:25 their row c is empty. 09:25: cut; row c stays, it holds
+    nothing of that day's session."""
 
     def __init__(self, world: World, given: Mapping[str, np.ndarray] | None):
         self.w, self.given, self.done = world, given, {}
@@ -419,7 +420,9 @@ class _Snap(Mapping):
             self.done[name] = self.w.rows(src[name], f"snap_{name}")
         elif name not in self.done:
             src = self.w.base_snapshot() if self.given is None else self.given
-            if name in src and name != "q_1530":  # known at 15:30: what the close of c leaves
+            if self.w.morning and name in src:  # (``ctx`` of this kind refuses them anyway)
+                self.done[name] = self.w.rows(src[name], f"snap_{name}", lambda x: x * np.nan)
+            elif name in src and name != "q_1530":  # known at 15:30: what the close of c leaves
                 self.done[name] = self.w.rows(src[name], f"snap_{name}")
             else:
                 raw = {"last_1530": self["last_1530"]}
@@ -972,9 +975,13 @@ class World:
     def score(self, fn: AlphaFn) -> np.ndarray:
         """The alpha's raw score in this world."""
         self.read, self.unmapped, self.uncovered = {}, set(), set()
-        if self.base_ctx._snapshot is None and not self.morning:
+        if self.base_ctx._snapshot is None:
             with suppress(Exception):
                 self.base_snapshot()
+        if self.base_ctx._snapshot is None and (
+                self.morning or "veyra.research.opening" in sys.modules):  # fmt: skip
+            with suppress(Exception):  # (raised again if the alpha asks for it)
+                self.base_opening()
         if self.base_ctx._fund is None and self.same_day and self.cut and not self.morning:
             self.base_mcap()
         for _ in range(2):

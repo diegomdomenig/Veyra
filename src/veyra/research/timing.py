@@ -641,6 +641,15 @@ def fund(p, item: str) -> np.ndarray:
     return np.load(path).astype(p.ret.dtype, copy=False)
 
 
+def build(p) -> None:
+    """Make the arrays of :func:`fund` that are missing (a minute at most). To be called before
+    ideas run: an idea may not write."""
+    from veyra.research import fund as F
+
+    for item in fund_items(F.ITEMS):
+        fund(p, item)
+
+
 def news_count(p, at: str, max_tickers: int = 3) -> np.ndarray:
     """(T, N) number of Benzinga articles about a stock since the last decision: row t has those
     that count from the decision of t on. Only articles that name at most ``max_tickers`` stocks;
