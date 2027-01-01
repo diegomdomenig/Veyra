@@ -161,7 +161,7 @@ Return on level and own average (20 sessions) together, bp per standard deviatio
 **2,006 combinations** of signal, sample, time and exit, from 474 signal definitions (many overlap), and about 100 more in the checks of section 7. With so many, a t of 2 to 3 alone means nothing. The story level and the analyst result are far above that and hold in most neighbours; the trace at the close and the 20-session gain are not.
 
 - **Analyst items were not in the plan.** Sections 1 and 2 left them out. Everything on them, "not confirmed" and "first in 60 sessions" included, was defined after seeing results.
-- **Overlap with the rating signals of earlier rounds was not measured.** Those also trade on rating changes. This may be a better way to filter them rather than a new source of return.
+- **Overlap with the rating signals of earlier rounds is large** (section 10): this is a better filter for them more than a new source of return.
 - **Small names carry much of it:** for "first in 60 sessions" 48.5 bp at ranks 1001-2000 and 12.3 at 1-500. The turn is the exception (15.9 at 1-500).
 - **The middle group (501-1000) is mostly weak** in the analyst trades at the open, without a known reason.
 - **Our word list on analyst items** mostly reads the direction of the rating or the target. Using those fields directly would be cleaner.
@@ -188,3 +188,128 @@ What should be seen if the findings are real:
 1. Stories: level positive from the close and within the day; `C20` not better than the level where both exist; average's weight near zero.
 2. Analyst items at the open: "turn" and "not confirmed" above "confirm"; average's weight negative.
 3. Two years are short. The standard error is about 6 bp for the analyst turn and 3 for "not confirmed" (open to next open), so for the turn the sign and the gap to "confirm" say more than its t.
+
+---
+
+## 10. Overlap with the earlier rules (added 2027-01-01, after the results above)
+
+Code: `src/veyra/research/intraday/sentiment_overlap.py` (`rules`, then `report`). 2012-2021 only. Two trades are the same when name, session and side agree. Gross bp, open to next open unless said; the numbers to the close are close to these and come out of `report`.
+
+**Answer**
+
+- **As a signal of its own it is mostly not new.** An earlier rating rule also takes 60% of "first in 60 sessions" and 55% of "not confirmed". The shared trades earn 37 and 17 bp; those that only these signals take earn 13 (t 2.2) and 6 (t 3.2). In 2018-2021 the latter earn -4 and 3 bp: nothing.
+- **As a filter on the earlier rules it helps.** What an earlier rule buys or sells while the item only confirms the recent ones loses in most of the rating rules. Leaving those trades out lifts the broker score (NE65) from 7.3 to 12.2 bp in 2018-2021, the years its broker weights had not seen; the trades left out lost 15.4 (t -2.4).
+- **Results, guidance and the gap don't explain it**, and neither do initiations. But a large gap makes it about three times as strong.
+- **It is not one setting:** the longer the silence before the item, the larger the gain. Part of that is size, and the years 2018-2021 are much weaker below 60 sessions.
+
+### Overlap
+
+Share of these trades that the earlier rule also takes, and the gross of the shared ones against the rest.
+
+| Earlier rule | First in 60: shared | shared bp | only these | Not confirmed: shared | shared bp | only these |
+|---|---|---|---|---|---|---|
+| NE65 broker score | 38.6% | 45.9 (8.3) | 16.1 (3.8) | 34.0% | 25.1 (11.4) | 5.3 (3.2) |
+| NE65 in 2018-2021 | 34.4% | 37.9 (3.5) | 4.8 (0.6) | 30.1% | 12.6 (3.4) | 2.1 (0.7) |
+| CR-01 every rating change | 32.1% | 17.6 (4.0) | 35.7 (7.2) | 34.8% | 6.4 (3.5) | 16.1 (8.4) |
+| NE37 upgrades | 28.6% | 31.2 (5.7) | 27.0 (6.0) | 24.2% | 9.7 (4.1) | 13.2 (7.8) |
+| EV122 rating change, gap agrees, ranks 1-1000 | 12.1% | 21.2 (2.9) | 29.8 (7.7) | 21.4% | 9.4 (4.0) | 13.3 (8.0) |
+| EV122 the same, ranks 1001-2000 | 13.8% | 68.3 (6.5) | 22.1 (5.9) | 6.9% | 37.4 (6.0) | 10.7 (7.6) |
+| EV126 brokers whose calls stick | 5.2% | 31.9 (2.7) | 28.1 (7.6) | 8.2% | 13.3 (3.6) | 12.2 (8.1) |
+| EV133 to sell | 2.8% | 29.7 (2.0) | 28.3 (7.8) | 4.2% | 20.0 (2.9) | 11.9 (8.5) |
+| EV127 target changes ranked | 1.9% | 50.9 (3.0) | 27.9 (7.7) | 5.2% | 14.4 (2.5) | 12.2 (8.8) |
+| EV129 first coverage, few brokers | 3.8% | 37.0 (1.8) | 28.1 (7.8) | 1.2% | 27.6 (2.1) | 12.2 (8.6) |
+| LK24 first downgrade of an all-buy name | 1.7% | 73.1 (2.8) | 27.5 (7.7) | 1.2% | 40.8 (2.7) | 12.0 (8.7) |
+| EV13 gap with news, followed | 6.2% | 39.7 (2.7) | 27.3 (7.7) | 9.1% | 23.2 (4.5) | 11.0 (7.8) |
+| NE37 results beats | 4.3% | 34.8 (1.4) | 28.1 (8.2) | 3.9% | -4.1 (-0.4) | 13.1 (9.6) |
+| **Any rating rule** | **60.3%** | 36.9 (8.6) | 12.8 (2.2) | **54.5%** | 16.9 (9.4) | 6.2 (3.2) |
+| Any rating rule, controls too | 67.6% | 34.2 (8.2) | 13.8 (2.2) | 59.9% | 16.3 (9.4) | 5.8 (2.8) |
+| Any news or results rule | 39.1% | 37.6 (6.1) | 20.7 (5.7) | 40.5% | 19.3 (8.1) | 6.9 (4.7) |
+| Any of all | 74.3% | 34.4 (8.1) | 6.0 (1.2) | 67.2% | 15.4 (8.8) | 5.2 (2.7) |
+| **Any rating rule, 2018-2021** | 55.7% | 31.3 (3.8) | -4.0 (-0.4) | 50.4% | 7.6 (2.4) | 2.9 (0.9) |
+
+"Any news or results rule" is a loose net: 287 rules with 599,862 name-sessions, so part of its overlap is chance (they take the other side of 23% of these trades).
+
+### The condition as a filter
+
+The earlier rule's own trades, bought or sold at its open, by what the condition says of them.
+
+| Earlier rule | All | First in 60 | Not confirmed | Confirm | All but confirm | 2018-2021: all | confirm | all but confirm |
+|---|---|---|---|---|---|---|---|---|
+| NE65 broker score | 17.4 (9.7) | 45.9 (8.3) | 25.1 (11.4) | -5.5 (-1.3) | 22.3 (10.9) | 7.3 (2.4) | -15.4 (-2.4) | 12.2 (3.3) |
+| CR-01 every rating change | 1.8 (1.1) | 17.6 (4.0) | 6.4 (3.5) | -11.5 (-3.4) | 5.2 (3.0) | -7.2 (-2.5) | -17.2 (-3.3) | -4.4 (-1.3) |
+| NE37 upgrades | 5.0 (2.4) | 31.2 (5.7) | 9.7 (4.1) | -5.6 (-1.5) | 8.0 (3.3) | 2.2 (0.6) | -8.5 (-1.5) | 5.5 (1.2) |
+| EV122, ranks 1-1000 | 4.1 (2.1) | 21.2 (2.9) | 9.4 (4.0) | -9.3 (-2.3) | 8.7 (3.9) | -2.3 (-0.6) | -10.0 (-1.7) | 0.5 (0.1) |
+| EV122, ranks 1001-2000 | 32.3 (5.6) | 68.3 (6.5) | 37.4 (6.0) | 1.4 (0.1) | 35.0 (5.9) | 14.3 (1.6) | 10.6 (0.4) | 14.6 (1.6) |
+| EV126 brokers whose calls stick | 5.0 (1.6) | 31.9 (2.7) | 13.3 (3.6) | -12.4 (-1.9) | 10.6 (3.1) | -4.1 (-0.9) | -19.7 (-2.0) | 1.6 (0.3) |
+| EV133 downgrades to hold | 8.2 (3.2) | 15.2 (1.6) | 16.1 (5.1) | -20.1 (-3.2) | 14.5 (5.1) | 1.1 (0.2) | -20.7 (-1.8) | 6.3 (1.3) |
+| EV133 to sell | 13.8 (2.4) | 29.7 (2.0) | 20.0 (2.9) | -6.1 (-0.4) | 18.0 (3.1) | -0.4 (-0.0) | 4.1 (0.1) | -1.3 (-0.1) |
+| EV127 target changes ranked | 4.1 (1.0) | 50.9 (3.0) | 14.4 (2.5) | -3.0 (-0.3) | 7.1 (1.7) | 3.2 (0.5) | -1.7 (-0.1) | 5.1 (0.9) |
+| EV13 gap with news, followed | 8.4 (3.1) | 39.7 (2.7) | 23.2 (4.5) | -12.1 (-1.4) | 9.8 (3.4) | 7.8 (1.5) | -30.4 (-2.2) | 10.4 (1.9) |
+
+- The gap between "not confirmed" and "confirm" inside a rule: NE65 30.6 bp (t 6.7; 2018-2021 28.0, t 3.9), EV122 18.7 (4.2), CR-01 17.8 (4.7), EV133 to hold 36.2 (4.9), NE37 upgrades 15.4 (3.6), EV126 25.7 (3.6).
+- The share left out is 8 to 29% of a rule's trades.
+- It doesn't help EV124 (against the last 5 sessions), EV157 (two events agree) or LK25 (comments).
+- **The best cell:** EV122 at ranks 1001-2000 where the item is the first in 60 sessions: 68 bp, 1,531 trades, and 56 (t 3.5) in 2018-2021.
+
+### Results, guidance, gap
+
+| Same morning or evening before | First in 60 | Not confirmed | Confirm |
+|---|---|---|---|
+| All | 28.4 (8.0) | 12.3 (8.8) | -1.7 (-0.8) |
+| Results | 39.1 (2.3) | 18.8 (2.5) | -33.9 (-3.6) |
+| Guidance story | 47.6 (2.0) | 11.9 (1.3) | -30.1 (-2.7) |
+| Results in the 2 sessions before | 14.0 (2.2) | 4.2 (1.3) | -2.4 (-0.5) |
+| Gap over 1.5 normal nights, either way | 51.6 (5.4) | 28.4 (7.8) | -11.5 (-1.9) |
+| Gap under 1.5 | 19.2 (3.3) | 8.7 (4.6) | 4.0 (1.4) |
+| No trade before the open | 19.5 (5.0) | 6.0 (3.8) | -8.5 (-3.2) |
+| **None: no results, guidance or large gap** | **19.7 (6.0)** | **9.6 (6.7)** | 3.1 (1.3) |
+
+Without any of these the effect is about 70 to 80% as large, on 54 to 62% of the trades. In one regression "not confirmed" less "confirm" is 11.1 bp (t 5.2), 10.0 (4.7) with results, guidance and the gap in it, and 9.6 (4.4) with the item's type, size and side too. "First in 60" adds 17.3, 17.1 and 14.5 on top.
+
+### By type of item
+
+| Type | Share that is first in 60 | First in 60 | Not confirmed | Confirm |
+|---|---|---|---|---|
+| Downgrade | 16% | 31.7 (4.6) n 3,153 | 17.7 (6.3) | -14.2 (-2.2) |
+| Upgrade | 15% | 31.7 (5.8) n 3,125 | 9.3 (3.9) | -7.4 (-1.9) |
+| Initiation | 15% | 30.1 (3.1) n 1,017 | 20.4 (5.4) | 7.9 (1.2) |
+| Target cut | 9% | 30.5 (1.7) n 882 | 22.2 (3.9) | -2.5 (-0.2) |
+| Target raised | 8% | 17.2 (2.0) n 2,041 | 2.9 (0.9) | -2.3 (-0.7) |
+| Other, unclear | 8% | 22.8 (1.6) n 721 | 12.7 (3.1) | 16.3 (3.4) |
+
+- **Initiations don't drive it.** They are 9% of "first in 60", and only 15% of initiations are the first item in 60 sessions: most names that get new coverage have other analyst items in between.
+- The effect is there for upgrades, downgrades and initiations alike. Raised targets are the weak type.
+
+### First in N sessions
+
+| N | All | 1-500 | 501-1000 | 1001-2000 | 2018-2021 |
+|---|---|---|---|---|---|
+| 10 | 13.1 (8.3) n 51,248 | 8.4 (5.0) | 6.5 (2.6) | 31.1 (8.0) | 4.5 (1.7) |
+| 20 | 15.4 (8.0) n 34,904 | 8.9 (4.1) | 6.1 (2.0) | 34.5 (8.2) | 5.2 (1.5) |
+| 40 | 20.6 (7.8) n 18,706 | 7.1 (2.0) | 9.2 (2.3) | 40.5 (8.3) | 10.0 (2.1) |
+| 60 | 28.4 (8.0) n 10,939 | 10.9 (2.0) | 10.2 (1.9) | 48.6 (8.4) | 16.9 (2.6) |
+| 120 | 37.5 (6.1) n 3,632 | 37.1 (2.1) n 250 | 13.0 (1.4) | 49.0 (5.9) | 38.6 (3.4) |
+
+Not flat but steadily rising, so 60 isn't a lucky pick. Much of the rise is that quiet names are small: within ranks 1-500 and 501-1000 it is about flat from 10 to 60. By the time since the last item: up to 10 sessions 0 to 4 bp, 11 to 60 sessions 9 to 11, 61 to 250 about 25.
+
+### Days, size, side
+
+| | All | Without the best 1% of sessions | 1-500 | 501-1000 | 1001-2000 | Long | Short |
+|---|---|---|---|---|---|---|---|
+| First in 60, open to next open | 28.4 (8.0) | 21.6 (6.5) | 10.9 (2.0) | 10.2 (1.9) | 48.6 (8.4) | 25.1 (6.0) | 33.5 (5.3) |
+| First in 60, open to close | 25.8 (7.6) | 19.2 (6.1) | 4.6 (1.1) | 9.6 (1.9) | 46.0 (8.1) | 23.8 (6.2) | 28.8 (4.7) |
+| Not confirmed, open to next open | 12.3 (8.8) | 9.8 (7.5) | 10.2 (7.2) | 4.8 (2.1) | 28.4 (7.8) | 7.7 (4.2) | 19.5 (7.5) |
+| Not confirmed, open to close | 11.5 (9.0) | 9.2 (7.8) | 8.8 (6.8) | 5.7 (2.8) | 26.1 (7.5) | 8.5 (5.3) | 16.1 (6.7) |
+
+It doesn't hang on a few days: without the best and the worst 1% of sessions the means are unchanged (28.0 and 12.2).
+
+By half: "first in 60" 36.3 bp in 2012-2017 and 16.9 (t 2.6) in 2018-2021; "not confirmed" 18.1 and 5.4 (t 2.2).
+
+### Doubts
+
+- **The condition was found on these same years.** That it helps many rules at once is less than it seems: the rules share many of the same rating changes.
+- **NE65's weights were fitted on 2012-2017.** Only its 2018-2021 columns are a fair comparison.
+- **Left out:** F209, F210 and F302, which need over 4 GB of memory. In 2016 no rule of theirs shared more than 2.4% of these trades. Rules that trade on the session's minutes or enter at the close aren't compared either.
+- About 1420 more numbers were looked at for this section.
+
+**What to do with it:** test "drop the item that confirms" on NE65 and EV122 as a change to those rules, not as another rule beside them. Alone, only the first item after a long silence in names of ranks 1001-2000 looks worth its own look.
