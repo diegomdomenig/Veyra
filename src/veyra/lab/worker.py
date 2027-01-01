@@ -140,20 +140,25 @@ def library_tests(path: Path) -> int:
     return runs.select(pl.struct("alpha", "neutral").n_unique()).collect().item()
 
 
-def tables() -> tuple[list[str], list[str]]:
+def tables() -> tuple[list[str], list[str], list[str]]:
     """The files behind the arrays that come ready made, so that no read of an idea shows them:
-    those of every answer (fundamentals and the 15:30 snapshot; positions are neutral to size),
-    and those of what the library's helpers keep on the disk."""
+    those of every answer (fundamentals and the snapshots of 15:30 and 09:25; positions are
+    neutral to size), those of what the library's helpers keep on the disk, and those of every
+    idea at the open (the auction's prices)."""
+    from veyra.intraday import premarket, trades
+
     built = panel.research_dir()  # (the panel's own file: ``evaluate.current_panel``)
     own = [f for f in fund._sources() if not f.is_relative_to(built)] + snapshot.features_paths()
-    return [str(f) for f in own], [str(config.DATA_DIR / q) for q in sources.research_inputs()]
+    own += premarket.files()
+    helpers = [config.DATA_DIR / q for q in sources.research_inputs()]
+    return tuple([str(f) for f in x] for x in (own, helpers, [trades.OUT_DIR / "parts*/*/*.parquet"]))
 
 
 class LabCtx(Ctx):
     """The shared context, protected from the ideas that read it."""
 
     # state of ``tables`` when the worker started, by file or pattern; none on made-up data
-    stamps: tuple[dict[str, str], dict[str, str]] = ({}, {})
+    stamps: tuple[dict[str, str], ...] = ({}, {}, {})
 
     def get(self, key, fn, double=False):
         if sys._getframe(1).f_globals.get("__name__") == guard.MODULE:  # an idea's own: memory only
@@ -210,11 +215,11 @@ def real_engine(threads: int) -> fast_eval.Engine:
 
 
 def open_engine(close: fast_eval.Engine, threads: int | None = None) -> fast_eval.Engine:
-    """The engine of the opening auction beside that of the closing auction."""
+    """The engine of the opening auction beside that of the closing auction. They hold one copy of
+    what both need; a worker uses one at a time."""
     from veyra.research import opening
 
-    ctx = close.ctx
-    return opening.engine(ctx.p, ctx.view("open"), cost_model(ctx), close.window, threads)
+    return opening.engine(close.p, close.ctx, None, close.window, threads, close=close)
 
 
 class Worker:
@@ -308,7 +313,7 @@ class Worker:
     def stale(self) -> bool:
         """Whether the panel, or a table behind the arrays held in memory, was built again since
         the worker started, and is finished: nothing changed between the last two looks."""
-        stamps = self.ctx.stamps[0] | self.ctx.stamps[1]
+        stamps = self.ctx.stamps[0] | self.ctx.stamps[1] | self.ctx.stamps[2]
         if not stamps or time.monotonic() - self.looked_at_data < LOOK:
             return False
         self.looked_at_data = time.monotonic()
@@ -421,8 +426,9 @@ class Worker:
         }
         count["ideas"] += not library and not self._counted(conf)
         r = answer.result(ev, near, count, eng.factors, names)
-        ready, helpers = self.ctx.stamps
+        ready, helpers, auctions = self.ctx.stamps
         r["read"] = guard.reads | ready | (helpers if library or guard.uses_library(code) else {})
+        r["read"] |= auctions if a.at == "open" else {}
         r["seconds"] = {"score": round(t1 - t0, 2), "evaluate": round(t2 - t1, 2),
                         "compare": round(time.monotonic() - t2, 2)}  # fmt: skip
         # (tested again, an idea that was checked keeps having its answer)

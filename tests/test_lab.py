@@ -1431,6 +1431,13 @@ def test_every_table_ends_with_the_open_years(tmp_path):
         assert got["i"].to_list() == left, rel
         if "end_date" in frame:  # how long a name lived after that is not told
             assert got["end_date"].to_list() == [guard.LAST]
+    # values that came later, or that are today's
+    study = {"first_post_date": days[:1] * 2, "last_update_post_date": days, "status": ["a", "b"]}
+    got = guard._until(pl.LazyFrame(study), "clean/alt/trials/studies.parquet").collect()
+    assert got["status"].to_list() == ["a", None]
+    recall = {"known": days[:1], "status": ["Terminated"]}
+    got = guard._until(pl.LazyFrame(recall), "clean/alt/fda/recalls.parquet").collect()
+    assert got["status"].to_list() == [None]
 
 
 def test_the_library_is_guarded(tmp_path, monkeypatch):

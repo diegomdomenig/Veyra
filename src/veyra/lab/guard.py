@@ -67,7 +67,7 @@ CLOSED = (  # evaluation, results, downloads: no idea reaches them, and ``Librar
 HELPERS = ("veyra.config", "veyra.macro.asof", "veyra.qa.nyse_calendar", *(f"veyra.research.{m}" for m in (
     "alphas", "fund", "ops", "relations", "timing",
 )))  # fmt: skip
-WHOLE = ("veyra.macro.asof",)  # modules that hand out whole tables, not arrays on the panel
+WHOLE = ("veyra.macro.asof", "veyra.research.timing")  # modules that hand out whole tables, not arrays on the panel
 EVALUATES = {"screen", "log_screen", "session"}  # of ``relations``
 CALLS = {"open", "eval", "exec", "compile", "__import__", "input", "breakpoint", "exit", "quit",
          "globals", "vars", "setattr", "delattr"}  # fmt: skip
@@ -96,7 +96,7 @@ CLOSED_PATH = re.compile(
 CLOSED_DATA = re.compile(
     r"(live|ho_root|ho_book|dashboard|audit_live[^/]*"
     r"|research/(u\d+/)?(registry|scores|strategies|strategy1|lab|lab_holdout)"
-    r"|research/intraday/(.*/)?(ph|runs|book|judged|checked|early)([_.][^/]*)?)(/.*)?", re.I,
+    r"|research/intraday/(?!bars5/)(.*/)?(ph|runs|book|judged|checked|early)([_.][^/]*)?)(/.*)?", re.I,
 )  # fmt: skip
 # where the idea's own code may read: tables, not what evaluations and other jobs wrote
 OPEN_DATA = re.compile(
@@ -728,7 +728,11 @@ PATENTS = {"": 11_856_880, "D": 1_009_401, "PP": 35_565, "RE": 49_770}
 def _until(lf, rel: str):
     """A table up to ``LAST``, by the date on which its rows are known, or else happened. Where
     no column says it, the number of a filing (its year) or of a patent does; a dividend without
-    a day of declaration counts from its ex-date. Ends that lie later are not told either."""
+    a day of declaration counts from its ex-date.
+
+    Within a row, what belongs to a later day is not told either: ends after ``LAST`` are set to
+    it, and values that came later, or that the table holds as they are today, are empty (the
+    ``later`` and ``blank`` columns of the look-ahead check's rules)."""
     import polars as pl
 
     from veyra.research import real_leak
@@ -749,15 +753,23 @@ def _until(lf, rel: str):
             return pl.when(x != "").then(x <= f"{LAST:%Y%m%d}~")
         return x.cast(pl.Date) <= LAST
 
-    for c in (*(rule.clip if rule else ()), "known_end"):
+    told = {}
+    alt = ("end", "valid_to", "near_to") if rel.startswith("clean/alt/") else ()
+    for c in (*(rule.clip if rule else ()), "known_end", *alt):
         if schema.get(c) == pl.Date:
-            lf = lf.with_columns(pl.when(early(c).not_()).then(LAST).otherwise(pl.col(c)).alias(c))
+            told[c] = pl.when(early(c).not_()).then(LAST).otherwise(pl.col(c)).alias(c)
+    for c, day, _ in rule.later if rule else ():
+        if c in schema and day in schema:
+            told[c] = pl.when(early(day)).then(pl.col(c)).alias(c)
+    for c in rule.blank if rule else ():
+        if c in schema:
+            told[c] = pl.lit(None, dtype=schema[c]).alias(c)
     if dated:
         static = rule is not None and rule.kind == "static"  # (no beginning: from the start)
         lf = lf.filter(pl.coalesce(early(c) for c in dated).fill_null(static))
-    elif config.HOLDOUT_OPEN:  # (by numbers only the end of 2023 can be told)
-        return lf
-    elif number := next((c for c in ("patent_id", "citing_id") if c in schema), None):
+    elif not config.HOLDOUT_OPEN and (  # (by numbers only the end of 2023 can be told)
+        number := next((c for c in ("patent_id", "citing_id") if c in schema), None)
+    ):
         x = pl.col(number).cast(pl.String)
         n = x.str.extract("([0-9]+)$").cast(pl.Int64)
         lf = lf.filter(n <= x.str.extract("^([A-Z]*)").replace_strict(PATENTS, default=2**40))
@@ -768,18 +780,21 @@ def _until(lf, rel: str):
         lf = lf.filter(pl.col("year") <= LAST.year)
     elif "congress" in schema:  # two years each, the first from 1789
         lf = lf.filter(pl.col("congress") * 2 + 1787 <= LAST.year)
-    return lf
+    return lf.with_columns(told.values()) if told else lf
+
+
+# tables whose rows from 2024 on lie in a file or folder of their own
+APART = {"clean/intraday/daily_features.parquet": "daily_features_holdout.parquet",
+         "clean/intraday/premarket/*.parquet": "../premarket_holdout/*.parquet"}  # fmt: skip
 
 
 def _and_later(sources: list) -> list:
-    """In a holdout run: with a table whose later rows lie in a file of their own, that file."""
-    out = []
-    for x in sources:
-        out.append(x)
-        y = Path(x).with_name(f"{Path(x).stem}_holdout.parquet")
-        if not glob.has_magic(os.fspath(x)) and y not in map(Path, sources) and os.path.exists(y):
-            out.append(y)
-    return out
+    """In a holdout run: with a table that is split at 2024, its second part too."""
+    if not config.HOLDOUT_OPEN:
+        return sources
+    more = [Path(os.path.normpath(Path(x).parent / other)) for x in sources for rel, other in APART.items()
+            if Path(x) == config.DATA_DIR / rel]  # fmt: skip
+    return [*sources, *(x for x in more if x not in map(Path, sources) and _files(x))]
 
 
 def _readers(scan, read):
@@ -791,10 +806,12 @@ def _readers(scan, read):
         sources = list(source) if isinstance(source, (list, tuple)) else [source]
         _note(sources)
         if not _by_the_idea():  # one of the library's loaders
-            lf = scan(_kept_at(source), *a, **kw)
-            whole = sys._getframe(1).f_globals.get("__name__") in WHOLE
-            return _until(lf, _data(_norm(sources[0])) or "") if whole else lf
-        mine = _allowed(_and_later(sources) if config.HOLDOUT_OPEN else sources)
+            if sys._getframe(1).f_globals.get("__name__") not in WHOLE:
+                return scan(_kept_at(source), *a, **kw)
+            first = _data(_norm(sources[0])) or ""
+            more = _and_later(sources)
+            return _until(scan(source if more == sources else more, *a, **kw), first)
+        mine = _allowed(_and_later(sources))
         first = _data(_norm(_files(mine[0])[0])) if mine and _files(mine[0]) else ""
         through, _through = _through, True
         try:

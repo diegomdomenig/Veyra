@@ -88,8 +88,10 @@ class Looker:
         from veyra.research import fast_eval, opening
 
         if (at, window) not in self.engines:
-            make = fast_eval.Engine if at == "close" else opening.engine
-            self.engines[at, window] = make(self.p, self.ctx.view(at), self.model, window, THREADS)
+            self.engines[at, window] = (
+                fast_eval.Engine(self.p, self.ctx, self.model, window, THREADS) if at == "close"
+                else opening.engine(self.p, self.ctx, None, window, THREADS, close=self.engine("close", window))
+            )  # fmt: skip
         return self.engines[at, window]
 
     def evaluate(self, t: dict) -> dict:
