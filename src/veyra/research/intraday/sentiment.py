@@ -2,7 +2,8 @@
 
     python -m veyra.research.intraday.sentiment build            # tone of every article, no returns
     python -m veyra.research.intraday.sentiment check            # coverage and distributions, no returns
-    python -m veyra.research.intraday.sentiment test             # 2012-2021
+    python -m veyra.research.intraday.sentiment explore          # every variant tried, 2012-2021
+    python -m veyra.research.intraday.sentiment test             # the short list for the later check, 2012-2021
     python -m veyra.research.intraday.sentiment test --window cf # the single look at 2022-2023
 
 Definitions, signs and results: ``docs/alpha_research/sentiment/results.md``. Output goes to
@@ -23,10 +24,8 @@ from __future__ import annotations
 
 import argparse
 import gc
-import json
 import logging
 from concurrent.futures import ProcessPoolExecutor
-from datetime import date
 
 import numpy as np
 import polars as pl
@@ -133,9 +132,10 @@ def build(years: list[int], again: bool = False) -> None:
 
 
 def articles(years: list[int], tickers: int = 2, kinds: tuple[str, ...] = ("story",), parts: str = "hb",
-             dup: bool = False) -> pl.DataFrame:  # fmt: skip
+             dup: bool = False, usual: bool = False) -> pl.DataFrame:  # fmt: skip
     """Articles of the years with their tone ``a``, session ``s`` and minute ``t``, by name and time.
-    ``parts``: headline and body ("hb"), or one of them."""
+    ``parts``: headline and body ("hb"), or one of them. ``usual``: less the average tone of its topic in
+    the calendar year before (a contract is always good news, a lawsuit never)."""
     x = pl.scan_parquet([articles_path(y) for y in years]).filter(
         (pl.col("n_tickers") <= tickers) & pl.col("kind").is_in(list(kinds)))  # fmt: skip
     if not dup:
@@ -147,6 +147,11 @@ def articles(years: list[int], tickers: int = 2, kinds: tuple[str, ...] = ("stor
     x = x.select("id", "security_id", "ts", "late", "kind", "topic", a=a.cast(pl.Float64)).drop_nulls("a").collect()
     x = RD._on_session(x).filter(pl.col("session").dt.year() <= max(years))
     x = x.join(r3.calendar().select(pl.col("date").alias("session"), "s"), on="session")
+    if usual:
+        y = pl.col("session").dt.year()
+        m = x.group_by("topic", y=y + 1).agg(m=pl.col("a").mean())
+        x = x.with_columns(y=y).join(m, on=["topic", "y"], how="left").with_columns(a=pl.col("a") - pl.col("m"))
+        x = x.drop("m", "y").drop_nulls("a")
     return x.sort("security_id", "s", "t", "id")
 
 
@@ -173,7 +178,7 @@ class _Runs:
     def stats(self, lo: np.ndarray, hi: np.ndarray, least: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         n, m, q = (c[hi] - c[lo] for c in self.c)
         with np.errstate(invalid="ignore", divide="ignore"):
-            mean = np.where(n >= least, m / n, np.nan)
+            mean = np.round(np.where(n >= least, m / n, np.nan), 9)  # an average of zeros is zero
             sd = np.sqrt(np.maximum(q / n - (m / n) ** 2, 0) * n / (n - 1))
         return n, mean, np.where(n >= max(least, 2), sd, np.nan)
 
@@ -280,10 +285,19 @@ def check(years: list[int]) -> None:
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("cmd", choices=["build", "check"])
+    ap.add_argument("cmd", choices=["build", "check", "test", "explore"])
     ap.add_argument("--years", default="2010-2021")
     ap.add_argument("--again", action="store_true")
+    ap.add_argument("--window", default="ex", choices=["ex", "cf"])
     a = ap.parse_args()
+    if a.cmd in ("test", "explore"):
+        from veyra.research.intraday import sentiment_test as S
+
+        if a.cmd == "explore":
+            return S.explore()
+        ys = S.years_of(a.window)
+        build(list(range(ys[0] - 2, ys[-1] + 1)))
+        return S.show(*S.final(a.window))
     lo, _, hi = a.years.partition("-")
     years = list(range(int(lo), int(hi or lo) + 1))
     {"build": lambda: build(years, a.again), "check": lambda: check(years)}[a.cmd]()
