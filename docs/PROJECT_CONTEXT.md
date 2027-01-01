@@ -2,7 +2,7 @@
 
 **Who this is for:** an agent (or person) writing about Veyra for Diego's personal website. It explains what the project is, how it was built, what has been found so far, and what may and may not be said publicly. Read it first, then read the code and reports it points to.
 
-**Last updated:** 2026-12-31. The project is active; this file is updated as results come in. Check `git log -- docs/PROJECT_CONTEXT.md` for the latest version. Where this file and a report disagree, the report (and the commit date) wins.
+**Last updated:** 2027-01-01. The project is active; this file is updated as results come in. Check `git log -- docs/PROJECT_CONTEXT.md` for the latest version. Where this file and a report disagree, the report (and the commit date) wins.
 
 ---
 
@@ -21,20 +21,20 @@ So far the platform has:
 
 **Reset (2026-12-16).** That holdout result was judged not good enough, so the research restarts on a wider base: the **top 2,000** stocks (same rules), an in-sample window of **2012-2023** checked by walk-forward validation inside it, and a new pure holdout of **2024-2026**. The 2020-21 pseudo-holdout is retired. Note that 2024-26 was already seen at strategy level in the 2022-26 test above, so the new holdout is not untouched; this is logged. Everything in §6-7 is the earlier top-1,000 work and stays as the record (git tag `u1000-final`).
 
-## 2. Status at a glance (2026-12-31)
+## 2. Status at a glance (2027-01-01)
 
 | Area | Status |
 |---|---|
 | Data platform (prices, universe, SEC, news, intraday) | Built and validated |
 | Daily alpha library | Closed on 2026-12-31: the daily research starts afresh with a new method. The code, scores and reports of the old alphas were deleted that day; the code and most reports stay in the git history (tag `daily-alphas-final`) |
-| Intraday (minute-level) research | Two agent research rounds done (in-sample); round 3: 177 of 185 rule families tested on 2012-2021; 13 chosen trades checked once on 2022-2023, nine held; the nine combined into one backtested book; two of five more trades from the second batch held as well; rounds 5 and 6 tested about 75 more ideas on held-back years 2018-2021, and their best were checked on 2022-2023: eight of thirteen held; a new backtested book of 22 trades, run once on the 2024-2026 holdout (see §6.2). Fifteen of them are tracked in paper since 2026-12-24; a paper account trades them since 2026-12-31. The local dashboard shows each one's record since then apart from its backtest |
+| Intraday (minute-level) research | Two agent research rounds done (in-sample); round 3: 177 of 185 rule families tested on 2012-2021; 13 chosen trades checked once on 2022-2023, nine held; the nine combined into one backtested book; two of five more trades from the second batch held as well; rounds 5 and 6 tested about 75 more ideas on held-back years 2018-2021, and their best were checked on 2022-2023: eight of thirteen held; a new backtested book of 22 trades, run once on the 2024-2026 holdout (see §6.2). Fifteen of them are tracked in paper since 2026-12-24; a paper account trades them since 2026-12-31. A sixteenth, on analysts' calls, is tracked from 2027-01-04 on without being traded. The local dashboard shows each one's record since then apart from its backtest |
 | Daily strategies (equal weight, composites, strategy 1) | Closed and deleted on 2026-12-31 with the alphas they were made of; their results stay in §7 as history |
 | 2022-2026 holdout test | **Done 2026-12-14** for three frozen strategies: net Sharpe 0.34-0.43 (see §7) |
 | Round 2 alpha research, first wave (2026-12-17 to 12-19) | **Done**: 157 priority-A theses from 20 new idea catalogues, about 5,800 expressions tested on 2012-2021, one fixed expression per thesis (plus two runners-up) checked once on 2022-23 (see §6.0) |
 | Reset to top 2,000 (2026-12-16) | Universe built; data being extended to the new names; four-part code review merged (look-ahead and cache fixes, about 850 tests passing) |
 | Data fixes and rebuild 3 (2026-12-19) | **Done**: identity and point-in-time company fixes, a spinoff review, and research caches rebuilt for 2012-2023 |
 | Strategy 1 on the top 2,000 (2026-12-20) | **Done**: alphas as model features (equal weight, ridge, XGBoost, LightGBM), searched in-sample, frozen, run once on 2024-2026: net Sharpe 0.28-0.37 (see §7) |
-| Live trading | **None.** All results are backtests. A program trades the intraday strategy on a paper account since 2026-12-31, as a test of the machinery. Separately, an evening job calculates what each of the 15 intraday alphas would have made that day by the backtest's rules and prices, so that its graph goes on day by day |
+| Live trading | **None.** All results are backtests. A program trades the intraday strategy on a paper account since 2026-12-31, as a test of the machinery. Separately, an evening job calculates what each of the 16 intraday alphas on the list would have made that day by the backtest's rules and prices, so that its graph goes on day by day |
 
 ## 3. How the project was built
 
@@ -288,6 +288,8 @@ By year 19.7%, 27.2% and 9.0%; the second half of 2026 lost money. 5 bp more cos
 What failed is as telling. A rule with a t-statistic of 9 on 2012-2017 earned nothing afterwards, because the reason behind it had already been refuted. Pairs trading within the day, trades during earnings calls and the last half hour of index funds all faded. And waiting limit orders turned out to have been flattered by our own simulator: some fills rested on stray prints at which nobody could have traded. A stricter fill rule took most of their profit away, and every later rule with a waiting order is now checked that way.
 
 **Does a change in news sentiment predict returns? (2027-01-01)** No. A fixed word list scored every article on a company since 2010, and the newest article's tone was compared with the company's own recent average. On 2012-2021 (backtest, before costs, hedged) the tone itself was worth about 5 to 8 bp a trade, and the change added nothing for company stories. For analyst items a change looked strong, but it failed on 2022-2023. The tone itself held there (5.4 bp from the close to the next open, 1.6 after modelled costs), which is too little to trade alone. One by-product held: the first analyst item on a company in 60 sessions (28 bp on 2012-2021, 32 on 2022-2023, t 2.4, about three trades a day). It was one of about 2,000 combinations tried, so it is a lead and not a finding. Details: `docs/alpha_research/sentiment/`.
+
+**A new alpha out of that study: analysts' calls weighted by the broker's record (2027-01-01).** Each morning's upgrades, downgrades and price target changes count with what the same broker's calls of that kind were followed by in 2012-2017. The sentiment study added one filter: leave out a call that only repeats the tone of the analysts' calls of the 20 sessions before. Backtest, hedged, from the opening to the closing auction, gross and after modelled costs: 11.6 and 7.5 bp a trade on 2018-2021, 18.7 and 14.5 on 2022-2023, 15.9 and 11.8 on 2024-2026, about 14 trades a day. 2012-2017 shows 26.3 bp, which flatters, because the brokers' records come from those years. The filter was one of about 2,000 combinations tried, and the later years had partly been looked at before, so only the days to come can test it fairly. It is tracked in paper beside the 15 alphas and is in no strategy.
 
 ## 7. Strategies: combining alphas
 

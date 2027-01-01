@@ -70,7 +70,7 @@ What a restart could not find again is in the journal. A restart at any minute g
 | `hands.py` | `status`, `kill`, `adopt`, `release` |
 | `alerts.py`, `report.py`, `backup.py` | Messages, the page about a session, copies of the journal |
 | `compare.py` | After the close: what our own system should have made with the same trades, by Massive's prices, against the paper account's fills. How each price is defined, and how the difference is split, stands at its top |
-| `track.py` | Every evening: what each alpha made on the session by our own rules at Massive's prices, for the graph on its page (`data/live/tracked`). Has nothing to do with the paper account. `track_inputs.py` puts together what was known, `track_build.py` makes the morning's tables if the program was off, `track_rules.py` asks the live rules, `track_price.py` has research's engine price the trades. What it writes and when everything is there stands at its top |
+| `track.py` | Every evening: what each alpha made on the session by our own rules at Massive's prices, for the graph on its page (`data/live/tracked`). Has nothing to do with the paper account. `track_inputs.py` puts together what was known, `track_build.py` makes the morning's tables if the program was off, `track_rules.py` asks the live rules, `track_price.py` has research's engine price the trades. `track_calls.py` decides NE65, an alpha that is only tracked: the program that trades does not know it and sends no order for it. What it writes and when everything is there stands at its top |
 | `freeze.py` | A fixed copy of research's code and tables for the norms |
 | `settings.py`, `model.py` | Paths, sizes, limits, clock times; the types the parts exchange |
 
