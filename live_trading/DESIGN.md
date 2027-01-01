@@ -37,7 +37,7 @@ What a restart could not find again is in the journal. A restart at any minute g
 | File | Job |
 |---|---|
 | `edgar.py`, `news.py` | New Form 4 filings; articles, 8-Ks and results times |
-| `newstext.py` | Headline, summary and full text of every article and of each later version, with the time of first sight: `data/live/news/text.sqlite`, about 1 GB a year. In a thread of its own, out of the answers that `news.py` asks for anyway; no trade reads it. `known(at)` is for readers |
+| `newstext.py` | Headline, summary and full text of every article and of each later version, with the time of first sight: `data/live/news/text.sqlite`, about 1 GB a year. In a thread of its own, out of the answers that `news.py` asks for anyway; no trade reads it. A copy a week in `data/live/backup`, the last two stay. `known(at)` is for readers |
 | `feeds.py` | Runs both in threads; the loop sees the last complete picture and never waits |
 | `prices.py`, `market.py` | Massive's prices; one call for the opening, the whole market in one request |
 | `evening.py` | After-hours moves of the 300 largest names, for LL21 |

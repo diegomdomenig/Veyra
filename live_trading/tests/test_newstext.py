@@ -1,6 +1,7 @@
 """The texts of the news: every version kept with the time of its first sight, and nothing that goes wrong there reaches the feed."""
 
 import json
+import os
 import shutil
 import sqlite3
 import sys
@@ -620,6 +621,8 @@ def test_it_tries_until_it_gets_through(monkeypatch, tmp_path):
 
 def test_the_command(monkeypatch, tmp_path, w, m, capsys):
     monkeypatch.setattr(T.count, "__defaults__", (w.path,))
+    copied = []
+    monkeypatch.setattr(T, "copy", lambda: copied.append(1))  # the real one would copy the real file
     monkeypatch.setattr(T.time, "sleep", lambda s: None)
     phone = []
     monkeypatch.setattr(T.alerts, "start", phone.append)
@@ -632,7 +635,49 @@ def test_the_command(monkeypatch, tmp_path, w, m, capsys):
     assert T.main([]) == 0 and T.main(["--count"]) == 0
     said = capsys.readouterr().out
     assert len(phone) == 2  # not for ``--count``
+    assert len(copied) == 1  # nor after a failure
     assert "1 articles in 1 versions" in said and "Something" not in said
+
+
+def test_a_copy_a_week(tmp_path, monkeypatch):
+    path, at = tmp_path / "news" / "text.sqlite", [DAY]
+    monkeypatch.setattr(T, "now", lambda: at[0])
+    assert T.copy(path) is None  # nothing to copy yet
+    path.parent.mkdir(exist_ok=True)
+    made = []
+    for i in range(1, 5):
+        s = T.Store(path, 1)
+        s.add([(T.read(raw(i)), T.Sight(DAY, DAY, False))])
+        s.close()
+        made.append(T.copy(path))
+        os.utime(made[-1], (at[0].timestamp(),) * 2)
+        at[0] += timedelta(days=6)
+        assert T.copy(path) is None
+        at[0] += timedelta(days=1, minutes=1)
+    assert T.copies(path) == made[:1:-1] and sorted(x.name for x in made[0].parent.iterdir()) == [x.name for x in made[2:]]
+    assert set(T.known(at[0], path=made[3])["id"]) == {1, 2, 3, 4} and set(T.known(at[0], path=made[2])["id"]) == {1, 2, 3}
+
+
+def test_a_copy_that_fails_leaves_the_old_one_and_is_told(w, tmp_path, monkeypatch, capsys):
+    path = tmp_path / "news" / "text.sqlite"
+    path.parent.mkdir(exist_ok=True)
+    s = T.Store(path, 1)
+    s.add([(T.read(raw(1)), T.Sight(DAY, DAY, False))])
+    s.close()
+    old = T.copy(path)
+    os.utime(old, (0, 0))
+    path.write_bytes(b"no database at all" * 1000)
+    with pytest.raises(sqlite3.DatabaseError):
+        T.copy(path)
+    assert list(old.parent.iterdir()) == [old]
+    said = []
+    monkeypatch.setattr(T, "alert", lambda text, critical=True: said.append((text, critical)))
+    monkeypatch.setattr(T.alerts, "start", lambda topic: None)
+    monkeypatch.setattr(T, "catch_up", lambda: None)
+    monkeypatch.setattr(T, "count", lambda: "")
+    monkeypatch.setattr(T, "copy", lambda: T.shutil.disk_usage(tmp_path / "nowhere"))
+    assert T.main([]) == 0  # the texts are there: no failure of the evening
+    assert len(said) == 1 and "no weekly copy" in said[0][0] and said[0][1] is False
 
 
 # ---- the reader

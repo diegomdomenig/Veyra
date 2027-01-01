@@ -78,6 +78,8 @@ MARGIN = timedelta(minutes=15)  # the newest are left to the feed, which sees th
 PAGE = 1000  # articles in an answer, 4 MB
 RETRY = 600.0  # seconds between two tries of a catch-up,
 TRIES = 3  # of which the evening makes so many
+COPY = timedelta(days=7)  # so often the evening copies the file: the times of first sight cannot be fetched again
+COPIES = 2  # that stay
 BUSY = clock(9, 10), clock(9, 45)  # New York time: no catch-up then,
 CLOSING = timedelta(minutes=25), timedelta(minutes=5)  # nor so long before and after the close
 
@@ -547,6 +549,35 @@ def count(path: Path = PATH) -> str:
             f"Massive's list read until {mark and mark[0]}; {path.stat().st_size / 1e6:.1f} MB")  # fmt: skip
 
 
+def copies(path: Path = PATH) -> list[Path]:
+    """The copies of the file, newest first."""
+    return sorted((path.parents[1] / "backup").glob("news-text-*.sqlite"), reverse=True)
+
+
+def copy(path: Path = PATH) -> Path | None:
+    """Once a week a copy next to those of the journal. An old one goes only when the new one is known to be good."""
+    old = copies(path)
+    if not path.exists() or (old and now().timestamp() - old[0].stat().st_mtime < COPY.total_seconds()):
+        return None
+    (folder := path.parents[1] / "backup").mkdir(parents=True, exist_ok=True)
+    if shutil.disk_usage(folder).free < LOW + 2 * path.stat().st_size:
+        raise OSError("too little room for a copy")
+    new = folder / f"news-text-{now().astimezone(NY):%Y%m%d-%H%M%S}.sqlite"
+    tmp = new.with_suffix(".tmp")
+    try:
+        with closing(sqlite3.connect(path, timeout=10)) as a, closing(sqlite3.connect(tmp)) as b:
+            a.backup(b)
+            b.execute("PRAGMA journal_mode=DELETE")  # one file, not three
+            if (said := b.execute("PRAGMA integrity_check").fetchone()[0]) != "ok":
+                raise sqlite3.DatabaseError(f"the copy is not good: {said.splitlines()[0][:200]}")
+        tmp.replace(new)
+    finally:
+        tmp.unlink(missing_ok=True)
+    for x in copies(path)[COPIES:]:
+        x.unlink(missing_ok=True)
+    return new
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Add the articles that were not seen live.")
     ap.add_argument("--count", action="store_true", help="only say how many there are")
@@ -564,6 +595,12 @@ def main(argv: list[str] | None = None) -> int:
             if i + 1 == TRIES:
                 return 1
             time.sleep(RETRY / 2)
+    if not a.count:
+        try:
+            if new := copy():
+                log.info("news text: copied to %s", new.name)
+        except (OSError, sqlite3.Error) as e:
+            alert(f"no weekly copy of the news texts: {type(e).__name__}: {e}. The texts themselves are saved", critical=False)
     print(count())
     return 0
 
