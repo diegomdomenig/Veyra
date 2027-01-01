@@ -82,6 +82,7 @@ FOR = {"8-K": tuple(a for a in ("LL25", "LL21", "L-04", "EV39", "UD-03", "SH-02"
 OPENS = {"security_id": pl.String, "open": pl.Float64, "open_t": pl.Int32, "open_vol": pl.Float64}
 CLOSES = {"security_id": pl.String, "close_vol": pl.Float64}
 FROM, TO = clock(4), clock(20)  # of the bars
+EARLIEST = -330  # 04:00 in minutes after 09:30: Massive's file has trades of the night before it, which research and the program leave out
 CALLS = timedelta(days=62)  # of releases that LW-01 needs; those that FI-13 asks for beyond it are of the quarter before
 WHOLE = date(2026, 11, 20)  # sessions before it are there for the insiders' alphas only, of which research has nothing after September 2026
 OLDER = f"before {WHOLE} only the insiders' alphas are calculated: the backtest has the others"
@@ -187,19 +188,37 @@ def _ms(day: date, t: clock) -> int:
     return px._ms(day, t)
 
 
-def _from_file(day: date, ticker: dict[str, str]) -> pl.DataFrame | None:
-    """The minutes out of Massive's file of the day; None if it isn't there yet."""
-    from botocore.exceptions import ClientError
+def _file_of(day: date) -> bytes | None:
+    """Massive's file of all minutes of the day; None if it is not there, or does not come."""
+    import boto3
+    from botocore.config import Config
+    from botocore.exceptions import BotoCoreError, ClientError
+    from urllib3.exceptions import HTTPError
 
     from veyra import config
     from veyra.intraday import flat
 
-    try:
-        raw = flat.s3_client(1).get_object(Bucket=config.FLATFILES_BUCKET, Key=flat.day_key(day))["Body"].read()
-    except ClientError as e:
-        if e.response.get("Error", {}).get("Code") in ("NoSuchKey", "404", "403", "AccessDenied"):
-            return None
-        raise
+    kid, secret = config.flatfiles_credentials()
+    s3 = boto3.client("s3", endpoint_url=config.FLATFILES_ENDPOINT, aws_access_key_id=kid, aws_secret_access_key=secret,
+                      config=Config(signature_version="s3v4", connect_timeout=15, read_timeout=30, retries={"max_attempts": 2, "mode": "standard"}))  # fmt: skip
+    for _ in range(3):  # once it stood still in the middle
+        try:
+            return s3.get_object(Bucket=config.FLATFILES_BUCKET, Key=flat.day_key(day))["Body"].read()
+        except ClientError as e:
+            if e.response.get("Error", {}).get("Code") in ("NoSuchKey", "404", "403", "AccessDenied"):
+                return None
+            log.warning("file of %s: %s", day, e)
+        except (BotoCoreError, HTTPError) as e:
+            log.warning("file of %s: %s", day, type(e).__name__)
+    return None
+
+
+def _from_file(day: date, ticker: dict[str, str]) -> pl.DataFrame | None:
+    """The minutes out of Massive's file of the day; None if it can't be had yet."""
+    from veyra.intraday import flat
+
+    if (raw := _file_of(day)) is None:
+        return None
     COUNT.add("massive")
     x = pl.read_csv(io.BytesIO(raw), schema_overrides=flat.CSV_SCHEMA, columns=["ticker", "volume", "close", "high", "low", "window_start"])
     who = pl.DataFrame({"ticker": list(ticker.values()), "security_id": list(ticker)})
@@ -228,8 +247,8 @@ def minutes(day: date, names: Iterable[Norm]) -> tuple[pl.DataFrame, set[str]]:
         _write(x.sort("security_id", "m"), path, source="file", names=json.dumps(sorted(ticker)))
         meta = pl.read_parquet_metadata(path)
     have = set(json.loads(meta["names"])) if meta else set()
-    if meta.get("source") == "file" and not set(ticker) <= have:  # another list of names than the last time
-        x = _from_file(day, ticker)
+    # another list of names than the last time
+    if meta.get("source") == "file" and not set(ticker) <= have and (x := _from_file(day, ticker)) is not None:
         _write(x.sort("security_id", "m"), path, source="file", names=json.dumps(sorted(ticker)))
         have = set(ticker)
     lost: set[str] = set()
@@ -661,7 +680,7 @@ def gather(day: date, insiders: bool = True, again: bool = False) -> tuple[Facts
 
 def last_before(bars: pl.DataFrame, names: dict[str, Norm], lost: set[str]) -> dict[str, float]:
     """The last price of 04:00 to 09:25 by symbol; NaN: no trade. A name whose minutes could not be read is not in it."""
-    x = dict(bars.filter(c("m") < -5).sort("m").group_by("security_id").agg(c("close").last()).iter_rows())
+    x = dict(bars.filter(c("m").is_between(EARLIEST, -6)).sort("m").group_by("security_id").agg(c("close").last()).iter_rows())
     return {n.symbol: x.get(i, math.nan) for i, n in names.items() if n.symbol and i not in lost}
 
 

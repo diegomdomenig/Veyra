@@ -266,8 +266,9 @@ def test_a_corrected_day_replaces_its_rows(folder):
 
 def test_the_last_price_before_the_open():
     x = pl.DataFrame([("SRC", DAYS[0], m, p, p, p, 1.0) for m, p in ((-200, 99.0), (-6, 101.0), (-5, 105.0), (0, 106.0))], schema=P.BARS, orient="row")
+    x = pl.concat([x, x.head(1).with_columns(security_id=pl.lit("OTHER"), m=pl.lit(-331, pl.Int32))])  # 03:59: before the pre-market
     got = I.last_before(x, NAMES, {"TWO"})
-    assert got["SRC"] == 101.0 and got["PEER"] != got["PEER"] and "TWO" not in got
+    assert got["OTHER"] != got["OTHER"] and got["SRC"] == 101.0 and got["PEER"] != got["PEER"] and "TWO" not in got
 
 
 def test_the_fixture_days_are_right():
