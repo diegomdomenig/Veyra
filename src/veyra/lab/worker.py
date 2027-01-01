@@ -1,7 +1,10 @@
-"""A worker of the alpha lab: one process with the warmed evaluation engine, one job at a time.
+"""A worker of the alpha lab: one process with the warmed evaluation engines, one job at a time.
+
+There is one engine for each auction: ``close`` is made at the start, ``open`` when the first
+idea asks for it. Both read the same panel and share one context (``Ctx.view``).
 
 For each job: load the idea file (``guard``), then for each of its alphas compute the score,
-evaluate it on ``ex`` (2012-2021, both neutralisations), compare its P&L with everything
+evaluate it on ``is`` (2012-2023, both neutralisations), compare its P&L with everything
 tested before and store the result; at last the look-ahead checks of those worth it (a t of
 the P&L of ``answer.WEAK_T`` or more, or on request). The result is stored before the checks,
 so an idea whose check runs out of time keeps its numbers.
@@ -58,12 +61,13 @@ from veyra.research import (
     real_leak,
     snapshot,
     sources,
+    views,
 )
-from veyra.research.alphas.base import REGISTRY, Alpha, Ctx
+from veyra.research.alphas.base import KINDS, REGISTRY, Alpha, Ctx
 
 log = logging.getLogger("veyra.lab.worker")
 
-WINDOW = "ex"  # the only window the lab knows
+WINDOW = "is"  # the only window the lab knows
 WARMUP = 300  # sessions computed before the window, as in ``library``: the same disk cache
 CAP = 10.0  # GB of private memory a worker can get (short-volume tables take 8); more fails
 TRIM = 1.8  # GB above which the shared arrays in memory are dropped too
@@ -153,7 +157,7 @@ class LabCtx(Ctx):
 
     def get(self, key, fn, double=False):
         if sys._getframe(1).f_globals.get("__name__") == guard.MODULE:  # an idea's own: memory only
-            key = f"idea:{key}"
+            key = f"idea:{self.own_key(key)}"
             if key not in self._cache:
                 self._cache[key] = fn() if double else self._single(fn())
                 freeze(self._cache[key])
@@ -166,40 +170,58 @@ class LabCtx(Ctx):
 
     def group_mean(self, x, key=None):
         if key and sys._getframe(1).f_globals.get("__name__") == guard.MODULE:
-            key = f"idea:{key}"
+            key = f"idea:{self.own_key(key)}"
         return super().group_mean(x, key)
 
 
+def real_context() -> LabCtx:
+    """The shared context on the real panel."""
+    p = panel.cached()
+    ctx = LabCtx(p, start_row=max(p.index(panel.IS_START) - WARMUP, 0), persist=True)
+    with contextlib.suppress(ImportError):
+        from veyra.research import shared_inputs
+
+        shared_inputs.enable(ctx)  # slow inputs are computed once for all workers
+    return ctx
+
+
+def cost_model(ctx: Ctx) -> dict:
+    model: dict = {}
+
+    def part(k):
+        if not model:
+            model.update(costs.model(ctx.p))
+        return model[k]
+
+    return {k: ctx.get(f"cost_{k}", lambda k=k: part(k)) for k in ("spread", "impact")}
+
+
 def real_engine(threads: int) -> fast_eval.Engine:
-    """The engine on the real panel.
+    """The engine of the closing auction on the real panel.
 
     It takes no evaluation slot (``slots``): those bound processes that may grow to 4.5 GB
     unwatched. The lab watches the PC's free memory itself and gives way first: below 2 GB
     free the supervisor stops workers, so a library run beside it is never starved, and a
     service that runs for days would otherwise keep half of the two slots."""
     stamps = tuple({f: guard.stamp(f) for f in files} for files in tables())
-    p = panel.cached()
-    ctx = LabCtx(p, start_row=max(p.index(panel.IS_START) - WARMUP, 0), persist=True)
+    ctx = real_context()
     ctx.stamps = stamps
-    with contextlib.suppress(ImportError):
-        from veyra.research import shared_inputs
+    return fast_eval.Engine(ctx.p, ctx, cost_model(ctx), WINDOW, threads)
 
-        shared_inputs.enable(ctx)  # slow inputs are computed once for all workers
-    model: dict = {}
 
-    def part(k):
-        if not model:
-            model.update(costs.model(p))
-        return model[k]
+def open_engine(close: fast_eval.Engine, threads: int | None = None) -> fast_eval.Engine:
+    """The engine of the opening auction beside that of the closing auction."""
+    from veyra.research import opening
 
-    cm = {k: ctx.get(f"cost_{k}", lambda k=k: part(k)) for k in ("spread", "impact")}
-    return fast_eval.Engine(p, ctx, cm, WINDOW, threads)
+    ctx = close.ctx
+    return opening.engine(ctx.p, ctx.view("open"), cost_model(ctx), close.window, threads)
 
 
 class Worker:
-    def __init__(self, store: Store, engine: fast_eval.Engine):
-        self.store, self.engine = store, engine
-        self.p, self.ctx = engine.p, engine.ctx
+    def __init__(self, store: Store, engine: fast_eval.Engine, threads: int | None = None):
+        self.store, self.threads = store, threads
+        self.engines = {"close": engine}
+        self.p, self.ctx, self.dates = engine.p, engine.ctx, engine.dates
         self.pid = os.getpid()
         self.ending = ""  # why the worker ends after this job
         freeze(vars(self.p))
@@ -208,16 +230,31 @@ class Worker:
             setattr(self.p, k, guard.Fixed(v))
         guard.keep = store.path.parent / "cache"
         guard.sweep()
-        warm = Alpha("lab_warm", "", "", "", lambda p, c: -ops.delay(c.lr, 1))
-        engine.evaluate(warm, two_way=True)  # compiled loops, styles, factors, tickers
-        self.keep = self.ctx.cached_keys()
-        self.trim()
-        self.known = answer.Known(evaluate.REGISTRY_DIR / "pnl" / WINDOW, store, engine.dates)
+        views.recording = False
+        self.keep: set[str] = set()
+        self.warm("close")
+        self.known = {at: answer.Known(evaluate.REGISTRY_DIR / "pnl" / WINDOW, store, self.dates, at)
+                      for at in KINDS}  # fmt: skip
         self.looked = 0.0
         self.refresh()
         self.data, self.looked_at_data = None, 0.0
         guard.read_only_memos()
         self.library = guard.Library()
+
+    def warm(self, at: str) -> None:
+        """Compiled loops, styles, factors, tickers: what the first evaluation would wait for."""
+        a = Alpha("lab_warm", "", "", "", lambda p, c: -ops.delay(c.lr, 1), at=at)
+        self.engines[at].evaluate(a, two_way=True)
+        self.keep |= {k for k in self.ctx.cached_keys() if not k.startswith("idea:")}
+        self.trim()
+
+    def engine(self, a: Alpha) -> fast_eval.Engine:
+        """The engine of an alpha's auction; that of the opening auction is made the first time."""
+        if a.at not in self.engines:
+            self.store.stage(self.pid, "prepare the opening auction", a.name)
+            self.engines[a.at] = open_engine(self.engines["close"], self.threads)
+            self.warm(a.at)
+        return self.engines[a.at]
 
     def unchanged(self) -> None:
         """Refuse an idea that changed the panel's lists: ``list.sort(p.ids)`` gets past ``Fixed``.
@@ -231,11 +268,13 @@ class Worker:
         """Take in what the library recorded since the last look."""
         if time.monotonic() - self.looked < REFRESH and self.looked:
             return
-        self.known.refresh_library()
+        for known in self.known.values():
+            known.refresh_library()
         self.store.set_counter("library", library_tests(evaluate.RUNS_PATH))
-        self.store.set_counter("sessions", len(self.engine.dates))
-        got = {k: answer._sharpe(x) for k, x in zip(self.known.names, self.known.pnl, strict=True)}
-        self.store.set_library([(a.name, a.family, a.description, got.get(a.name))
+        self.store.set_counter("sessions", len(self.dates))
+        got = {k: answer._sharpe(x) for known in self.known.values()
+               for k, x in zip(known.names, known.pnl, strict=True)}  # fmt: skip
+        self.store.set_library([(a.name, a.family, a.description, a.at, got.get(a.name))
                                 for a in REGISTRY.values()])  # fmt: skip
         self.looked = time.monotonic()
 
@@ -316,7 +355,7 @@ class Worker:
         return innocent(e, memory.private_gb(self.pid))
 
     def _alphas(self, job: dict, alphas: list[Alpha], code: str) -> None:
-        left = self.store.loaded(job["id"], [a.name for a in alphas])
+        left = self.store.loaded(job["id"], {a.name: a.at for a in alphas})
         check = []
         for a in alphas:
             if a.name not in left:
@@ -355,12 +394,12 @@ class Worker:
             to_do = to_do and (job["leak"] or abs(r["t"] or 0) >= answer.WEAK_T)
             self.store.tested(job["id"], a.name, old, check=to_do)
             return old, r if to_do else None
+        eng = self.engine(a)
         t0 = time.monotonic()
         self.store.stage(self.pid, "score", a.name)
         raw = self.score(a)
         t1 = time.monotonic()
         self.store.stage(self.pid, "evaluate", a.name)
-        eng = self.engine
         view = eng.lay_w.gather(raw[eng.rows])
         names = float((np.isfinite(view) & (view != 0)).sum(axis=1).mean())
         if names == 0:
@@ -376,7 +415,7 @@ class Worker:
         self.store.stage(self.pid, "compare", a.name)
         library = bool(job["alpha"])
         g = ev.pnl["gross_h0"].to_numpy()
-        near = self.known.nearest(g, a.name if library else "", conf, job["id"])
+        near = self.known[a.at].nearest(g, a.name if library else "", conf, job["id"])
         count = {
             k: v for k, v in self.store.count().items() if k in ("ideas", "library", "sessions")
         }
@@ -390,7 +429,7 @@ class Worker:
         check = bool(job["leak"]) or checked or abs(r["t"] or 0) >= answer.WEAK_T
         thesis, data = (a.description, "") if library else guard.describe(code)
         row = {
-            "job": job["id"], "idea": job["idea"], "author": job["author"], "name": a.name,
+            "job": job["id"], "idea": job["idea"], "author": job["author"], "name": a.name, "at": a.at,
             "source": "library" if library else "lab", "family": a.family, "data": data,
             "thesis": thesis if library else f"{a.description}\n{thesis}",
             "status": "ok", "config": conf, "panel": stamp,
@@ -409,7 +448,7 @@ class Worker:
 
     def score(self, a: Alpha) -> np.ndarray:
         with guard.fence():
-            raw = np.asarray(a.fn(self.p, self.ctx))
+            raw = np.asarray(a.fn(self.p, self.ctx.view(a.at)))
         self.unchanged()
         if raw.shape != self.p.ret.shape:
             raise guard.Refused(f"the score has shape {raw.shape}, the panel {self.p.ret.shape}")
@@ -426,7 +465,7 @@ class Worker:
         library = not code
         run = a if library else guard.again(a, code)
         with guard.fence():
-            # an idea of the lab always decides at 15:30; the older library alphas do not
+            # an idea never knows the day's close; an alpha of the library may trade at it
             found = self._ran(leak.check_alpha(run, same_day=None if library else True))
         long = [m for m in found if m.startswith("lookback:") and "untestable" not in m
                 and "error:" not in m]  # fmt: skip
@@ -472,7 +511,7 @@ def main(path: str, setup: str, threads: int) -> None:
         raise PermissionError("the lab never runs with the holdout open")
     mod, fn = setup.split(":")
     try:
-        Worker(store, getattr(importlib.import_module(mod), fn)(threads)).run()
+        Worker(store, getattr(importlib.import_module(mod), fn)(threads), threads).run()
     except Exception as e:
         log.exception("worker %d ended", os.getpid())
         sys.exit(memory.SHORT if innocent(e, memory.private_gb(os.getpid())) else 1)

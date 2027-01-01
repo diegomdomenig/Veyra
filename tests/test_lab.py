@@ -73,13 +73,13 @@ def bench(threads: int):
     from veyra.lab.worker import LabCtx
     from veyra.research import costs, evaluate, fast_eval, panel
 
-    evaluate.WINDOWS["ex"] = WINDOW
+    evaluate.WINDOWS["is"] = WINDOW
     panel.cache_path = lambda: Path("made_up")
     worker.LOOK = 0.2
     p, snap, fund = made_up()
     ctx = LabCtx(p, start_row=60, fund=fund, snapshot=snap)
     ctx.stamps = ({(f := str(config.DATA_DIR / FUND)): guard.stamp(f)}, {})
-    return fast_eval.Engine(p, ctx, costs.model(p), "ex", threads)
+    return fast_eval.Engine(p, ctx, costs.model(p), "is", threads)
 
 
 class Lab:
@@ -117,7 +117,7 @@ def lab(tmp_path_factory):
     mp.setenv("VEYRA_DATA_DIR", str(root))  # the workers' data root
     mp.setenv("NUMBA_CACHE_DIR", str(REAL_NUMBA))  # compiled loops, not data
     mp.setattr(slots, "LOCK_DIR", root / "research" / "locks")
-    pnl = root / "research" / f"u{config.UNIVERSE_SIZE}" / "registry" / "pnl" / "ex"
+    pnl = root / "research" / f"u{config.UNIVERSE_SIZE}" / "registry" / "pnl" / "is"
     pnl.mkdir(parents=True)
     p = made_up()[0]  # the same returns as a table, for ideas that read files
     days, names = np.repeat(p.dates, len(p.ids)), np.tile(np.array(p.ids), p.T)
@@ -553,7 +553,7 @@ def test_search_notes_and_top(lab):
     assert top == sorted(top, key=lambda r: -r["sharpe"]) and st.top(family="t") == top
     assert all(r["verdict"] != "look-ahead suspected" for r in top)
     assert st.top(data="no such data") == []
-    st.set_library([("toy_mom", "D", "price momentum of a year", 0.5)])
+    st.set_library([("toy_mom", "D", "price momentum of a year", "close", 0.5)])
     hits = st.search_library("momentum")
     assert hits and all(h["source"] == "library" and h["thesis"] for h in hits)
     out, _ = lab.cli("search", "momentum").communicate(timeout=30)
@@ -731,7 +731,7 @@ def test_nearest_in_library_and_lab(tmp_path):
     left = y - np.column_stack([np.ones(len(y)), x[:3].T]) @ np.linalg.lstsq(
         np.column_stack([np.ones(len(y)), x[:3].T]), y, rcond=None)[0]  # fmt: skip
     assert near["rest_r2"] == pytest.approx(1 - left.var() / y.var(), abs=1e-4)
-    base = {"job": 1, "author": "x", "name": "lab_y", "source": "lab", "thesis": "", "data": "",
+    base = {"job": 1, "author": "x", "name": "lab_y", "at": "close", "source": "lab", "thesis": "", "data": "",
             "status": "ok", "config": "c1", "verdict": "weak"}  # fmt: skip
     i = st.add_test(base, days, y, y)
     assert known.nearest(y)["nearest"][0] == {
@@ -770,7 +770,7 @@ def test_store_survives_a_kill(tmp_path):
 import numpy as np
 from veyra.lab.store import Store
 st, days = Store({str(path)!r}), np.arange(2000).astype("datetime64[D]")
-base = dict(job=1, author="x", name="lab_k", source="lab", thesis="t", data="", status="ok",
+base = dict(job=1, author="x", name="lab_k", at="close", source="lab", thesis="t", data="", status="ok",
             config="c", verdict="weak")
 while True:
     st.add_test(base, days, np.ones(2000), np.ones(2000))
@@ -793,7 +793,7 @@ def test_a_check_out_of_time_keeps_the_result(tmp_path):
     job = st.submit(REVERSAL, "x", "f.py")
     st.register(1)
     st.claim(1)
-    st.loaded(job, ["lab_rev2"])
+    st.loaded(job, {"lab_rev2": "close"})
     days = np.arange(9).astype("datetime64[D]")
     result = {"lookahead": {"synthetic": answer.UNCHECKED}, "verdict": "weak"}
     i = st.add_test({"job": job, "idea": 1, "author": "x", "name": "lab_rev2", "source": "lab",
@@ -815,14 +815,14 @@ def queued(tmp_path, code: str, *names: str) -> tuple[store.Store, int]:
     st.register(1)
     st.claim(1)
     if names:
-        st.loaded(job, list(names))
+        st.loaded(job, dict.fromkeys(names, "close"))
     return st, job
 
 
 def add(st: store.Store, job: int, name: str, check: bool = False) -> int:
     days = np.arange(9).astype("datetime64[D]")
     result = {"lookahead": {"synthetic": answer.UNCHECKED}, "verdict": "weak"}
-    return st.add_test({"job": job, "idea": 1, "author": "x", "name": name, "source": "lab",
+    return st.add_test({"job": job, "idea": 1, "author": "x", "name": name, "at": "close", "source": "lab",
                         "thesis": "", "data": "", "status": "ok", "config": name,
                         "verdict": "weak", "result": json.dumps(result)},
                        days, np.ones(9), np.ones(9), check)  # fmt: skip
@@ -873,11 +873,11 @@ def test_a_worker_may_end_at_any_moment(tmp_path):
     a = add(st, job, "lab_a", check=True)
     st.lost(job, "lab_a", "died", "compare")  # between the test and the next step
     j = st.claim(1)
-    assert j["id"] == job and st.loaded(job, []) == {"lab_a": a, "lab_b": None, "lab_c": None}
+    assert j["id"] == job and st.loaded(job, {}) == {"lab_a": a, "lab_b": None, "lab_c": None}
     st.lost(job, "lab_a", "too slow", "look-ahead, real data")
     assert st.test(a)["result"]["lookahead"]["stopped"] == "too slow"
     st.claim(1)
-    assert list(st.loaded(job, [])) == ["lab_b", "lab_c"]
+    assert list(st.loaded(job, {})) == ["lab_b", "lab_c"]
     st.lost(job, "lab_b", "hangs", "score")  # the third time: enough of this file
     j = st.job(job)
     b, c = (st.test(i) for i in j["tests"][1:])
@@ -894,20 +894,13 @@ def test_a_job_does_not_come_back_for_ever(tmp_path):
     assert st.job(job)["state"] == "failed" and st.job(job)["attempts"] == 1
 
 
-def test_a_database_of_the_first_layout_is_taken_over(tmp_path):
-    st, job = queued(tmp_path, REVERSAL)
-    with st.write():
-        st.db.execute("ALTER TABLE service DROP COLUMN hold")
-        for k in ("left", "after", "returns"):
-            st.db.execute(f"ALTER TABLE jobs DROP COLUMN {k}")
-        st.db.execute("UPDATE jobs SET state = 'queued'")
-        st.db.execute("DROP TABLE library")
-        st.db.execute("DELETE FROM counters")
-        st.db.execute("PRAGMA user_version = 1")
-    st.close()
+def test_a_database_of_another_layout_is_refused(tmp_path):
     st = store.Store(tmp_path / "lab.sqlite")
-    assert st.claim(1)["id"] == job and st.loaded(job, ["lab_a"]) == {"lab_a": None}
-    assert st.counter("born") > 0
+    with st.write():
+        st.db.execute("PRAGMA user_version = 2")
+    st.close()
+    with pytest.raises(RuntimeError, match="layout 2"):
+        store.Store(tmp_path / "lab.sqlite")
 
 
 def test_a_silent_service_with_its_lock_is_alive(tmp_path, monkeypatch):
@@ -1111,23 +1104,30 @@ def test_scan():
                  "getattr(ops, 'disk_cached')",
                  "vars(ops)", "getattr(np, 'save')", "from numpy.random import rand",
                  "from numpy import seterr", "from numba import njit\n@njit(cache=True)\ndef f(): 1",
-                 "x = 'data/research/u2000/registry/pnl'", "x = 'reports/holdout/a.md'"):  # fmt: skip
+                 "from veyra.clean import prices", "from veyra.research import snapshot", "import veyra",
+                 "from veyra.research import relations\nrelations.screen(1, 2)",
+                 "from veyra.research.relations import screen",
+                 "x = 'data/research/u2000/registry/pnl'", "x = 'reports/holdout/a.md'",
+                 "x = 'clean/intraday/daily_features_holdout.parquet'"):  # fmt: skip
         assert len(guard.scan(idea("lab_x", f"{pl_too}{body}\nreturn 1"))) == 1, body
     keeper = guard.scan(idea("lab_x", "from veyra.research.derived import load_or_build\nreturn 1"))
     assert "ctx.get" in keeper[0]
     assert not guard.uses_library(ok.replace("LAG = 1", "from veyra import config"))
     assert guard.uses_library(ok.replace("LAG = 1", "from veyra.research import fund"))
-    fine = "from numpy.random import Generator, default_rng\nimport polars.selectors as cs"
+    fine = ("from numpy.random import Generator, default_rng\nimport polars.selectors as cs\n"
+            "x = 'clean/intraday/trades/parts_holdout/2023/*.parquet'\n"
+            "from veyra.macro import asof\nfrom veyra.research.alphas.dx import _fl_data")
     assert guard.scan(idea("lab_x", f"{fine}\nreturn 1")) == []
     assert "default_rng" in guard.scan(idea("lab_x", "from numpy.random import rand\nreturn 1"))[0]
 
 
 def world_of_files(root: Path) -> Path:
-    for f in ("clean/bars/2021/a", "clean/bars/2022/a", "clean/extra", "research/registry/pnl/a",
+    for f in ("clean/bars/2023/a", "clean/bars/2024/a", "clean/extra", "clean/trades/parts_holdout/2023/a",
+              "clean/trades/parts_holdout/2024/a", "research/registry/pnl/a",
               "research/u2000/strategy1/a", "research/intraday/r3/runs_old", "ho_root/a",
               "research/screens", "research/backtest_dev", "clean/x_holdout"):  # fmt: skip
         (root / f).parent.mkdir(parents=True, exist_ok=True)
-        days = [date(2021, 12, 30), date(2022, 1, 3)]
+        days = [date(2023, 12, 30), date(2024, 1, 3)]
         pl.DataFrame({"date": days, "x": [1, 2]}).write_parquet(root / f"{f}.parquet")
     return root
 
@@ -1145,7 +1145,8 @@ def test_what_an_idea_may_read(tmp_path, monkeypatch):
         with guard.private(code) as (a,), guard.fence():
             return a.fn(None, None)
 
-    for ask in ("'clean/bars/*/*.parquet'", "'clean/extra.parquet'", "'clean/bars'"):
+    for ask in ("'clean/bars/*/*.parquet'", "'clean/extra.parquet'", "'clean/bars'",
+                "'clean/trades/parts*/*/*.parquet'", "'clean/trades/parts_holdout/2023/a.parquet'"):
         assert run(f"return pl.scan_parquet(config.DATA_DIR / {ask}).collect()['x']").to_list() == [
             1
         ]
@@ -1157,20 +1158,20 @@ def test_what_an_idea_may_read(tmp_path, monkeypatch):
     assert run(f"return pl.scan_parquet({years}).collect()['x']").to_list() == [1]
     all_years = str(data / "clean/bars/*/*.parquet")
     was = guard.stamp(all_years)
-    pl.DataFrame({"x": [1, 2, 3]}).write_parquet(data / "clean/bars/2022/a.parquet")
+    pl.DataFrame({"x": [1, 2, 3]}).write_parquet(data / "clean/bars/2024/a.parquet")
     assert guard.stamp(all_years) == was
-    pl.DataFrame({"x": [1, 2, 3]}).write_parquet(data / "clean/bars/2021/b.parquet")
+    pl.DataFrame({"x": [1, 2, 3]}).write_parquet(data / "clean/bars/2023/b.parquet")
     assert guard.stamp(all_years) != was
     registry = "pl.scan_parquet(config.DATA_DIR / 'research' / 'regist*' / 'pnl' / '*.parquet')"
-    later = "(config.DATA_DIR / 'clean/bars/2022/a.parquet').as_posix()"
-    sql = f"SELECT * FROM read_parquet('{(data / 'clean/bars/2022/a.parquet').as_posix()}')"
+    later = "(config.DATA_DIR / 'clean/bars/2024/a.parquet').as_posix()"
+    sql = f"SELECT * FROM read_parquet('{(data / 'clean/bars/2024/a.parquet').as_posix()}')"
     for body, why in (
         (
             "pl.read_parquet(config.DATA_DIR / 'clean/master_before_recut.parquet')",
             "tables are in",
         ),
         ("pl.read_parquet(config.DATA_DIR / 'research/intraday/r3/cuts/a.parquet')", "tables are"),
-        ("pl.scan_parquet(config.DATA_DIR / 'clean/bars/2022/a.parquet')", "after 2021-12-31"),
+        ("pl.scan_parquet(config.DATA_DIR / 'clean/bars/2024/a.parquet')", "after 2023-12-31"),
         (registry, "tables are in data/clean"),
         (
             "pl.read_parquet(config.DATA_DIR / 'research/u2000' / 'strate*' / 'a.parquet')",
@@ -1184,7 +1185,7 @@ def test_what_an_idea_may_read(tmp_path, monkeypatch):
             "tables are in data/clean",
         ),
         ("pl.read_parquet(config.DATA_DIR / 'research/backtest_dev.parquet')", "tables are in"),
-        ("pl.read_parquet(config.DATA_DIR / ('clean/x_hold' + 'out.parquet'))", "after 2021-12-31"),
+        ("pl.read_parquet(config.DATA_DIR / ('clean/x_hold' + 'out.parquet'))", "after 2023-12-31"),
         # past the scan: the readers of polars themselves are watched
         (f"(lambda q: getattr(q, 's' + 'ql')({sql!r}))(pl)", "must not use SQL"),
         (f"(lambda q: getattr(q, 'scan_' + 'csv')({later}))(pl)", "from files under data/"),
@@ -1406,22 +1407,22 @@ def test_a_check_keeps_nothing_for_real_runs(tmp_path, monkeypatch):
 
 def test_every_table_ends_with_the_open_years(tmp_path):
     """Whatever says when a row was known, happened or began."""
-    days = [date(2020, 5, 4), date(2022, 5, 4)]
+    days = [date(2020, 5, 4), date(2024, 5, 4)]
     text = [str(d) for d in days]
     for rel, frame, left in (
         ("raw/dividends.parquet",
-         {"declaration_date": ["2020-01-02", "2022-01-03", None, None, ""],
-          "ex_dividend_date": ["2022-02-01", "2022-02-01", *text, "2020-01-01"]}, [0, 2, 4]),
+         {"declaration_date": ["2020-01-02", "2024-01-03", None, None, ""],
+          "ex_dividend_date": ["2024-02-01", "2024-02-01", *text, "2020-01-01"]}, [0, 2, 4]),
         ("raw/splits.parquet", {"execution_date": text}, [0]),
         ("raw/balance_sheets.parquet", {"filing_date": text, "period_end": text[:1] * 2}, [0]),
         ("clean/alt/gov/dod_pages.parquet", {"release_date": days}, [0]),
         ("clean/alt/gov/legislators.parquet", {"first": ["Zoe", "Al"]}, [0, 1]),
-        ("clean/alt/gov/vv_members.parquet", {"congress": [117, 118]}, [0]),
+        ("clean/alt/gov/vv_members.parquet", {"congress": [118, 119]}, [0]),
         ("clean/alt/patents/wipo_fields.parquet",
-         {"patent_id": ["11212951", "11212952", "D939805", "D939806"]}, [0, 2]),
+         {"patent_id": ["11856880", "11856881", "D1009401", "D1009402"]}, [0, 2]),
         ("clean/sec/stakes_persons.parquet",
-         {"accn": ["0000950123-21-000001", "0000950123-22-000001", "0000950123-98-000001"]}, [0, 2]),
-        ("clean/alt/bea/io_use.parquet", {"year": [2021, 2022]}, [0]),
+         {"accn": ["0000950123-23-000001", "0000950123-24-000001", "0000950123-98-000001"]}, [0, 2]),
+        ("clean/alt/bea/io_use.parquet", {"year": [2023, 2024]}, [0]),
         ("clean/ticker_map.parquet", {"start_date": days, "end_date": days[1:] * 2}, [0]),
         ("clean/sec/filings.parquet", {"accepted": days, "filed": days}, [0]),
     ):  # fmt: skip
