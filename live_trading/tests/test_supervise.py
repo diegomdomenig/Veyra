@@ -36,13 +36,19 @@ def d(monkeypatch, tmp_path):
 
     d = Day()
     d.extras, d.extra_code, d.next = [], 0, None
+    d.texts, d.texts_code = [], 0
     d.codes, d.builds, d.said, d.loud, d.runs, d.built, d.killed, d.versions = [0], [(60, 0)], [], [], [], [], [], []
 
     class Popen:
         def __init__(self, cmd, env, **k):
             self.norms, self.returncode = "veyra_live.norms" in cmd, None
             self.extra = next((x for x in S.EXTRAS if x[1] in cmd), None)
-            if self.extra:
+            self.texts = "veyra_live.newstext" in cmd
+            if self.texts:
+                d.texts.append(d.at)
+                if isinstance(d.texts_code, Exception):
+                    raise d.texts_code
+            elif self.extra:
                 d.extras.append((d.at, self.extra[0]))
             elif self.norms:
                 d.versions.append(env.get("PYTHONPATH"))
@@ -51,6 +57,10 @@ def d(monkeypatch, tmp_path):
                 self.returncode = d.codes.pop(0)
 
         def wait(self, timeout):
+            if self.texts:
+                if d.texts_code is None:
+                    raise S.subprocess.TimeoutExpired("texts", timeout)
+                return d.texts_code
             if self.extra:
                 d.at += 300
                 self.returncode = d.extra_code
@@ -285,6 +295,15 @@ def test_the_evening_builds_the_next_session(d):
     evening = [n for n, *_, at in S.EXTRAS if at >= S.EVENING]  # the trades of the day are there in the morning only
     assert [n for _, n in d.extras] == evening == ["links", "tables of the event trades"]
     assert d.extras[0][0] == hour(22, 20)  # EDGAR's index is there
+
+
+@pytest.mark.parametrize("code, said", [(0, ""), (1, "(1)"), (None, "too long"), (OSError("no memory"), "did not start")])
+def test_the_texts_of_the_news_are_read_beside_the_builds(d, code, said):
+    d.at, d.texts_code = hour(20, 35), code
+    assert S.prepare() == 0
+    assert d.texts == [hour(20, 35)] and d.built[0] == hour(20, 35) and len(d.extras) == 2  # nothing waited for them
+    assert len(d.said) == bool(said) and said in "".join(d.said) and not d.loud
+    assert len(d.killed) == (code is None)
 
 
 def test_links_and_tables_follow_the_norms_once(d):

@@ -231,6 +231,7 @@ class Session:
     def run(self) -> None:
         known = (self._ask(self.real.assets, "tradable stocks") or {}) if self.shadow else {}
         checked, hours = Clock(), sessions.Hours(self.real.sessions, self.cal[self.today])
+        self._texts("start")
         e = self.make(known)
         checked.asked.wait(10)
         awake(True)
@@ -249,6 +250,17 @@ class Session:
             hours.stop()
             e.rules.close()
             self._end(e)
+            self._texts("stop")
+
+    def _texts(self, what: str) -> None:
+        """Keep the text of the news from now on, or no more. No trade needs it, so it may fail."""
+        try:
+            from . import newstext
+
+            getattr(newstext, what)()
+        except Exception as e:  # noqa: BLE001
+            log.exception("news text")
+            alert(f"the texts of the news are not saved ({what}: {type(e).__name__}). Trades are not affected")
 
     def _part(self, e: Engine, what: str, f, *args):
         """One part of a round. Whatever is wrong with it, the others still run, above all the one that sells; the next round tries again."""

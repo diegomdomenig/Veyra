@@ -22,8 +22,8 @@ with EDGAR's daily index, which also closes a gap that the list leaves at its ol
 **An answer is not believed just because it came.** ``Health.doubts`` names a source whose answers look wrong: an earnings
 calendar that shrank, articles without tickers or channels, a list of 8-Ks that stands still.
 
-No text is kept: ``data/live/news/index.sqlite`` holds ids, times, tickers and what was derived, so that
-a restart still knows when something was first seen.
+``data/live/news/index.sqlite`` holds ids, times, tickers and what was derived, so that a restart still knows when something
+was first seen. No text is kept here: ``newstext.py`` does that, out of the same answers (``ANSWERS``).
 
     python -m veyra_live.news --since "2026-12-22 16:00" [--watch 30]
 """
@@ -80,6 +80,9 @@ FEWER, FROM = 0.05, 20  # an earnings calendar of at least 20 records that loses
 FEWER_FOR = timedelta(minutes=15)  # unless it stays so
 GONE = 3  # answers in a row without a record before it is believed to be gone
 LATELY = 20  # of so many articles that we know, an answer must have half
+# who else gets each answer with articles as it came, with the times when it was asked for, from which its articles were published, and
+# when it was here. Called in the feed's thread: must not wait, raise or change anything
+ANSWERS: list[Callable[[list[dict], datetime, datetime, datetime], None]] = []
 NEWEST, LEARN = 30, 100  # articles whose tickers and channels are compared with those of at least so many before
 
 
@@ -511,6 +514,8 @@ class NewsFeed:
         due = [a for a in known if frm <= a.at][-LATELY:]
         if len(due) >= 4 and sum(a.id not in ids for a in due) > len(due) / 2:  # a few can be withdrawn
             raise ValueError("the answer lacks articles that we have")
+        for take in ANSWERS:
+            take(raw, asked, frm, now())
         return asked, got
 
     def _earnings(self, new: bool) -> tuple[datetime, list[Release]]:

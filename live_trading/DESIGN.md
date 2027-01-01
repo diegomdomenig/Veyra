@@ -37,6 +37,7 @@ What a restart could not find again is in the journal. A restart at any minute g
 | File | Job |
 |---|---|
 | `edgar.py`, `news.py` | New Form 4 filings; articles, 8-Ks and results times |
+| `newstext.py` | Headline, summary and full text of every article and of each later version, with the time of first sight: `data/live/news/text.sqlite`, about 1 GB a year. In a thread of its own, out of the answers that `news.py` asks for anyway; no trade reads it. `known(at)` is for readers |
 | `feeds.py` | Runs both in threads; the loop sees the last complete picture and never waits |
 | `prices.py`, `market.py` | Massive's prices; one call for the opening, the whole market in one request |
 | `evening.py` | After-hours moves of the 300 largest names, for LL21 |
@@ -136,6 +137,7 @@ sender. `probe.py` tests the connection with one-share orders.
 | New York time | What | How long |
 |---|---|---|
 | from 20:30 the evening before | Norms, then links (`prepare`) | 5 min |
+| 20:35, every day | Texts of the news that no session saw, marked as not seen live (`newstext.py`; log in `data/live/news/text.log`). Each session's start does the same | seconds |
 | from 22:20 | Tables of the event trades; EDGAR's index of the day comes at about 22:10 | minutes; the first time 20 |
 | from 05:30 | Table of private investors. Massive publishes the day's trades, 2.7 GB, between midnight and 05:30 | under 10 min |
 | from 09:46, in the session | The scanner's picture of the market | 6 s after each minute |
@@ -162,6 +164,7 @@ Commands from `live_trading/`, with `../.venv-live/Scripts/python -m veyra_live 
 | `adopt` | After closing something by hand at the broker, or a merger: our book follows the broker. Refused while orders are open |
 | `release` | Undo `kill`; refuses while positions and book differ (then `adopt` first) |
 | `report --session D` | Write a session's page again |
+| `python -m veyra_live.newstext` | Any time: fill gaps in the texts of the news by hand. `--count` only says how many there are |
 | `python -m veyra_live.compare` | Our system against the paper account again, with all prices there are now: `--session D` until a day, `--since D` from a day on, `--out FOLDER`. The session does it by itself at its end: page and `lots.parquet` in `data/live/paper/compare/`, one line to the phone |
 | `python -m veyra_live.track` | In the evening: every session that is not final yet (the new one, the one before, gaps). `--session D`, `--since D` for past ones, `--force` at any hour. A failure of the evening job goes to the phone. `--task` registers it with Windows at 17:00 on weekdays ("Veyra track", log in `data/live/tracked/work/track.log`); done on 1 January 2027 |
 
