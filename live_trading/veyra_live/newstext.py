@@ -50,7 +50,7 @@ from typing import NamedTuple
 
 import polars as pl
 
-from . import alerts, news, prices
+from . import alerts, news, prices, sessions
 from .alerts import alert
 from .backup import LOW
 from .model import now
@@ -78,7 +78,8 @@ MARGIN = timedelta(minutes=15)  # the newest are left to the feed, which sees th
 PAGE = 1000  # articles in an answer, 4 MB
 RETRY = 600.0  # seconds between two tries of a catch-up,
 TRIES = 3  # of which the evening makes so many
-BUSY = (clock(9, 10), clock(9, 45)), (clock(15, 35), clock(16, 5))  # New York time: no catch-up then
+BUSY = clock(9, 10), clock(9, 45)  # New York time: no catch-up then,
+CLOSING = timedelta(minutes=25), timedelta(minutes=5)  # nor so long before and after the close
 
 _TABLES = """
 CREATE TABLE IF NOT EXISTS versions (
@@ -401,8 +402,10 @@ class Keeper(threading.Thread):
 
 
 def busy(at: datetime) -> bool:
+    """On a session of our own calendar; in a year that it does not know, on any weekday."""
     wall = at.astimezone(NY)
-    return wall.weekday() < 5 and any(a <= wall.time() < b for a, b in BUSY)
+    end = sessions.close(wall.date())
+    return end is not None and (BUSY[0] <= wall.time() < BUSY[1] or end - CLOSING[0] <= wall < end + CLOSING[1])
 
 
 def catch_up(path: Path = PATH, get: Callable[..., dict] = prices.get, over: threading.Event | None = None) -> tuple[int, int]:

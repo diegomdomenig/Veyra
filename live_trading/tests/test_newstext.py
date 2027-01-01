@@ -195,6 +195,37 @@ def test_an_old_article_found_when_everything_is_read_again_was_seen_live(w):
     assert seen(w, 4) == [(5, 0, True)]  # the looks between did not reach so far back
 
 
+def test_an_old_article_that_no_look_could_have_shown_for_long_was_not_seen_live(w, monkeypatch):
+    """The short answers go on, those with everything do not."""
+    monkeypatch.setattr(news, "WHOLE", timedelta(minutes=16))
+    go(w)
+    for _ in range(15):
+        go(w, raw(100 + len(w.articles), (w.now - DAY).total_seconds() / 60), minutes=1)
+    w.articles.append(raw(4, -300))
+    assert go(w, minutes=1) == ["4"]
+    assert seen(w, 4) == [(16, None, False)]
+
+
+def test_an_answer_says_what_was_there_when_it_was_asked_for(w, monkeypatch):
+    """Not when it came: what appeared on its way is not in it."""
+    fetch = w.fetch
+
+    def slow(path, params):
+        x = fetch(path, params)
+        if "news" in path:
+            w.now += timedelta(seconds=6)
+        return x
+
+    monkeypatch.setattr(w.feed, "_fetch", slow)
+    go(w, settle=False)
+    until(lambda: w.k._looks and not w.k._waiting)
+    w.articles.append(raw(3, 0.05))
+    w.now += timedelta(seconds=54)
+    w.feed.poll()
+    until(lambda: len(w.k._sights) == 3 and not w.k._waiting)
+    assert seen(w, 3) == [(pytest.approx(66 / 60), 0, True)]  # asked at 0 and 60 seconds, answered at 6 and 66
+
+
 def test_after_a_break_nothing_counts_as_seen_live(w):
     go(w)
     w.down = {"/benzinga/v2/news"}
@@ -442,6 +473,20 @@ def test_the_end_always_says_what_became_of_it(w, monkeypatch, caplog, how):
     hang.set()
 
 
+def test_the_end_writes_what_waits(w, monkeypatch):
+    go(w)
+    monkeypatch.setattr(T, "AGAIN", 1e6)
+    with monkeypatch.context() as m:
+        m.setattr(w.k._store, "add", lambda *a: 1 / 0)
+        go(w, raw(3, 0.5), minutes=1, settle=False)
+        until(lambda: w.k.failures)
+    go(w, raw(4, 1.5), minutes=1, settle=False)
+    until(lambda: len(w.k._waiting) >= 2)
+    assert not seen(w, 3)  # the next try would be much later
+    w.k.leave()
+    assert seen(w, 3) == [(1, 0, True)] and seen(w, 4) == [(2, 1, True)]
+
+
 def test_the_end_waits_for_a_moment_only(w, monkeypatch):
     go(w)
     hang = threading.Event()
@@ -536,7 +581,15 @@ def test_near_the_auctions_it_waits(w, m):
             w.now += timedelta(minutes=5)
 
     assert T.catch_up(w.path, m, Over()) == (2, 2) and len(waits) == 5
-    assert not T.busy(datetime(2026, 11, 14, 9, 20, tzinfo=news.NY))  # a Saturday
+
+
+@pytest.mark.parametrize("day, times", [
+    ((2026, 11, 10), {(9, 9): False, (9, 10): True, (9, 44): True, (9, 45): False, (12, 50): False, (15, 34): False, (15, 35): True,
+                      (16, 4): True, (16, 5): False}),
+    ((2026, 11, 27), {(9, 20): True, (12, 34): False, (12, 35): True, (13, 4): True, (13, 5): False, (15, 50): False}),  # closes at 13:00
+    ((2026, 11, 26), {(9, 20): False, (15, 50): False}), ((2026, 11, 14), {(9, 20): False, (15, 50): False})])  # fmt: skip
+def test_the_hours_that_belong_to_the_orders(day, times):
+    assert {t: T.busy(datetime(*day, *t, tzinfo=news.NY)) for t in times} == times
 
 
 def test_it_tries_until_it_gets_through(monkeypatch, tmp_path):
