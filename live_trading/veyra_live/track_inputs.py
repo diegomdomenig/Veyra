@@ -353,7 +353,8 @@ class Filed:
     TABLES = ("CREATE TABLE IF NOT EXISTS filings (accn TEXT, cik TEXT, form TEXT, at TEXT, items TEXT, buy TEXT, PRIMARY KEY (accn, cik))",
               "CREATE TABLE IF NOT EXISTS indexes (day TEXT, form TEXT, ciks TEXT, PRIMARY KEY (day, form))")  # fmt: skip
 
-    def __init__(self, folder: Path = WORK) -> None:
+    def __init__(self, folder: Path | None = None) -> None:
+        folder = folder or WORK
         folder.mkdir(parents=True, exist_ok=True)
         self._db = sqlite3.connect(folder / "filings.sqlite")
         for t in self.TABLES:

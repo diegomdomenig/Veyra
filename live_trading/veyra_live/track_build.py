@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import shutil
 import sys
 import threading
@@ -26,7 +27,8 @@ import polars as pl
 
 from .settings import LIVE, NY, research_keys
 
-WORK = LIVE / "tracked" / "work"
+TRACKED = Path(os.environ.get("VEYRA_TRACKED") or LIVE / "tracked")  # another folder for a trial: these builders are programs of their own
+WORK = TRACKED / "work"
 SHARED = ("norms/universe", "market/bars", "market/opens", "market/closes", "links/articles", "links/lists", "links/words", "links/reports",
           "pinned/index", "pinned/headers.parquet", "pinned/jumps.parquet", "flow/days")  # fmt: skip
 AT_ONCE = 4  # requests to Massive

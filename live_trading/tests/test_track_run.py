@@ -3,6 +3,9 @@ out by hand. Massive, the SEC and the phone are made up."""
 
 import contextlib
 import json
+import os
+import subprocess
+import sys
 from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 
@@ -375,6 +378,14 @@ def test_the_requests_of_the_builders_count(monkeypatch):
         for url in ("https://data.sec.gov/x", "https://www.sec.gov/y", "https://api.massive.com/z", "https://elsewhere.org/"):
             http.get(url)
     assert n == {"massive": 1, "sec": 2}
+
+
+def test_a_trial_in_another_folder_leaves_ours_alone(tmp_path):
+    """Also what the builders keep, which are programs of their own."""
+    env = os.environ | {"VEYRA_TRACKED": str(tmp_path)}
+    say = "from veyra_live import freeze, track as T, track_build as B, track_inputs as I; print(T.HERE, T.WORK, I.WORK, B.WORK, freeze.env(None)['VEYRA_TRACKED'])"
+    out = subprocess.run([sys.executable, "-c", say], env=env, cwd=I.HERE, capture_output=True, text=True, check=True).stdout.split()
+    assert out == [str(tmp_path), *[str(tmp_path / "work")] * 3, str(tmp_path)]
 
 
 def test_the_task_of_windows(tmp_path, monkeypatch):

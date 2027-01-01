@@ -33,6 +33,8 @@ missing. Until then every evening calculates it once more, but after 11:30 of th
 ``work/state`` has for each session how often that was, and which decisions its rows are of. A session whose decisions were never
 priced, because the run was stopped or failed, is priced by the next run, whichever sessions that is for.
 
+``VEYRA_TRACKED`` in the environment puts all of it, and what the builders keep, in another folder: for a trial.
+
 **When everything is there** (New York time, measured on 2026-12-31):
 
 - 16:15  the session's minutes, auctions, news and filings: a run at 16:59 found every decision that the program had made. EDGAR's lists of
@@ -67,11 +69,12 @@ from . import alerts, supervise
 from . import track_inputs as I
 from . import track_price as P
 from .sessions import close
-from .settings import ETFS, LIVE, NY, ROOT, secret
+from .settings import ETFS, NY, ROOT, secret
+from .track_build import TRACKED
 
 log = logging.getLogger(__name__)
 
-HERE = LIVE / "tracked"
+HERE = TRACKED
 WORK = I.WORK
 FIRST = date(2026, 9, 24)  # the first session, a holding time before the insiders' data of the backtest end; until 19 November only for the
 # insiders' alphas (``track_inputs.WHOLE``)
