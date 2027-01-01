@@ -72,7 +72,7 @@ def _price(args) -> tuple[str, str, pl.DataFrame, dict]:
     a, _ = ph.window(window)
     out, drops = [], {}
     for v in (1, -1):
-        r = r3.run(f.with_columns(side=pl.lit(v, pl.Int8)), spec, window, f"sentiment {when} {ex}", allow_cf=window == "cf")
+        r = r3.run(f.with_columns(side=pl.lit(v, pl.Int8)), spec, window, f"sentiment {when} {ex}", allow_cf=window != "ex")
         t = r.trades.select(KEEP)
         # cost of the hedge per unit of exposure, out of the all-one-way batch
         g = ["s", "e_t", "hedge"]
@@ -89,7 +89,7 @@ def sessions(window: str) -> np.ndarray:
 
 def priced(window: str, which: dict[str, pl.DataFrame], exits=None, tag: str = "main") -> dict:
     """{(when, exit): priced rows of both sides}, kept in ``sentiment/<window>/<tag>/``."""
-    E.open_window(window, window == "cf")
+    E.open_window(window, window != "ex")
     d = outdir(window) / tag
     d.mkdir(exist_ok=True)
     a, _ = ph.window(window)
