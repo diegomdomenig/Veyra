@@ -287,6 +287,8 @@ By year 19.7%, 27.2% and 9.0%; the second half of 2026 lost money. 5 bp more cos
 
 What failed is as telling. A rule with a t-statistic of 9 on 2012-2017 earned nothing afterwards, because the reason behind it had already been refuted. Pairs trading within the day, trades during earnings calls and the last half hour of index funds all faded. And waiting limit orders turned out to have been flattered by our own simulator: some fills rested on stray prints at which nobody could have traded. A stricter fill rule took most of their profit away, and every later rule with a waiting order is now checked that way.
 
+**Does a change in news sentiment predict returns? (2027-01-01)** No. A fixed word list scored every article on a company since 2010, and the newest article's tone was compared with the company's own recent average. On 2012-2021 (backtest, before costs, hedged) the tone itself was worth about 5 to 8 bp a trade, and the change added nothing for company stories. For analyst items a change looked strong, but it failed on 2022-2023. The tone itself held there (5.4 bp from the close to the next open, 1.6 after modelled costs), which is too little to trade alone. One by-product held: the first analyst item on a company in 60 sessions (28 bp on 2012-2021, 32 on 2022-2023, t 2.4, about three trades a day). It was one of about 2,000 combinations tried, so it is a lead and not a finding. Details: `docs/alpha_research/sentiment/`.
+
 ## 7. Strategies: combining alphas
 
 *History. These daily strategies were deleted on 2026-12-31, with their code, forecasts and reports (code and reports: git tag `daily-alphas-final`).*
