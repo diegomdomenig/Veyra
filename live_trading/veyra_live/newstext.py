@@ -453,15 +453,15 @@ def _catching(path: Path, over: threading.Event) -> None:
 # --------------------------------------------------------------------------- the session
 
 _keeper: Keeper | None = None
-_looked, _told = 0.0, False
+_looked, _bad, _told = 0.0, False, False
 
 
 def start() -> None:
     """From here on the feed's answers are kept, until ``stop``. Called by the session only, so that no test and no replay writes
     times that are not true. Nothing is opened or asked for in this thread."""
-    global _keeper, _looked, _told
+    global _keeper, _looked, _bad, _told
     if _keeper is None:
-        _looked, _told = time.monotonic(), False
+        _looked, _bad, _told = time.monotonic(), False, False
         _keeper = Keeper(PATH)
         _keeper.start()
         news.ANSWERS.append(_keeper.take)
@@ -469,12 +469,15 @@ def start() -> None:
 
 
 def check() -> None:
-    """Tell the owner, once a session, if the texts are not being saved. In each round of the session: mostly it does nothing."""
-    global _looked, _told
+    """Tell the owner, once a session, if the texts are not being saved. In each round of the session: mostly it does nothing.
+    Two looks in a row have to find it: after a sleep of the PC the thread seems to have stood still until it has had its turn."""
+    global _looked, _bad, _told
     if _keeper is None or _told or time.monotonic() - _looked < LOOK:
         return
     _looked = time.monotonic()
-    if why := _keeper.trouble():
+    before, why = _bad, _keeper.trouble()
+    _bad = bool(why)
+    if before and why:
         _told = True
         alert(f"the texts of the news are not saved ({why}). Trades are not affected", critical=False)
 

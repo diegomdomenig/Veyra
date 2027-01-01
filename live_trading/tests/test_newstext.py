@@ -398,6 +398,7 @@ def looked(w, monkeypatch):
     """The session's round looks every time."""
     monkeypatch.setattr(T, "_keeper", w.k)
     monkeypatch.setattr(T, "_looked", 0.0)
+    monkeypatch.setattr(T, "_bad", False)
     monkeypatch.setattr(T, "_told", False)
     monkeypatch.setattr(T, "LOOK", 0.0)
     monkeypatch.setattr(T, "check", check)
@@ -441,6 +442,23 @@ def test_the_owner_hears_once_of_a_write_that_never_returns(w, looked, monkeypat
 def test_the_owner_hears_once_of_a_dead_thread(w, looked):
     w.k.leave()
     told(w, "has ended")
+
+
+def test_a_sleep_of_the_pc_is_no_trouble(w, looked, monkeypatch):
+    """Right after it the thread has given no sign of life for long; a minute later it has."""
+    looks = iter(["stood still", "", "stood still", "", "stood still", "stood still"])
+    monkeypatch.setattr(w.k, "trouble", lambda: next(looks))
+    for _ in range(5):
+        T.check()
+    assert not w.said
+    T.check()  # the second look in a row: still told, after the sleeps before
+    assert len(w.said) == 1
+
+
+def test_the_thread_gives_signs_of_life_without_news(w, looked):
+    first = w.k._beat
+    until(lambda: w.k._beat > first)
+    assert w.k.trouble() == ""
 
 
 def test_a_look_a_minute_is_enough(w, looked, monkeypatch):
