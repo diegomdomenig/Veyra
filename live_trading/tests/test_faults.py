@@ -166,6 +166,7 @@ def test_the_hedge_stays_as_long_as_its_stock_cannot_leave(w):
 
 
 def test_an_exit_that_arrives_between_two_looks_is_sent_once(w):
+    w.auction()
     night(w)
     real, find, late = w.sim.submit, w.sim.find, []
 
@@ -197,6 +198,7 @@ def test_an_id_that_is_taken_is_never_called_rejected(monkeypatch):
 
 
 def test_a_suspended_order_is_not_replaced_while_it_can_come_back(w):
+    w.auction()
     night(w)
     w.run(ny(D, 15, 39), ny(D, 15, 44))
     k = next(k for k in w.sim.all if "-close-AAA" in k)
@@ -239,6 +241,7 @@ def test_yesterdays_orders_are_not_sent_today(w):
 
 
 def test_yesterdays_unsent_exit_leaves_in_the_morning(w):
+    w.auction()
     night(w)
     real = w.sim.submit
 
@@ -470,6 +473,7 @@ def test_a_loop_that_lags_the_clock_does_not_miss_the_auction(w):
 
 
 def test_a_stock_that_leaves_after_the_closing_orders_takes_its_hedge_along(w):
+    w.auction()
     w.trades += [trade(), trade("BBB")]
     day(w, D, (9, 20), (9, 40))
     assert w.held == {"AAA": 50, "BBB": 125, "XLF": -50}
@@ -489,6 +493,7 @@ def test_a_stray_share_on_the_wrong_side_does_not_block_the_hedge(w):
 
 
 def test_a_hedge_in_the_auction_is_taken_back_when_it_became_wrong(w):
+    w.auction()
     both_ways(w, D, D)
     # AAA is in the auction and 250 XLF with it, then BBB goes at the market
     refuse(w, lambda o: o.symbol == "BBB" and o.kind == CLOSE)
@@ -505,6 +510,7 @@ def test_a_trade_that_waits_for_a_price_until_the_close_is_written_down(w):
 
 
 def test_a_journal_that_cannot_be_written_does_not_keep_us_in(w):
+    w.auction()
     night(w)
     w.e.j.db.execute("pragma query_only=on")  # as with a full disk: reading works
     w.run(ny(D, 15, 39), ny(D, 15, 45))
@@ -524,6 +530,7 @@ def test_kill_reaches_the_broker_without_its_file(w, monkeypatch, tmp_path):
 
 def test_an_etf_at_zero_with_an_order_in_the_auction_is_looked_at(w):
     """Long and short cancel out in XLF; the short leaves at the market, after the hedge went into the auction."""
+    w.auction()
     both_ways(w, D, D, q=1250)
     assert "XLF" not in w.held
     refuse(w, lambda o: o.symbol == "BBB" and o.kind == CLOSE)
@@ -543,6 +550,7 @@ def test_the_hedge_of_a_halted_stock_stays_until_it_leaves(w):
 
 
 def test_a_stock_left_over_by_the_auction_is_hedged_again(w):
+    w.auction()
     night(w)
     w.run(ny(D, 15, 39), ny(D, 15, 55))
     (k,) = [k for k in w.sim.all if "-close-AAA" in k]
@@ -1126,6 +1134,7 @@ def test_a_hedge_that_changes_sides_at_the_close(strict):
 
 def test_a_closing_entry_that_an_exit_in_the_auction_shuts_out_is_told(strict):
     w = strict
+    w.auction()
     w.trades = [trade(side=-1), trade(name="S", side=-1, entry="close", t=370, exits=NEXT_OPEN)]
     w.known_from, w.waits = {w.trades[1].id: ny(D, 15, 45)}, {"FI-13": "filings"}
     w.engine()

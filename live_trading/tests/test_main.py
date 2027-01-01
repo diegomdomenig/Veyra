@@ -295,6 +295,7 @@ def test_a_second_one_does_not_start(w, monkeypatch):
 
 def test_a_start_after_the_close_still_settles_the_day(w):
     """It stopped at 15:59: the fills of the closing auction are not in the journal yet."""
+    w.auction()
     w.trades = [trade()]
     w.engine(D)
     w.run(ny(D, 9, 20), ny(D, 9, 40))

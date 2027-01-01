@@ -35,7 +35,7 @@ def test_in_at_the_open_and_out_at_the_close(w, restart):
     w.run(ny(D, 9, 30), ny(D, 10, 0), restart=restart)
     assert w.held == {"AAA": 50, "XLF": -25}
     w.run(ny(D, 15, 30), ny(D, 15, 59), restart=restart)
-    assert [o["kind"] for o in w.journal.orders(D)][2:] == [CLOSE, w.hedge_kind]
+    assert [o["kind"] for o in w.journal.orders(D)][2:] == [w.exit_kind, w.hedge_kind]
     w.run(ny(D, 16, 0), ny(D, 16, 5), restart=restart)
     assert w.held == {} and w.journal.lots() == [] and w.said == []
 
@@ -192,6 +192,7 @@ def test_the_same_side_makes_one_order(w):
 def test_opposite_trades_meet_inside_our_book(w):
     w.trades = [trade(name="T"), trade(name="U", side=-1, exits=(Exit("Y", 1.0, 1),))]
     w.weight = {"Y": 0.4}
+    w.auction()
     w.day()
     real = [o for o in w.journal.orders(D) if o["symbol"] == "AAA" and o["purpose"] != CROSS]
     # through zero in two orders, the first at the market so that the second still makes the auction
@@ -242,11 +243,12 @@ def test_a_refused_opening_order_is_bought_after_the_open(w, monkeypatch):
     w.trades = [trade()]
     w.day()
     assert w.held == {} and w.journal.lots() == []
-    assert [o["kind"] for o in w.journal.orders(D) if o["filled"] and o["symbol"] == "AAA"] == [MARKET, CLOSE]
+    assert [o["kind"] for o in w.journal.orders(D) if o["filled"] and o["symbol"] == "AAA"] == [MARKET, w.exit_kind]
 
 
 @pytest.mark.parametrize("until", [None, ny(D, 15, 44, 30)])
 def test_a_refused_closing_order_is_tried_again_and_goes_to_the_market_at_the_end(w, monkeypatch, until):
+    w.auction()
     refuse(w, monkeypatch, {CLOSE}, until)
     w.trades = [trade()]
     w.day()
@@ -349,7 +351,7 @@ def test_getting_out_works_on_the_last_known_positions(w, monkeypatch):
     monkeypatch.setattr(w.sim, "positions", down)
     w.run(ny(D, 15, 40), ny(D, 15, 59))
     out = {(s.symbol, s.kind) for s in w.sim.all.values() if s.submitted >= ny(D, 15, 40).isoformat()}
-    assert out == {("AAA", CLOSE), ("XLF", w.hedge_kind)}
+    assert out == {("AAA", w.exit_kind), ("XLF", w.hedge_kind)}
 
 
 def test_nothing_new_while_the_broker_is_not_seen(w, monkeypatch):
@@ -700,6 +702,8 @@ class Rough:
 @pytest.mark.parametrize("seed", range(24))
 def test_random_trades_failures_and_restarts(tmp_path, seed, monkeypatch):
     w = World(monkeypatch, tmp_path, auctions=seed % 2 == 1)
+    if seed % 4 == 2:
+        w.auction()
     rng = random.Random(seed)
     bad = rng.choice([0.0, 0.0, 0.05, 0.2])
     exits = [(Exit("a", 1.0, 0),), (Exit("b", 1.0, 1),), (Exit("c", 0.5, 0), Exit("d", 0.5, 2)),

@@ -48,11 +48,13 @@ def capped(*a, **kw):
 
 class World:
     def __init__(self, monkeypatch, tmp_path, auctions=False):
-        """``auctions``: ETFs fill in the closing auction, as for real money; in the paper account they do not."""
-        times = replace(settings.TIMES, hedges_close=None if auctions else settings.Times.hedges_close)
-        for m in (engine, sim):
-            monkeypatch.setattr(m, "TIMES", times)
+        """``auctions``: what leaves at the close, and its hedge, goes through the auction, as for real money. Without it the times are
+        those of the paper account: stocks at limits from 15:50, ETFs at 15:57. :meth:`auction` sends the stocks there all the same."""
+        self._times = lambda **kw: [monkeypatch.setattr(m, "TIMES", replace(m.TIMES, **kw)) for m in (engine, sim)]
+        self._times(hedges_close=None if auctions else settings.Times.hedges_close)
         self.hedge_kind = CLOSE if auctions else MARKET
+        self.auction() if auctions else self._times(exits_auction=False)
+        self.exit_kind = self.hedge_kind
         self.at, self.trades, self.said, self.waits = ny(D, 9, 0), [], [], {}
         self.openings: dict[str, float] = {}  # first prices of the session, where they are not the price of now
         self.known_from: dict[str, datetime] = {}  # when the rules see a decision, if not at once
@@ -69,6 +71,11 @@ class World:
         self.path, self.px = tmp_path / "j.sqlite", dict(PX)
         self.sim = Sim(self.px.__getitem__, SESSIONS, lambda: self.at, known={s: Asset(s, True, True) for s in PX})
         self.journal, self.sizing, self.limits = Journal(self.path), SIZING, LIMITS
+
+    def auction(self):
+        """What leaves at the close goes into the auction: for the tests that are about its orders."""
+        self._times(exits_auction=True)
+        self.exit_kind = CLOSE
 
     # ---- the rules
     def _found(self, entry):

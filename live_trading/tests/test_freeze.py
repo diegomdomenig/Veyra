@@ -119,11 +119,13 @@ def test_a_build_from_the_kept_copy_finds_the_keys(monkeypatch, tmp_path, name):
 
     from veyra_live import settings
 
+    module = importlib.import_module(f"veyra_live.{name}")  # before the key is taken away: research reads the real ``.env`` when it is imported
     (tmp_path / ".env").write_text("MASSIVE_S3_ACCESS_KEY_ID=made-up\n", encoding="utf-8")
     monkeypatch.setattr(settings, "ROOT", tmp_path)
     monkeypatch.setenv("MASSIVE_S3_ACCESS_KEY_ID", "")  # so that it is put back afterwards
     monkeypatch.delenv("MASSIVE_S3_ACCESS_KEY_ID")
     monkeypatch.setattr("sys.argv", [name, "--session", "2020-01-02"])
     with pytest.raises(SystemExit, match="past sessions"):
-        importlib.import_module(f"veyra_live.{name}").main()
-    assert os.environ["MASSIVE_S3_ACCESS_KEY_ID"] == "made-up"
+        module.main()
+    found = os.environ["MASSIVE_S3_ACCESS_KEY_ID"] == "made-up"
+    assert found  # not the comparison itself: a failure would print the real key

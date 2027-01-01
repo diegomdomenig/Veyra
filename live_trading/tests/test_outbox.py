@@ -327,9 +327,12 @@ class Slow(Sim):
         return self._ask(super().submit, o, secs=self.secs)
 
 
+@pytest.mark.parametrize("auction", [False, True])
 @pytest.mark.parametrize("secs", [0.5, 6.0])
-def test_a_busy_day_with_a_slow_broker(monkeypatch, tmp_path, secs):
+def test_a_busy_day_with_a_slow_broker(monkeypatch, tmp_path, secs, auction):
     w = Fast(monkeypatch, tmp_path)
+    if auction:
+        w.auction()
     for m, k, v in ((guard, "AGAIN", 2.0), (guard, "MONEY_OLD", 30.0), (outbox, "AGAIN", 1.0)):
         monkeypatch.setattr(m, k, v / SPEED)
     w.sim = Slow(w.px.__getitem__, SESSIONS, lambda: w.at, known=w.sim.known, secs=secs)
@@ -352,7 +355,10 @@ def test_a_busy_day_with_a_slow_broker(monkeypatch, tmp_path, secs):
         goal = -sum(x.side * x.left * x.price / 100 for x in w.journal.lots() if x.hedge == etf)
         assert abs(book.get(etf, 0) - goal) <= 1
     w.go(ny(D, 15, 42, 50), ny(D, 15, 50))
-    assert {s.kind for s in w.sim.all.values() if not s.over} == {CLOSE}
+    assert {s.kind for s in w.sim.all.values() if not s.over} == ({CLOSE} if auction else set())
+    if not auction:
+        w.go(ny(D, 15, 50), ny(D, 15, 53))
+        assert set(w.held) <= {"XLF", "XLE"}  # all 50 stocks are out, the hedges wait for 15:57
     w.go(ny(D, 15, 56, 50), ny(D, 15, 59))  # the hedges at the market
     w.go(ny(D, 16, 1), ny(D, 16, 1, 30))
     assert w.held == {} and w.journal.lots() == []
