@@ -69,7 +69,6 @@ const crumbs = (name) => h("nav", { class: "crumbs", "aria-label": "Path" },
   I.view === "alpha" ? h("a", { href: "#intraday/alphas" }, "Alphas") : h("a", { href: "#intraday/strategies" }, "Strategies"), h("span", { "aria-hidden": "true" }, "›"), h("span", {}, name));
 const badge = (since) => h("span", { class: "pill tracked" }, "Tracked in paper since " + fmt.date(since));
 const bp = (v) => fmt.n(v, 1);
-const span = (a, b) => (a === b ? `of ${fmt.date(a)}` : `from ${fmt.date(a)} to ${fmt.date(b)}`);
 const usdOr = (v) => (v == null ? "–" : money(v));
 // rows sorted by a column, those without a value last
 const sorted = (rows, get, desc) => [...rows].sort((a, b) => {
@@ -85,16 +84,22 @@ function listHead(D) {
     h("p", {}, I.view === "alphas" ? "The alphas we are willing to trade. Click one for its page." : "Strategies built from the alphas. Click one for its page.")),
   segmented([["alphas", "Alphas"], ["strategies", "Strategies"]], I.view, (k) => go("#intraday/" + k), "Alphas or strategies")];
 }
-function trackNote(D) {
-  const since = D.tracked_since, parts = [];
-  parts.push(D.last < since ? `Our own results run to ${fmt.date(D.last)}, so nothing tracked is in them yet.` : `Our own results run to ${fmt.date(D.last)}.`);
-  parts.push(D.paper_last ? `Paper account: ${span(D.paper_first, D.paper_last)}.` : "The paper account's results appear after its first day has closed.");
-  return h("p", { class: "note" }, parts.join(" "));
+const inOrder = (xs) => (xs.length < 2 ? xs.join("") : xs.slice(0, -1).join(", ") + " and " + xs[xs.length - 1]);
+// which days the results hold, and which of them are missing or not whole
+function seamText(last, x) {
+  if (!x) return [];
+  const out = [`Computed up to ${fmt.date(last)}` + (x.backtest_to && x.backtest_to < last ? `: the full backtest to ${fmt.date(x.backtest_to)}, the days after it one by one by the same rules.` : ".")];
+  if (x.missing.length) out.push(`Not computed: ${inOrder(x.missing.map((r) => (r.n === 1 ? fmt.date(r.from) : `${fmt.date(r.from)} to ${fmt.date(r.to)} (${r.n} sessions)`)))}. No new trades are counted there, only what was already held.`);
+  for (const [why, days] of Object.entries(Object.groupBy(x.incomplete, (q) => q.why))) out.push(`Not complete on ${inOrder(days.map((q) => fmt.date(q.date)))}: ${why}${/[.!?]$/.test(why) ? "" : "."}`);
+  return out;
+}
+function trackNote(D, last = D.last) {
+  const text = last < D.tracked_since ? `Our own results run to ${fmt.date(last)}, so nothing tracked is in them yet.` : `Our own results run to ${fmt.date(last)}.`;
+  return h("p", { class: "note" }, text);
 }
 
 function alphaList(main, D) {
-  const P = I.span, bt = (k) => (a) => a.stats[P]?.[k] ?? null, tr = (k) => (a) => (dark(a) ? null : a.stats.tracked?.[k] ?? null);
-  const dark = (a) => a.data_until && a.data_until < a.tracked_since && !a.stats.tracked?.n; // no data since then: not the same as no trades
+  const P = I.span, bt = (k) => (a) => a.stats[P]?.[k] ?? null, tr = (k) => (a) => (a.stats.tracked?.days ? a.stats.tracked[k] ?? null : null); // without a session there is no result, not one of zero
   const by = Object.fromEntries(D.alphas.map((a) => [a.name, a]));
   const cols = [
     ["Alpha", (a) => a.name, (v) => h("div", {}, h("a", { class: "name", href: alphaHref(v), tabindex: -1 }, v), h("div", { class: "muted small wrap" }, by[v].title, by[v].missing ? h("span", { class: "error" }, " · not computed yet") : null)), "", true],
@@ -108,19 +113,20 @@ function alphaList(main, D) {
     ["Since", (a) => a.tracked_since, fmt.date, "From this day on its results are new to it"],
     ["Trades", tr("n"), fmt.int, "Trades of our own system since then"],
     ["Net, bp", tr("net"), bp, "Net profit of a trade since then, in basis points"],
-    ["Net profit", (a) => (a.stats.tracked?.days && !dark(a) ? a.stats.tracked.net_usd : null), money, "Our own system since then at Massive's prices, every trade at up to $25k"],
-    ["Paper account", (a) => a.paper?.paper ?? null, cents, `What the paper account made with it, before costs. It is an account of ${money(D.account)}, so its orders are much smaller than our own system's $25k`],
+    ["Net profit", tr("net_usd"), money, "Our own system since then at Massive's prices, every trade at up to $25k"],
     ["2012 to today", fixed((a) => sparkLine(a.spark)), null, "Cumulative net profit, blue; green since it is tracked in paper", true],
   ];
+  const late = D.alphas.filter((a) => !a.missing && a.last < D.last);
   const { j, desc } = I.sort, rows = sorted(D.alphas, cols[j][1], desc);
   const table = grid(cols, rows, { cls: "alphas", click: (a) => go(alphaHref(a.name)), by: I.sort, sort: (k) => { I.sort = { j: k, desc: I.sort.j === k ? !I.sort.desc : k > 0 }; render(); } });
-  table.querySelector("thead").prepend(h("tr", { class: "groups" }, h("th", {}), h("th", { colspan: 7 }, P === "before" ? "Whole backtest" : `Backtest, ${spanName(P)}`), h("th", { colspan: 5, class: "trk" }, "Tracked in paper"), h("th", {})));
+  table.querySelector("thead").prepend(h("tr", { class: "groups" }, h("th", {}), h("th", { colspan: 7 }, P === "before" ? "Whole backtest" : `Backtest, ${spanName(P)}`), h("th", { colspan: 4, class: "trk" }, "Tracked in paper"), h("th", {})));
   main.replaceChildren(h("div", { class: "page wide" }, ...listHead(D),
     h("div", { class: "card" },
       h("div", { class: "card-head" }, h("div", {}, h("h2", {}, `${D.alphas.length} alphas`), h("p", { class: "sub" }, "Each alpha traded on its own. Click a heading to sort.")),
         segmented(LIST_SPANS, P, (k) => { I.span = k; render(); }, "Backtest years")),
       table, trackNote(D),
-      h("p", { class: "note" }, `Net profit is our own system with up to $25k a trade. The paper account has ${money(D.account)}, so its dollars are much smaller; its page compares the two on the same trades. The insider alphas (EV110, EV110 3d, EV111) show "–" for our own system while their data is not out yet.`)),
+      h("p", { class: "note" }, "Net profit is what our own system makes with up to $25k a trade, at Massive's prices and after modelled costs; it can also come from trades that were entered before that day or are still open. A dash means that there is nothing to show yet."),
+      late.length ? h("p", { class: "note" }, `Not up to that day: ${inOrder(late.map((a) => `${a.name} (${fmt.date(a.last)})`))}.`) : null),
     trustNote()));
 }
 const trustNote = (more = "") => h("p", { class: "note" }, "The alphas were found on 2012-21, chosen on 2022-23, and seven of the first 22 were dropped after seeing 2024-26. So every backtest year helped to pick them; only what is tracked in paper is new to them." + more);
@@ -134,15 +140,13 @@ function strategyList(main, D) {
     ["Net a year", st("before", "ret_net"), (v) => fmt.pct(v), "Whole backtest, percent of capital"], ["Net Sharpe", st("before", "sr_net"), (v) => fmt.n(v), "Whole backtest"],
     ["Net a year", st("ho", "ret_net"), (v) => fmt.pct(v), "2024-26, percent of capital"], ["Net Sharpe", st("ho", "sr_net"), (v) => fmt.n(v), "2024-26"], ["Max drawdown", st("ho", "mdd"), (v) => fmt.pct(v), "2024-26, percent of capital"],
     ["Since", (a) => a.tracked_since, fmt.date],
-    ["Our system", (a) => (a.stats.tracked ? a.stats.tracked.sum_net * a.capital : null), (v) => part(v, D.strategies[0].capital), "Net profit since then at Massive's prices, in percent of its $1M"],
-    ["Paper account", (a) => paperTotal(a.account), (v) => part(v, D.account), `What the paper account made since its first day, before costs, in percent of its ${money(D.account)}`],
+    ["Net profit", (a) => (a.stats.tracked ? a.stats.tracked.sum_net * a.capital : null), (v) => part(v, D.strategies[0].capital), "Net profit since then at Massive's prices, in percent of its $1M"],
     ["2012 to today", (a) => sparkLine(a.spark), null, "Cumulative net profit, blue; green since it is tracked in paper", true],
   ];
   const table = grid(cols, D.strategies, { cls: "alphas", click: (a) => go("#intraday/strategy/" + encodeURIComponent(a.key)) });
-  table.querySelector("thead").prepend(h("tr", { class: "groups" }, h("th", { colspan: 3 }), h("th", { colspan: 2 }, "Whole backtest"), h("th", { colspan: 3 }, "2024-26"), h("th", { colspan: 3, class: "trk" }, "Tracked in paper"), h("th", {})));
+  table.querySelector("thead").prepend(h("tr", { class: "groups" }, h("th", { colspan: 3 }), h("th", { colspan: 2 }, "Whole backtest"), h("th", { colspan: 3 }, "2024-26"), h("th", { colspan: 2, class: "trk" }, "Tracked in paper"), h("th", {})));
   main.replaceChildren(h("div", { class: "page wide" }, ...listHead(D),
-    h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, D.strategies.length === 1 ? "1 strategy" : `${D.strategies.length} strategies`)), table, trackNote(D),
-      h("p", { class: "note" }, `Our own system runs on ${money(D.strategies[0]?.capital)}, the paper account on ${money(D.account)}: compare the percentages, not the dollars.`)), trustNote()));
+    h("div", { class: "card" }, h("div", { class: "card-head" }, h("h2", {}, D.strategies.length === 1 ? "1 strategy" : `${D.strategies.length} strategies`)), table, trackNote(D, D.strategies.map((a) => a.last).filter(Boolean).sort()[0] || D.last)), trustNote()));
 }
 
 // --------------------------------------------------------------------------- what both pages share: the time since tracking began
@@ -164,31 +168,6 @@ function usualText(mean, sd, n, got, late) { // late: the average session of 202
   return `If the backtest's average and swings go on, ${n} session${n === 1 ? "" : "s"} should end between ${money(lo)} and ${money(hi)} in about 9 of 10 cases. ${where}` +
     (late != null && late < 0.9 * mean ? ` The years 2024-26 made less, ${money(late)} a session against ${money(mean)} over the whole backtest, so expect the lower part.` : "") + (n < ENOUGH ? " Too few sessions to judge it yet." : "");
 }
-// the whole paper account: its trades, also those without a comparison, and what belongs to no trade
-function paperTotal(p) {
-  if (!p) return null;
-  if (p.whole?.together != null) return p.whole.together;
-  return p.paper == null && p.unknown_paper == null ? null : (p.paper || 0) + (p.unknown_paper || 0);
-}
-function accountBox(p, size) {
-  if (!p || !p.n) return h("p", { class: "muted" }, "No trades of the paper account yet. They appear here after a trading day has closed.");
-  const b = (v) => (p.value && v != null ? `${fmt.n(v / p.value * 1e4, 0)} bp of the ${money(p.value)} our system would have put into stocks` : null), w = p.whole;
-  const some = (n, one, many) => (n ? [`${n} ${n === 1 ? one : many}`] : []);
-  const apart = [...some(p.open, "is still open, at the last price", "are still open, at the last price"), ...some(p.waiting, "is waiting for its moment and in no sum", "are waiting for their moment and in no sum"),
-    ...some(p.neither, "was not traded by our system either, because the auction did not reach the limit", "were not traded by our system either, because the auction did not reach the limit"),
-    ...some(p.unknown, "has no price to compare with and is in no sum", "have no price to compare with and are in no sum")];
-  return h("div", {}, h("div", { class: "kpis" },
-    kpi("Trades decided", fmt.int(p.n), "Orders the live program wanted to send"),
-    kpi("Got at least some shares", p.wanted ? `${fmt.int(p.filled)} of ${fmt.int(p.wanted)}` : "–", "Of the orders that our system would have traded, or that are not decided yet"),
-    kpi("Our system would have made", cents(p.model), "The same decisions and share numbers at Massive's prices, before costs"), kpi("The paper account made", cents(p.paper), b(p.paper)),
-    kpi("Difference", cents(p.difference), b(p.difference)), kpi("from entry prices", cents(p.entry)), kpi("from exit prices", cents(p.exit)),
-    kpi("from shares not filled", cents(p.shares)), kpi("from hedges", cents(p.hedge))),
-  h("p", { class: "note" }, `An account of ${money(size)}, so its orders are much smaller than those of our own system above. Here both columns use the paper account's share numbers. Decisions ${span(p.first, p.last)}, before costs.` +
-    (apart.length ? ` Of the ${fmt.int(p.n)} decisions, ${apart.join("; ")}.` : "") + (p.unknown_paper != null && p.unknown_paper !== 0 ? ` The paper account made ${cents(p.unknown_paper)} with the trades that can't be compared.` : "")),
-  w && w.together != null ? h("p", { class: "note" }, `The whole account made ${cents(w.together)}: its trades, the rest of the hedges (${cents(w.remainder)}, as they are bought in one order for all trades) and stray shares (${cents(w.stray)}).`) : null,
-  w && w.missed ? h("p", { class: "note" }, `${fmt.int(w.missed)} more decision${w.missed === 1 ? " was" : "s were"} missed or refused that the backtest would have traded, so this comparison is too kind to the paper account.`) : null);
-}
-
 // --------------------------------------------------------------------------- one alpha
 const minute = (t) => (t <= 0 ? "opening auction" : t >= 390 ? "closing auction" : `${Math.floor((570 + t) / 60)}:${String((570 + t) % 60).padStart(2, "0")}`);
 // when a trade was entered: t is the minute of the decision, and what was decided before 09:30 waits for the opening
@@ -197,8 +176,7 @@ const entered = (A, t) => (A.enters === "close" ? "closing auction" : A.enters =
 function alphaPage(main, A) {
   if (A.missing) {
     main.replaceChildren(h("div", { class: "page" }, crumbs(A.name), h("div", { class: "page-head" }, h("h1", {}, `${A.name}: ${A.title}`), h("p", { class: "desc" }, A.idea)),
-      h("div", { class: "card" }, h("h2", {}, "Not computed yet"), h("p", { class: "note" }, "This alpha is on the list, but its results on its own have not been computed: run `python -m veyra.research.intraday.alone` in open mode."),
-        h("h3", { class: "sub-head" }, "In the paper account"), accountBox(A.paper, 100000))));
+      h("div", { class: "card" }, h("h2", {}, "Not computed yet"), h("p", { class: "note" }, "This alpha is on the list, but its results on its own have not been computed: run `python -m veyra.research.intraday.alone` in open mode."))));
     return;
   }
   const st = A.stats, T = st.tracked || {}, B = st.before, since = A.tracked_since, dates = A.daily.date;
@@ -212,8 +190,7 @@ function alphaPage(main, A) {
     h("p", { class: "desc" }, A.idea));
   const rules = h("div", { class: "card" }, h("h2", {}, "How it trades"),
     h("dl", { class: "rules" }, [["Signal", A.signal], ["Stocks", A.stocks], ["In", A.entry], ["Out", A.exit], ["Hedge", A.hedge], ["Data", A.data.join(", ")], ["Watch out", A.limits]]
-      .flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
-    h("p", { class: "note" }, "These are the backtest's rules. The paper account trades with price limits where it can, so it gets fewer shares; on its first day, 31 December 2026, some orders still went at the market."));
+      .flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])));
 
   // since tracking began
   const cells = [
@@ -222,19 +199,15 @@ function alphaPage(main, A) {
     ["Net profit", (r) => (r[1].days ? r[1].net_usd : null), money], ["Net a session", (r) => (r[1].days ? r[1].net_usd / r[1].days : null), money],
     ["Net Sharpe", (r) => r[1].sr_net, (v) => fmt.n(v), `Shown from ${ENOUGH} sessions on`]];
   const sd = (B.vol || 0) / Math.sqrt(252), mean = (B.net_year || 0) / 252, late = st.ho?.net_year == null ? null : st.ho.net_year / 252;
-  const blind = A.data_until && A.data_until < A.last; // its backtest data ends before the results do
-  const gap = blind ? `The data this alpha needs ends on ${fmt.date(A.data_until)}, so the backtest has no trades after that until the next set is out. Sessions without data count as days without a profit. The paper account does trade it.` : null;
-  const seen = blind && !T.n ? { days: T.days } : T; // no data is not a result of zero
   const W = A.without, side = (q) => `${fmt.int(q.n)} trades, gross ${bp(q.gross)} bp, ${money(q.net_usd)} net`;
   const tracked = h("div", { class: "card trackcard" }, h("div", { class: "card-head" }, h("div", {}, h("h2", {}, "Since we started tracking it in paper"),
     h("p", { class: "sub" }, `From ${fmt.date(since)}. Our own system on the alpha alone, at Massive's prices, beside its backtest.`))),
-    grid(cells, [["Backtest", B], ["Tracked in paper", seen]], { on: (r) => r[1] === seen }),
-    T.days ? h("div", {}, h("div", { id: "leg-a-new", style: "margin-top:16px" }), h("div", { id: "a-new" }), blind ? null : h("p", { class: "note" }, usualText(mean, sd, T.days, T.net_usd, late)),
+    grid(cells, [["Before that day", B], ["Tracked in paper", T]], { on: (r) => r[1] === T }),
+    T.days ? h("div", {}, h("div", { id: "leg-a-new", style: "margin-top:16px" }), h("div", { id: "a-new" }), h("p", { class: "note" }, usualText(mean, sd, T.days, T.net_usd, late)),
         T.carried ? h("p", { class: "note" }, `${T.carried === 1 ? "1 trade was" : T.carried + " trades were"} entered before that day and closed on it or later. What ${T.carried === 1 ? "it" : "they"} made since then is in the net profit but not in the number of trades.`) : null)
       : h("p", { class: "note" }, `Our own results are computed up to ${fmt.date(A.last)}, so there is nothing to show yet.`),
-    gap ? h("p", { class: "note" }, gap) : null,
-    h("h3", { class: "sub-head" }, "In the paper account"), accountBox(A.paper, A.account),
-    A.paper?.trades?.length ? paperTrades(A.paper.trades) : null);
+    T.open ? h("p", { class: "note" }, `${T.open === 1 ? "1 trade is" : T.open + " trades are"} still open, valued at the last close. ${T.open === 1 ? "It counts" : "They count"} in the net profit, and in the number of trades once closed.`) : null,
+    seamText(A.last, A.seam).map((x) => h("p", { class: "note" }, x)));
 
   const tiles = h("div", { class: "tiles" },
     tile("Net a trade", bp(P.net) + " bp", `gross ${bp(P.gross)}, cost ${bp(P.cost)}; median gross ${bp(P.median)}`),
@@ -314,19 +287,10 @@ function alphaPage(main, A) {
 
 function tradeTable(rows, since, A) {
   if (!rows.length) return h("p", { class: "muted" }, "No trades.");
-  return grid([["Stock", (r) => r.symbol, null, "", true], ["In", (r) => `${fmt.date(r.session)}, ${entered(A, r.t)}`, null, "", true], ["Out", (r) => `${fmt.date(r.exit)}, ${minute(r.x_t)}`, null, "", true],
+  return grid([["Stock", (r) => r.symbol, null, "", true], ["In", (r) => `${fmt.date(r.session)}, ${entered(A, r.t)}`, null, "", true], ["Out", (r) => r.open ? "still open" : `${fmt.date(r.exit)}, ${minute(r.x_t)}`, null, "", true],
     ["Side", (r) => (r.side > 0 ? "Long" : "Short"), null, "", true], ["Hedge", (r) => r.hedge, null, "", true], ["Size", (r) => r.usd, money],
     ["Gross, bp", (r) => r.gross, bp, "After the hedge"], ["Cost, bp", (r) => r.cost, bp], ["Net profit", (r) => r.net_usd, cents]], rows, { on: (r) => r.session >= since });
 }
-function paperTrades(rows) {
-  const px = (v) => (v == null ? "–" : fmt.n(v, 2));
-  const state = { open: "open", neither: "not traded by our system either", unknown: "no comparison" };
-  return h("details", { class: "more", open: rows.length <= 12 }, h("summary", {}, `The ${rows.length} latest trades of the paper account`),
-    grid([["Stock", (r) => r.symbol, null, "", true], ["Day", (r) => r.session, fmt.date, "", true], ["Side", (r) => (r.side > 0 ? "Long" : "Short"), null, "", true], ["Shares", (r) => `${r.filled ?? "–"} of ${r.wanted ?? "–"}`],
-      ["In, ours", (r) => r.model_entry, px, "At Massive's prices"], ["In, paper", (r) => r.paper_entry, px], ["Out, ours", (r) => r.model_exit, px], ["Out, paper", (r) => r.paper_exit, px],
-      ["Our system", (r) => r.model, cents], ["Paper", (r) => r.paper, cents], ["Difference", (r) => r.difference, cents], ["", (r) => [state[r.state], r.why].filter(Boolean).join(": "), (v) => h("span", { class: "muted wrap" }, v), "", true]], rows));
-}
-
 // --------------------------------------------------------------------------- one strategy
 function strategyPage(main, D) {
   const K = D.capital, st = D.sizings.find((x) => x.key === I.sizing) || D.sizings[0], since = D.tracked_since;
@@ -342,14 +306,13 @@ function strategyPage(main, D) {
   const net = st.daily.net.slice(t0), sum = net.reduce((a, v) => a + v, 0) * K, mean = B.ret_net / 252 * K, sd = B.vol / Math.sqrt(252) * K, late = st.stats.ho?.ret_net == null ? null : st.stats.ho.ret_net / 252 * K;
   const pr = (r, k) => (r[1] ? r[1][k] ?? null : null), pc = (v) => fmt.pct(v), first = Tr || { days: nT };
   const tracked = h("div", { class: "card trackcard" }, h("h2", {}, "Since we started tracking it in paper"),
-    h("p", { class: "sub" }, `From ${fmt.date(since)}. Our own system on ${money(K)} at Massive's prices, beside its backtest.`),
+    h("p", { class: "sub" }, `From ${fmt.date(since)}${nT ? " to " + fmt.date(D.last) : ""}. Our own system on ${money(K)} at Massive's prices, beside its backtest. ${lateText(D)}`),
     grid([["", (r) => r[0], null, "", true], ["Sessions", (r) => pr(r, "days"), fmt.int], ["Trades a day", (r) => pr(r, "trades"), fmt.int], ["Gross, bp", (r) => pr(r, "bp_gross"), bp, "Per dollar bought or shorted"], ["Cost, bp", (r) => pr(r, "bp_cost"), bp],
       ["Net, bp", (r) => pr(r, "bp_net"), bp], ["Days up", (r) => pr(r, "hit"), (v) => fmt.pct(v, 0)], ["Net profit", (r) => (r[1].sum_net == null ? null : r[1].sum_net * K), money],
       ["Net a session", (r) => (r[1].days ? r[1].sum_net * K / r[1].days : null), money], ["Best day", (r) => pr(r, "best"), (v) => money(v * K)], ["Worst day", (r) => pr(r, "worst"), (v) => money(v * K)], ["Max drawdown", (r) => pr(r, "mdd"), pc],
       ["Net Sharpe", (r) => (r[1].days >= ENOUGH ? pr(r, "sr_net") : null), (v) => fmt.n(v), `Shown from ${ENOUGH} sessions on`]], [["Backtest", B], ["Tracked in paper", first]], { on: (r) => r[1] === first }),
     nT ? h("div", {}, h("div", { id: "leg-s-new", style: "margin-top:16px" }), h("div", { id: "s-new" }), h("p", { class: "note" }, usualText(mean, sd, nT, sum, late)))
-      : h("p", { class: "note" }, `Our own results are computed up to ${fmt.date(D.last)}, so there is nothing to show yet.`),
-    h("h3", { class: "sub-head" }, "In the paper account"), accountBox(D.account, D.size));
+      : h("p", { class: "note" }, `Our own results are computed up to ${fmt.date(D.last)}, so there is nothing to show yet.`));
 
   const few = P.days < ENOUGH;
   const tiles = h("div", { class: "tiles" },
@@ -388,7 +351,7 @@ function strategyPage(main, D) {
     card("Long and short trades", "Cumulative gross profit, each trade after its hedge.", "s-legs"),
     strategyCosts(D, st),
     h("div", { class: "card" }, h("h2", {}, "How alike the alphas are"), h("p", { class: "sub" }, "Correlation of their daily net profit in the strategy, 2012-21. Near zero means they win and lose on different days."), h("div", { id: "s-corr", style: "overflow-x:auto" })),
-    strategyNotes()));
+    strategyNotes(D)));
 
   const dates = x.date, opt = { since }, has = nT > 0 && i1 > t0;
   const draw = (id, ser, o = {}, trk = false) => { if (ser.length > 1 || trk) $("#leg-" + id).replaceChildren(legend(ser, trk)); lines($("#" + id), dates, ser, { ...opt, ...o }); };
@@ -426,7 +389,7 @@ function strategyAlphas(D, st, R, P) {
     ["Cost", (r) => r[q].cost, bp, "Modelled cost, basis points per dollar traded"], ["Weight now", (r) => (r.weights ? r.weights[r.weights.length - 1] : null), (v) => fmt.n(v), "Multiplier on the position size this quarter; 1 is neutral, 0.5 to 2 is possible"],
     ["Order", (r) => r[q].size, money, "Average dollars a trade in this strategy"], ["Net a year", (r) => (r[q].ret == null ? null : r[q].ret * K), money, "Net profit a year in this strategy"],
     ["Share", (r) => (tot > 0 ? r[q].ret / tot : null), (v) => fmt.pct(v, 0), "Part of the strategy's net profit"], ["Net Sharpe", (r) => r[q].sharpe, (v) => fmt.n(v), "Of its daily net profit in this strategy"],
-    ["Tracked", (r) => (D.last >= D.tracked_since ? r.tracked * K : null), money, "Net profit in this strategy since tracking began"]];
+    ["Tracked", (r) => (D.last >= D.tracked_since && !D.late[r.trade] ? r.tracked * K : null), money, "Net profit in this strategy since tracking began"]];
   const { j, desc } = I.srt, rows = sorted(st.alphas, cols[j][1], desc);
   return h("div", { class: "card" }, h("h2", {}, `Its ${st.alphas.length} alphas`),
     h("p", { class: "sub" }, `The three edges are before costs with every trade at full size; the other columns are what the alpha does in this strategy, ${q === "all" ? "all years" : spanName(q)}. Click a row for the alpha's page.`),
@@ -452,10 +415,12 @@ function strategyCosts(D, st) {
     h("p", { class: "sub" }, "Volatility: $25k, but less in stocks that move more than 2% a day, down to $5k. Alpha weights: that size times 0.5 to 2, never over $25k, set each quarter half way between 1 and the best mean-variance mix of the last two years. Equal dollars: $25k each. Most of the money enters in auctions, whose real cost only live orders can show."), table);
 }
 
-function strategyNotes() {
+// the alphas whose data come late: nothing of them is in the strategy's last months
+const lateText = (D) => { const k = Object.keys(D.late); return k.length ? `${inOrder(k)} ${k.length === 1 ? "has" : "have"} no trades in this strategy after ${fmt.date(Object.values(D.late).sort()[0])}, until the next set of their data is out; their own pages go on.` : ""; };
+function strategyNotes(D) {
   const li = (b, t) => h("li", {}, h("b", {}, b + " "), t);
   return h("div", { class: "card" }, h("h2", {}, "Definitions"), h("ul", { class: "defs" },
-    li("How far to trust it.", "The alphas were found on 2012-21 and chosen on 2022-23. Seven of the first 22 were removed after looking at 2024-26, so no backtest year is an untouched test. The insider alphas (EV110, EV110 3d, EV111) have no backtest trades after 1 October 2026 until the next set of insider data is out."),
+    li("How far to trust it.", "The alphas were found on 2012-21 and chosen on 2022-23. Seven of the first 22 were removed after looking at 2024-26, so no backtest year is an untouched test. " + lateText(D)),
     li("Turnover.", "Dollars of stock entered plus dollars closed that day, over the capital. 200% means the whole capital was put to work and taken out again."),
     li("Trades.", "One alpha entering one stock. Two alphas in the same stock are two trades and one stock."),
     li("Alpha weights", "were chosen after their 2024-26 result was known. Until 2014 there are not two years of history, so every weight is 1. The gain over plain volatility sizing is small and may be luck."),

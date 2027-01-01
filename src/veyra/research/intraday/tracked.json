@@ -1,6 +1,5 @@
 {
  "tracked_since": "2026-12-24",
- "account": 100000,
  "alphas": [
   {
    "name": "LL25",
@@ -64,7 +63,7 @@
     "SEC insider forms (Form 4)",
     "Pre-market prices"
    ],
-   "limits": "The SEC publishes the insider data used in the backtest once a quarter: it ends on 30 September 2026, so there are no backtest trades after 1 October 2026 until the next set is out. Few purchases just before results, when insiders may not trade. Needs the opening auction price.",
+   "limits": "The SEC publishes the insider data used in the backtest once a quarter: it ends on 30 September 2026. From then on the trades come from the filings themselves, read one by one. Few purchases just before results, when insiders may not trade. Needs the opening auction price.",
    "created": "2026-12-20",
    "round": "Round 3",
    "idea_id": "EV111",

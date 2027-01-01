@@ -69,7 +69,9 @@ function timeTicks(dates, pw) {
   const at = [];
   dates.forEach((d, i) => { if (!i || key(d) !== key(dates[i - 1])) at.push(i); });
   const every = Math.max(1, Math.ceil(at.length / Math.max(1, pw / 54)));
-  return at.filter((_, k) => k % every === 0).map((i) => [i, label(dates[i])]);
+  const kept = at.filter((_, k) => k % every === 0), room = (i, j) => ((j - i) / Math.max(1, span - 1)) * pw >= 46;
+  if (span <= 45 && !kept.includes(span - 1)) kept.push(span - 1); // the newest day
+  return kept.filter((i, k) => k === kept.length - 1 || room(i, kept[k + 1])).map((i) => [i, label(dates[i])]); // a label too near the next one gives way
 }
 
 // time series on one axis, crosshair and tooltip on every series. o.since: the first tracked day; from there a series with ``track`` is green
@@ -102,7 +104,8 @@ function lines(host, dates, series, o = {}) {
   }
   if (lo < 0 && hi > 0) svg.append(s("line", { class: "axis", x1: m.l, x2: W - m.r, y1: Y(0), y2: Y(0) }));
   for (const [i, t] of timeTicks(dates, pw)) {
-    if (X(i) <= W - m.r - 14 || n < 3) svg.append(svgText(Math.max(m.l + 12, X(i)), H - 8, t, { "text-anchor": "middle" }));
+    const end = i === n - 1 && n > 2 && n <= 45;
+    if (X(i) <= W - m.r - 14 || n < 3 || end) svg.append(svgText(end ? W - 2 : Math.max(m.l + 12, X(i)), H - 8, t, { "text-anchor": end ? "end" : "middle" }));
   }
   const stroke = (ser, a, b, color) => { // the sessions a to b
     let d = "", pen = false;
