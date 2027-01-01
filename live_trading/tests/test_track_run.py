@@ -277,7 +277,7 @@ def test_a_run_stopped_between_the_two_files_is_repaired(w, monkeypatch):
     w.now = moment(DAYS[1])
     T.update([])  # asked for nothing, it finds them itself
     t, d, s = w.read()
-    assert t.height == 2 and d.height == 30 and s["missing"] == [] and all(T.priced(d) for d in DAYS[:2])
+    assert t.height == 2 and d.height == 2 * len(P.SPECS) and s["missing"] == [] and all(T.priced(d) for d in DAYS[:2])
     assert d["gross"].sum() == pytest.approx((t["gross"] * t["usd"]).sum())
 
 
