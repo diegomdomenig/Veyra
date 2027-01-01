@@ -34,7 +34,7 @@ So far the platform has:
 | Reset to top 2,000 (2026-12-16) | Universe built; data being extended to the new names; four-part code review merged (look-ahead and cache fixes, about 850 tests passing) |
 | Data fixes and rebuild 3 (2026-12-19) | **Done**: identity and point-in-time company fixes, a spinoff review, and research caches rebuilt for 2012-2023 |
 | Strategy 1 on the top 2,000 (2026-12-20) | **Done**: alphas as model features (equal weight, ridge, XGBoost, LightGBM), searched in-sample, frozen, run once on 2024-2026: net Sharpe 0.28-0.37 (see §7) |
-| Live trading | **None.** All results are backtests. A program trades the intraday strategy on a paper account since 2026-12-31 |
+| Live trading | **None.** All results are backtests. A program trades the intraday strategy on a paper account since 2026-12-31, as a test of the machinery. Separately, an evening job calculates what each of the 15 intraday alphas would have made that day by the backtest's rules and prices, so that its graph goes on day by day |
 
 ## 3. How the project was built
 

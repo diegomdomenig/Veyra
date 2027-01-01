@@ -44,7 +44,7 @@ priced, because the run was stopped or failed, is priced by the next run, whiche
 
 So one run in the evening tells the result, and the run of the next evening corrects it. ``--task`` starts it at 17:00. At that hour the program that trades has finished, and its evening work (20:15 to 22:50) has not begun. A session takes 1 to 2
 minutes, one to two more if the program was off that morning, and 3 to 4 more if it has not read the insiders' filings.
-No session is begun from 20:05 to 22:50, nor while the market is open: what is left is for the next evening.
+No session is begun from 19:50 to 22:50, nor while the market is open: what is left is for the next evening.
 """
 
 from __future__ import annotations
@@ -85,7 +85,7 @@ SILENT = "VEYRA_NO_ALERTS"  # set in the environment, no run tells anybody anyth
 TRIES = 5  # evenings on which a session is calculated again that could have been final and is not
 SETTLED = timedelta(minutes=15)  # after the close: then its last prices are there
 SHUT_FROM = clock(9)  # until ``SETTLED`` after the close the PC belongs to the program that trades,
-PREPARING = clock(20, 5), clock(22, 50)  # and here too
+PREPARING = clock(19, 50), clock(22, 50)  # and here too
 c = pl.col
 
 
@@ -104,8 +104,18 @@ def decide(day: date, insiders: bool, again: bool) -> None:
     keep_prices(day, table, bars)
     decisions, lacks = decide(facts)
     x = frame(facts, [d for d in decisions if d.trade not in lacks])
-    I._write(x, _file("decisions", day), made_at=datetime.now(NY).isoformat(timespec="seconds"), lacks=json.dumps(lacks))
+    keep(day, x, lacks)
     log.info("%s: %d decisions%s", day, len(decisions), "".join(f"; {a}: {why}" for a, why in lacks.items()))
+
+
+def keep(day: date, x: pl.DataFrame, why: Mapping[str, str]) -> None:
+    """Write the decisions ``x`` of ``day``. An alpha that is lacking now and was not before keeps its first decisions: ``kept``."""
+    path, why, kept = _file("decisions", day), dict(why), []
+    if path.exists() and (kept := sorted(set(why) - set(lacks(day)))):
+        log.warning("%s: the first decisions stay for %s", day, "; ".join(f"{a}: {why[a]}" for a in kept))
+        x = pl.concat([x, pl.read_parquet(path).filter(c("trade").is_in(kept)).select(x.columns)])
+        why = {a: w for a, w in why.items() if a not in kept}
+    I._write(x, path, made_at=datetime.now(NY).isoformat(timespec="seconds"), lacks=json.dumps(why), kept=json.dumps(kept))
 
 
 def keep_prices(day: date, table: pl.DataFrame, bars: pl.DataFrame) -> None:
@@ -163,7 +173,7 @@ def incomplete(day: date) -> dict[str, str]:
 def final(day: date) -> bool:
     """To calculate it again would change nothing."""
     f = WORK / "bars" / f"{day}.parquet"
-    return (done(day) and datetime.fromisoformat(made_at(day)) >= I.due(day) and f.exists() and pl.read_parquet_metadata(f).get("source") == "file"
+    return (done(day) and not json.loads(pl.read_parquet_metadata(_file("decisions", day)).get("kept", "[]")) and datetime.fromisoformat(made_at(day)) >= I.due(day) and f.exists() and pl.read_parquet_metadata(f).get("source") == "file"
             and not [a for a, why in incomplete(day).items() if why != I.OLDER])  # fmt: skip
 
 
@@ -332,6 +342,8 @@ def _update(every: list[date], changed: date) -> None:
     held = old.filter(c("open") | (c("x_session") >= changed))["session"].to_list()
     k = min([max(every.index(changed) - HELD, 0), *(every.index(d) for d in held if d in every)])
     odd = []
+    for q in every[k:]:
+        _note(q, half=True)  # a run that is stopped on the way leaves this behind, and the next one prices them all again
     for i in range(k, len(every), AT_ONCE):
         write = every[i : i + AT_ONCE]
         # what those before hold still counts on the first days; what the last ones hold is seen to its end if that is there
@@ -345,8 +357,6 @@ def _update(every: list[date], changed: date) -> None:
         d = d.join(none, on=["date", "trade"], how="anti").vstack(d.join(none, on=["date", "trade"], how="semi").filter(c("gross") != 0))
         t = pl.concat([_old("trades", P.TRADES).filter(~c("session").is_in(write)), t]).sort("session", "trade", "t", "security_id", "side")
         d = pl.concat([_old("daily", P.DAILY).filter(~c("date").is_in(write)), d]).sort("date", "trade")
-        for q in write:
-            _note(q, half=True)  # a run that is stopped between the two files leaves this behind, and the next one prices them again
         I._write(t, HERE / "trades.parquet")
         I._write(d, HERE / "daily.parquet")
         for q in write:
@@ -405,8 +415,10 @@ def tell(failed: Mapping[date, str], why: str = "") -> None:
         if days:
             kinds = sorted({failed[d].split(":")[0] for d in days})
             text.append(f"Paper tracking of the alphas: {', '.join(map(str, sorted(days)))}: {what} ({', '.join(kinds)}).")
+    over_ = sorted(d for d in failed if _state(d).get("tries", 0) >= TRIES)
+    text.append("The run of the next evening tries again" + (f", but not {', '.join(map(str, over_))} any more" if over_ else "") + ". Nothing that trades is touched by this.")
     alerts.start(lambda: secret("NTFY_TOPIC"))
-    alerts.alert("\n".join([*text, "The run of the next evening tries again. Nothing that trades is touched by this."]), critical=False)
+    alerts.alert("\n".join(text), critical=False)
 
 
 def _run(a: argparse.Namespace) -> tuple[dict[date, str], int]:
@@ -424,20 +436,22 @@ def _run(a: argparse.Namespace) -> tuple[dict[date, str], int]:
         if not days and not evening:
             print("no such session is over")
             return {}, 2
-        failed, good = {}, []
+        failed, good, tried = {}, [], []
         with I.polite():
             for k, d in enumerate(days):
                 if not a.force and (why := busy(datetime.now(NY))):
                     log.warning("%s: %s left for the next run", why, ", ".join(map(str, days[k:])))
                     break
                 if datetime.now(NY) >= I.due(d):
-                    _note(d, tries=_state(d).get("tries", 0) + 1)
+                    tried.append(d)
                 try:
                     decide(d, not a.no_insiders, a.again)
                     good.append(d)
                 except Exception as e:  # noqa: BLE001 - the other sessions are calculated all the same; this one stays missing, or as it was
                     log.exception("%s", d)
                     failed[d] = f"{type(e).__name__}: {e}"
+            for d in tried if good else ():  # a run that reached nothing at all, as in an outage, is no try
+                _note(d, tries=_state(d).get("tries", 0) + 1)
             stored = any((WORK / "decisions").glob("*.parquet"))
             try:
                 if stored:
@@ -472,7 +486,7 @@ def task() -> str:
     first = datetime.now(NY) + timedelta(hours=7)  # today if it is not 17:00 yet
     return f"""$ErrorActionPreference = 'Stop'
 $set = New-ScheduledTaskSettingsSet -StartWhenAvailable -WakeToRun -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
-  -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 4)
+  -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Hours 3)
 $at = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Monday,Tuesday,Wednesday,Thursday,Friday -At 17:00
 $at.StartBoundary = '{first:%Y-%m-%d}T17:00:00'  # without a zone: else it would be 18:00 in summer
 $do = New-ScheduledTaskAction -Execute '{python}' -Argument '-m veyra_live.track --log' -WorkingDirectory '{here}'
@@ -523,7 +537,7 @@ def main(argv: list[str] | None = None) -> int:
         failed, code, broke = {}, 1, str(e) if isinstance(e, SystemExit) else type(e).__name__
     finally:
         supervise.awake(False)
-    if evening and (failed or broke) and not a.no_alert and not os.environ.get(SILENT):
+    if evening and (failed or broke) and not a.no_alert and not os.environ.get(SILENT) and not os.environ.get("VEYRA_TRACKED"):
         tell(failed, broke)
     return code
 

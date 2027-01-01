@@ -75,7 +75,7 @@ def w(tmp_path, monkeypatch):
         I._write(b, tmp_path / "work" / "bars" / f"{d}.parquet", names=json.dumps(list(CLOSE)), source=x.source)
         I._write(x.rows.filter(c("date") == d, ~c("security_id").is_in([i for i in x.left if d > DAYS[3]])).drop("close"), T._file("rows", d))
         T.keep_sums(d, b)
-        I._write(x.says.get(d, frame()), T._file("decisions", d), made_at=T.datetime.now(NY).isoformat(), lacks=json.dumps(x.lacks.get(d, {})))
+        T.keep(d, x.says.get(d, frame()), x.lacks.get(d, {}))
 
     def evening(day, *args, at=(17, 0)):
         x.now, x.ran = moment(day, *at), []
@@ -172,7 +172,7 @@ def test_a_session_that_goes_on_is_not_calculated(w):
 
 
 @pytest.mark.parametrize(("day", "clock", "free"), [(DAYS[1], (8, 59), True), (DAYS[1], (9, 0), False), (DAYS[1], (16, 15), False), (DAYS[1], (16, 16), True),
-                                                    (DAYS[1], (20, 4), True), (DAYS[1], (20, 5), False), (DAYS[1], (22, 49), False), (DAYS[1], (22, 50), True),
+                                                    (DAYS[1], (19, 49), True), (DAYS[1], (19, 50), False), (DAYS[1], (22, 49), False), (DAYS[1], (22, 50), True),
                                                     (date(2026, 12, 25), (12, 0), True), (date(2026, 12, 24), (14, 0), True)])  # fmt: skip
 def test_when_it_may_run(w, day, clock, free):
     assert (T.busy(moment(day, *clock)) == "") == free
@@ -184,14 +184,14 @@ def test_it_does_not_run_beside_the_program_that_trades(w):
     assert w.evening(DAYS[0], "--force", at=(20, 30)) == 0 and w.ran == [DAYS[0]]
 
 
-def test_no_session_is_begun_after_2005(w):
+def test_no_session_is_begun_after_1950(w):
     w.evening(DAYS[0])
     w.fails = {DAYS[1], DAYS[2]}
     w.evening(DAYS[1])
     w.evening(DAYS[2])
     w.fails, w.takes = set(), timedelta(minutes=3)
-    assert w.evening(DAYS[3], at=(20, 0)) == 0
-    assert w.ran == [DAYS[2], DAYS[3]]  # the last two; the next would begin at 20:06
+    assert w.evening(DAYS[3], at=(19, 45)) == 0
+    assert w.ran == [DAYS[2], DAYS[3]]  # the last two; the next would begin at 19:51
     t, d, s = w.read()
     assert s["missing"] == [str(DAYS[1])] and set(d["date"]) == {DAYS[0], DAYS[2], DAYS[3]}  # what was decided is priced
     w.takes = timedelta(0)
@@ -199,7 +199,55 @@ def test_no_session_is_begun_after_2005(w):
     assert DAYS[1] in w.ran and w.read()[2]["missing"] == []
 
 
+def test_an_outage_uses_up_no_tries(w):
+    w.evening(DAYS[0])
+    w.fails = set(DAYS)
+    for d in DAYS[1:7]:
+        assert w.evening(d) == 1
+    w.fails = set()
+    assert w.evening(DAYS[7]) == 0 and w.read()[2]["missing"] == []
+
+
+def test_an_alpha_that_is_lacking_later_keeps_its_first_result(w):
+    w.says = {DAYS[0]: pl.concat([one("AAA", DAYS[0]), one("BBB", DAYS[0], "LW-01")])}
+    w.evening(DAYS[0])
+    w.says[DAYS[0]], w.lacks = one("AAA", DAYS[0], "LW-01"), {DAYS[0]: {"LL25": "the SEC is away"}}
+    w.evening(DAYS[1])
+    t, d, s = w.read()
+    assert sorted(t.select("trade", "security_id").iter_rows()) == [("LL25", "AAA"), ("LW-01", "AAA")]  # the other one is corrected
+    assert s["sessions"][str(DAYS[0])]["incomplete"] == {} and not s["sessions"][str(DAYS[0])]["final"]
+    w.says[DAYS[0]], w.lacks = one("BBB", DAYS[0]), {}
+    w.evening(DAYS[2])
+    t, _, s = w.read()
+    assert list(t.select("trade", "security_id").iter_rows()) == [("LL25", "BBB")] and s["sessions"][str(DAYS[0])]["final"]
+
+
 # ---- a run that breaks
+
+
+def test_a_run_stopped_after_the_first_stretch_is_repaired(w, monkeypatch):
+    monkeypatch.setattr(T, "AT_ONCE", 3)
+    w.says = {d: frame(("EV34", "AAA", d, 1, 30)) for d in DAYS[:8]}
+    for d in DAYS[:8]:
+        w.evening(d)
+    w.says[DAYS[2]], w.now = frame(("EV34", "BBB", DAYS[2], 1, 30)), moment(DAYS[8], 8)
+    w.decide(DAYS[2])
+    price, n = T.price, []
+
+    def stopped(*a):
+        n.append(a)
+        if len(n) == 2:
+            raise KeyboardInterrupt
+        return price(*a)
+
+    monkeypatch.setattr(T, "price", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        T.update([DAYS[2]])
+    monkeypatch.setattr(T, "price", price)
+    w.evening(DAYS[8])
+    w.evening(DAYS[9])
+    t, d, _ = w.read()
+    assert d["gross"].sum() == pytest.approx((t["gross"] * t["usd"]).sum(), abs=0.01)
 
 
 def test_sessions_that_were_decided_and_never_priced_are_priced_by_the_next_run(w):
@@ -318,7 +366,18 @@ def test_one_message_when_the_evening_job_fails(w, phone, monkeypatch):
     w.evening(DAYS[1], "--since", str(DAYS[0]))
     monkeypatch.setenv(T.SILENT, "1")
     w.evening(DAYS[1])
+    monkeypatch.delenv(T.SILENT)
+    monkeypatch.setenv("VEYRA_TRACKED", "a folder for a trial")
+    w.evening(DAYS[1])
     assert phone == []
+
+
+def test_the_last_try_is_told(w, phone):
+    w.evening(DAYS[0])
+    w.fails = {DAYS[0]}
+    for d in DAYS[1:7]:
+        w.evening(d)
+    assert len(phone) == T.TRIES and all("any more" not in text for text, _ in phone[:-1]) and "but not 2026-12-22 any more" in phone[-1][0]
 
 
 def test_a_message_when_the_run_breaks_or_the_prices_do(w, phone, monkeypatch):
@@ -399,7 +458,7 @@ def test_the_task_of_windows(tmp_path, monkeypatch):
     monkeypatch.setattr(T.subprocess, "run", lambda args, **k: ran.append(args) or SimpleNamespace(returncode=0))
     assert T.main(["--task"]) == 0
     text = ran[0][-1]
-    assert "pythonw.exe' -Argument '-m veyra_live.track --log'" in text and "= '2026-12-31T17:00:00'" in text and "Monday,Tuesday,Wednesday,Thursday,Friday" in text
+    assert "-Hours 3)" in text and "pythonw.exe' -Argument '-m veyra_live.track --log'" in text and "= '2026-12-31T17:00:00'" in text and "Monday,Tuesday,Wednesday,Thursday,Friday" in text
     (tmp_path / ".git").write_text("gitdir: elsewhere")
     with pytest.raises(SystemExit, match="worktree"):
         T.main(["--task"])
