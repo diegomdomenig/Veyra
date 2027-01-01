@@ -78,7 +78,7 @@ def bench(threads: int):
     worker.LOOK = 0.2
     p, snap, fund = made_up()
     ctx = LabCtx(p, start_row=60, fund=fund, snapshot=snap)
-    ctx.stamps = ({(f := str(config.DATA_DIR / FUND)): guard.stamp(f)}, {})
+    ctx.stamps = ({(f := str(config.DATA_DIR / FUND)): guard.stamp(f)}, {}, {})
     return fast_eval.Engine(p, ctx, costs.model(p), "is", threads)
 
 
