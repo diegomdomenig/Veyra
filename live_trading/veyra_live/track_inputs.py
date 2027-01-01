@@ -100,9 +100,9 @@ class Count:
         self.massive, self.sec = 0, 0
         self._lock = threading.Lock()
 
-    def add(self, what: str) -> None:
+    def add(self, what: str, n: int = 1) -> None:
         with self._lock:
-            setattr(self, what, getattr(self, what) + 1)
+            setattr(self, what, getattr(self, what) + n)
 
 
 COUNT = Count()
@@ -135,6 +135,16 @@ def calendar(day: date, back: int = 400) -> list[date]:
     return [d for k in range(back, -1, -1) if cal.is_session(d := day - timedelta(days=k))]
 
 
+def due(day: date) -> datetime:
+    """From then on all that Massive has of ``day`` is final."""
+    return datetime.combine(day + timedelta(days=1), N.FINAL, tzinfo=NY)
+
+
+def settled(path: Path, day: date) -> bool:
+    """The file was written when that was so."""
+    return path.exists() and datetime.fromtimestamp(path.stat().st_mtime, NY) >= due(day)
+
+
 def _write(x: pl.DataFrame, path: Path, **meta: str) -> None:
     N._write(x, path, meta or None)
 
@@ -157,6 +167,8 @@ def _run(env: dict[str, str], *args: str) -> dict[str, dict]:
         out = json.loads(p.stdout.strip().splitlines()[-1])
     except (IndexError, ValueError):
         raise NotReady(f"the builder of {args[0]} broke: {(p.stderr.strip().splitlines() or ['?'])[-1][:300]}") from None
+    for what, n in out.pop("requests", {}).items():
+        COUNT.add(what, n)
     for part, x in out.items():
         log.info("%s of %s: %s", part, args[1], x["said"])
     return out
@@ -261,13 +273,16 @@ def minutes(day: date, names: Iterable[Norm]) -> tuple[pl.DataFrame, set[str]]:
 
 
 def _kept(kind: str, day: date, schema: dict, ticker: dict[str, str], one: Callable[[str], tuple]) -> pl.DataFrame:
-    """A row for each name of ``ticker``, out of our file or asked for."""
+    """A row for each name of ``ticker``, out of our file or asked for. That there was no auction is kept only when the day is final: in the
+    evening it may not be on the tape yet."""
     path = WORK / kind / f"{day}.parquet"
+    whole = pl.all_horizontal(c(k).is_not_null() & c(k).is_not_nan() for k, t in schema.items() if t == pl.Float64)
     have = pl.read_parquet(path) if path.exists() else pl.DataFrame(schema=schema)
+    have = have if settled(path, day) else have.filter(whole)
     if todo := sorted(set(ticker) - set(have["security_id"])):
         got = px._each(lambda i: (i, *one(ticker[i])), todo)
         have = pl.concat([have, pl.DataFrame(list(got.values()), schema=schema, orient="row")])
-        _write(have, path)
+        _write(have if datetime.now(NY) >= due(day) else have.filter(whole), path)
     return have.filter(c("security_id").is_in(list(ticker)))
 
 

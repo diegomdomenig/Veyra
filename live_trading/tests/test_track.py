@@ -202,13 +202,13 @@ def folder(tmp_path, monkeypatch):
     monkeypatch.setattr(I, "daily", lambda d: {i: x[DAYS.index(d) + 1 if d in DAYS else 0] for i, x in CLOSE.items()})
     monkeypatch.setattr(T, "_actions", lambda d: ({}, {}))
 
-    def keep(day, x, lacks=None, rows_too=True):
-        I._write(bars.filter(c("date") == day), tmp_path / "work" / "bars" / f"{day}.parquet", names=json.dumps(list(CLOSE)))
+    def keep(day, x, lacks=None, rows_too=True, source="file"):
+        I._write(bars.filter(c("date") == day), tmp_path / "work" / "bars" / f"{day}.parquet", names=json.dumps(list(CLOSE)), source=source)
         if rows_too:
             I._write(rows.filter(c("date") == day).drop("close"), T._file("rows", day))
             T.keep_sums(day, bars.filter(c("date") == day))
         if x is not None:
-            I._write(x, T._file("decisions", day), made_at="2026-12-31T21:00:00-05:00", lacks=json.dumps(lacks or {}))
+            I._write(x, T._file("decisions", day), made_at=T.datetime.now(NY).isoformat(), lacks=json.dumps(lacks or {}))
 
     def read():
         return pl.read_parquet(tmp_path / "trades.parquet"), pl.read_parquet(tmp_path / "daily.parquet"), json.loads((tmp_path / "status.json").read_text("utf-8"))

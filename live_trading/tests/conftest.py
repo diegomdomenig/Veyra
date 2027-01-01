@@ -17,5 +17,6 @@ def silent(monkeypatch):
         raise RuntimeError("not in tests")
 
     monkeypatch.setattr(M, "secret", secret)
+    monkeypatch.setenv("VEYRA_NO_ALERTS", "1")  # ``track.py``
     # the end of a session asks Massive for the prices of its trades
     monkeypatch.setattr(compare, "summary", lambda *a, **k: secret("MASSIVE_API_KEY"))

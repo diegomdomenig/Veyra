@@ -39,6 +39,7 @@ from . import sessions
 from .settings import ROOT
 
 AHEAD = 6  # sessions behind the last one: more than any trade is held
+LATE = r3.LATE_EXIT  # sessions by which the engine puts off the exit of a stock that does not trade
 BACK = 63  # sessions of the profile of the spreads (``costs.half_spread``)
 CUTOFF = 950  # 15:50: from then on research takes no closing auction for a stock that is bought only then
 RESEARCH = ROOT / "data" / "ho_book" / "research" / "intraday"

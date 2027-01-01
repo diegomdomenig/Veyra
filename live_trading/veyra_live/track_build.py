@@ -16,10 +16,12 @@ import dataclasses
 import json
 import shutil
 import sys
+import threading
 from datetime import date, datetime
 from pathlib import Path
 from unittest import mock
 
+import httpx
 import polars as pl
 
 from .settings import LIVE, NY, research_keys
@@ -120,6 +122,20 @@ PARTS = {"links": _links, "brokers": lambda d: _night("brokers", d), "paid": lam
          "pins": lambda d: _night("pins", d), "share": _share, "listed": _listed}  # fmt: skip
 
 
+def _count() -> dict[str, int]:
+    """The requests of this process to Massive and to the SEC, whoever sends them."""
+    n, send, lock = {"massive": 0, "sec": 0}, httpx.Client.send, threading.Lock()
+
+    def counted(self: httpx.Client, request: httpx.Request, **kw: object) -> httpx.Response:
+        for what, host in (("massive", ("massive.com", "polygon.io")), ("sec", ("sec.gov",))):
+            with lock:
+                n[what] += request.url.host.endswith(host)
+        return send(self, request, **kw)
+
+    httpx.Client.send = counted
+    return n
+
+
 def main() -> None:
     """``norms DAY`` or ``tables DAY PART...``: a line of JSON says what became of each."""
     import logging
@@ -132,6 +148,7 @@ def main() -> None:
         raise SystemExit("only for sessions that have begun")
     research_keys()
     _point(day)
+    asked = _count()
     out = {}
     for part, make in {"norms": norms_of}.items() if what == "norms" else ((p, PARTS[p]) for p in parts):
         try:
@@ -139,7 +156,7 @@ def main() -> None:
         except Exception as e:  # noqa: BLE001 - the others are made all the same
             logging.getLogger(__name__).exception("%s of %s", part, day)
             out[part] = {"ok": False, "said": f"{type(e).__name__}: {e}"}
-    print(json.dumps(out))
+    print(json.dumps(out | {"requests": asked}))
 
 
 if __name__ == "__main__":
