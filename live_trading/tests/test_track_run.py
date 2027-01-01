@@ -372,6 +372,15 @@ def test_one_message_when_the_evening_job_fails(w, phone, monkeypatch):
     assert phone == []
 
 
+def test_an_alpha_that_stays_away_is_told_once(w, phone):
+    w.lacks = {d: {"NE65": "no articles"} for d in DAYS[1:6]}
+    told = []
+    for d in DAYS[:7]:
+        w.evening(d)
+        told.append(len(phone))
+    assert told == [0, 0, 0, 1, 1, 1, 1] and "NE65 for 3 sessions" in phone[0][0] and "tries again" not in phone[0][0]
+
+
 def test_the_last_try_is_told(w, phone):
     w.evening(DAYS[0])
     w.fails = {DAYS[0]}

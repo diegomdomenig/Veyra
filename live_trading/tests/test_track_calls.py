@@ -174,8 +174,49 @@ def test_a_day_with_hardly_any_articles_is_a_fault(world, monkeypatch):
     with pytest.raises(K.NoNews, match="only 0 articles of 2026-10-12"):
         K.calls(DAYS, world.names)
     assert not list((world.folder / "news").glob("*"))  # and it is not kept
+    monkeypatch.setattr(K.px, "pages", lambda path, params: [say(UP.format("AAA"), at(EVE, 10))])
+    monkeypatch.setattr(I, "due", lambda d: datetime.now(NY))
+    with pytest.raises(K.NoNews, match="only 1 articles"):
+        K.day(EVE)
+    monkeypatch.undo()
+
+
+def test_a_thin_day_long_ago_stops_nothing(world, monkeypatch):
+    monkeypatch.setattr(K, "FEW", 50)
+    monkeypatch.setattr(I, "due", lambda d: datetime.now(NY) - timedelta(days=4))
+    monkeypatch.setattr(K.px, "pages", lambda path, params: [say(UP.format("AAA"), at(EVE, 10))])
+    assert K.day(EVE).height == 1
+
+
+def test_a_day_without_a_session_may_have_no_articles(world, monkeypatch):
+    monkeypatch.setattr(K, "FEW", 50)
+    monkeypatch.setattr(K.px, "pages", lambda path, params: [])
     K.day(date(2026, 11, 26))  # Thanksgiving
     K.day(date(2026, 11, 28))  # a Saturday
+
+
+def test_a_record_that_makes_no_sense_is_left_out():
+    good = [say(UP.format("AAA"), at(EVE, 10), ref=k) for k in range(1, 30)]
+    assert K.read([*good, say(UP.format("AAA"), at(EVE, 10)) | {"published": None}]).height == 29
+    with pytest.raises(K.NoNews, match="not understood"):
+        K.read([*good, *[x | {"benzinga_id": None} for x in good[:3]]])
+
+
+def test_the_sessions_reach_back_to_before_the_first_article(world, monkeypatch):
+    with pytest.raises(ValueError, match="go back"):
+        K.calls(USE, world.names)
+    asked = []
+    monkeypatch.setattr(K, "calls", lambda days, names: asked.append(days) or pl.DataFrame(schema={k: pl.String for k in ("security_id", "session", "side", "hedge", "beta")}))
+    for d in (date(2026, 12, 4), date(2027, 11, 17), date(2029, 3, 1)):
+        assert I.calls(d, world.names, {}) == ([], "") and asked[-1][0] < beside.BEGIN and asked[-1][-1] == d
+
+
+def test_even_a_panic_of_polars_costs_only_this_alpha(world, monkeypatch):
+    def panic(*a):
+        raise pl.exceptions.PanicException("x")
+
+    monkeypatch.setattr(K, "calls", panic)
+    assert I.calls(DAY, world.names, {}) == ([], "the brokers' calls could not be had (PanicException)")
 
 
 def test_too_near_to_the_first_day(world):

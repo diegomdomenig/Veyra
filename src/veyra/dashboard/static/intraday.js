@@ -81,7 +81,7 @@ const fixed = (get) => Object.assign(get, { fixed: true }); // a column that can
 // --------------------------------------------------------------------------- the two lists
 function listHead(D) {
   return [h("div", { class: "page-head" }, h("h1", {}, "Intraday"),
-    h("p", {}, I.view === "alphas" ? "The alphas we are willing to trade. Click one for its page." : "Strategies built from the alphas. Click one for its page.")),
+    h("p", {}, I.view === "alphas" ? "The alphas on our list. Click one for its page." : "Strategies built from the alphas. Click one for its page.")),
   segmented([["alphas", "Alphas"], ["strategies", "Strategies"]], I.view, (k) => go("#intraday/" + k), "Alphas or strategies")];
 }
 const inOrder = (xs) => (xs.length < 2 ? xs.join("") : xs.slice(0, -1).join(", ") + " and " + xs[xs.length - 1]);

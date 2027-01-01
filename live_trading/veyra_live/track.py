@@ -82,6 +82,7 @@ HELD = 3  # a trade leaves at most so many sessions after its first one
 SPAN = HELD + P.LATE  # and if it does not trade then, as research has it, on the first day it does within so many more
 AT_ONCE = 25  # sessions priced together
 SILENT = "VEYRA_NO_ALERTS"  # set in the environment, no run tells anybody anything: for the tests
+SESSIONS = 3  # in a row without an alpha, and the owner is told
 TRIES = 5  # evenings on which a session is calculated again that could have been final and is not
 SETTLED = timedelta(minutes=15)  # after the close: then its last prices are there
 SHUT_FROM = clock(9)  # until ``SETTLED`` after the close the PC belongs to the program that trades,
@@ -411,16 +412,29 @@ def busy(at: datetime) -> str:
     return "the program that trades prepares the next session" if PREPARING[0] <= at.time() < PREPARING[1] else ""
 
 
-def tell(failed: Mapping[date, str], why: str = "") -> None:
-    """One message to the owner. ``why``: the whole run broke. What an error says stands in the log only."""
+def stuck(today: date) -> list[str]:
+    """The alphas that could not be calculated on any of the last ``SESSIONS`` sessions, on the evening when they are as many: a day that
+    lacks one alpha is no failure of the run, and its page says so, but this should not go on unseen."""
+    have = sorted(date.fromisoformat(f.stem) for f in (WORK / "decisions").glob("*.parquet"))
+    if not have or have[-1] != today:
+        return []
+    lost = [{a for a, why in lacks(d).items() if why not in (I.OLDER, LATER)} for d in have[-SESSIONS - 1 :]]
+    return sorted(set.intersection(*lost[-SESSIONS:]) - (lost[0] if len(lost) > SESSIONS else set())) if len(lost) >= SESSIONS else []
+
+
+def tell(failed: Mapping[date, str], why: str = "", lost: Collection[str] = ()) -> None:
+    """One message to the owner. ``why``: the whole run broke; ``lost``: ``stuck``. What an error says stands in the log only."""
     text = [f"Paper tracking of the alphas: the evening run broke ({why})."] if why else []
+    if lost:
+        text.append(f"Paper tracking of the alphas: no results of {', '.join(lost)} for {SESSIONS} sessions in a row; the alpha's page says why.")
     gone, old = [d for d in failed if not _state(d).get("priced")], [d for d in failed if _state(d).get("priced")]
     for days, what in ((gone, "no results, the graphs have a gap there"), (old, "could not be calculated again, the first results stay")):
         if days:
             kinds = sorted({failed[d].split(":")[0] for d in days})
             text.append(f"Paper tracking of the alphas: {', '.join(map(str, sorted(days)))}: {what} ({', '.join(kinds)}).")
     over_ = sorted(d for d in failed if _state(d).get("tries", 0) >= TRIES)
-    text.append("The run of the next evening tries again" + (f", but not {', '.join(map(str, over_))} any more" if over_ else "") + ". Nothing that trades is touched by this.")
+    if failed or why:
+        text.append("The run of the next evening tries again" + (f", but not {', '.join(map(str, over_))} any more" if over_ else "") + ". Nothing that trades is touched by this.")
     alerts.start(lambda: secret("NTFY_TOPIC"))
     alerts.alert("\n".join(text), critical=False)
 
@@ -541,8 +555,9 @@ def main(argv: list[str] | None = None) -> int:
         failed, code, broke = {}, 1, str(e) if isinstance(e, SystemExit) else type(e).__name__
     finally:
         supervise.awake(False)
-    if evening and (failed or broke) and not a.no_alert and not os.environ.get(SILENT) and not os.environ.get("VEYRA_TRACKED"):
-        tell(failed, broke)
+    lost = stuck(datetime.now(NY).date()) if evening and not broke else []
+    if evening and (failed or broke or lost) and not a.no_alert and not os.environ.get(SILENT) and not os.environ.get("VEYRA_TRACKED"):
+        tell(failed, broke, lost)
     return code
 
 

@@ -621,8 +621,9 @@ def calls(day: date, table: pl.DataFrame, names: dict[str, Norm]) -> tuple[list[
     from . import track_calls
 
     try:
-        return track_calls.decisions(track_calls.calls(calendar(day), table), names), ""
-    except Exception as e:  # noqa: BLE001
+        days = calendar(day, (day - track_calls.beside.BEGIN).days + 30)  # all since then, and some before
+        return track_calls.decisions(track_calls.calls(days, table), names), ""
+    except (Exception, pl.exceptions.PanicException) as e:  # noqa: BLE001 - that one is no ``Exception``
         log.exception("NE65 of %s", day)
         return [], f"the brokers' calls could not be had ({e if isinstance(e, track_calls.NoNews) else type(e).__name__})"
 

@@ -355,15 +355,15 @@
    "data": [
     "Benzinga analyst headlines"
    ],
-   "limits": "Many trades at about 12 bp each after costs, so a little slippage takes much of it. Needs the opening auction price, and shares to borrow for falls. That confirming calls should be left out was found on 2012-21 among some 2,000 combinations. It then held in 2022-23 and in each of the years 2024, 2025 and 2026.",
+   "limits": "Many trades at about 12 bp each after costs, so a little slippage takes much of it. Needs the opening auction price, and shares to borrow for falls. That confirming calls should be left out was found on 2012-21 among some 2,000 combinations. It then held in 2022-23 and in each of the years 2024, 2025 and 2026. The backtest leaves out calls that were rewritten later, which nobody can know in advance; they are very few.",
    "created": "2027-01-01",
    "round": "News sentiment study",
    "idea_id": "NE65",
    "added": "2027-01-01",
    "tracked_since": "2027-01-04",
    "days": 0,
-   "alone": "2012-2017 looks better than it was: the brokers' records come from those years. Judge it by 2018 and later. It is only tracked: it is in no strategy, and no orders are sent for it.",
-   "caution": "its years 2012-2017 look better than they were, because the brokers' records come from them"
+   "alone": "2012-2017 looks better than it was: the brokers' records come from those years. Judge it by 2018 and later. Unlike the others it was chosen after its results on 2024-26 had been seen. It is only tracked: it is in no strategy, and no orders are sent for it.",
+   "caution": "its years 2012-2017 look better than they were, because the brokers' records come from them, and it was chosen after 2024-26 had been seen"
   }
  ],
  "strategies": [

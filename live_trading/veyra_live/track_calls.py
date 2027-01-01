@@ -47,6 +47,7 @@ LEAST = 10e-4  # the sum of the calls' records, as in ``f212_brokers.book``
 UNIVERSE = 2000
 SPAN = 20 + 6  # sessions of articles: those of the average, and a week before them, in which a headline may have been said already
 FEW = 50  # articles on a weekday that are fewer are a fault
+LONG_AGO = timedelta(days=3)
 TIME = pl.Datetime("us", "UTC")
 NEWS = {"id": pl.Int64, "title": pl.String, "published": TIME, "last_updated": TIME, "tickers": pl.List(pl.String), "n_tickers": pl.Int16,
         "rated": pl.Boolean, "kind": pl.String, "topic": pl.String, "hp": pl.Float32, "hn": pl.Float32, "hw": pl.Int64, "bp": pl.Float32,
@@ -62,9 +63,13 @@ class NoNews(RuntimeError):
 
 
 def read(raw: list[dict]) -> pl.DataFrame:
-    """Massive's articles as ``NEWS``. Of one that is listed twice the record updated last, as in research (``benzinga.news._latest``)."""
-    rows = []
+    """Massive's articles as ``NEWS``. Of one that is listed twice the record updated last, as in research (``benzinga.news._latest``).
+    A record that makes no sense is left out: every later session needs this day too."""
+    rows, bad = [], 0
     for a in raw:
+        if not (a.get("benzinga_id") and a.get("published")):
+            bad += 1
+            continue
         title, channels, given = a.get("title") or "", [html.unescape(k) for k in a.get("channels") or () if k], [t for t in a.get("tickers") or () if t]
         kind = T.kind(title, channels)
         # the tone is asked of analyst items only, and only they are worth reading the text of
@@ -72,6 +77,8 @@ def read(raw: list[dict]) -> pl.DataFrame:
         rows.append({"id": int(a["benzinga_id"]), "title": title, "published": datetime.fromisoformat(a["published"]),
                      "last_updated": datetime.fromisoformat(a["last_updated"]) if a.get("last_updated") else None, "tickers": [norm_ticker(t) for t in given],
                      "n_tickers": len(given), "rated": bool(set(channels) & set(RE.ANALYST_CHANNELS)), "kind": kind, "topic": T.topic(channels), **tone})  # fmt: skip
+    if bad > max(0.05 * len(raw), 1):
+        raise NoNews(f"{bad} of {len(raw)} articles are not understood")
     return BZ._latest(pl.DataFrame(rows, schema=NEWS)) if rows else pl.DataFrame(schema=NEWS)
 
 
@@ -83,7 +90,8 @@ def day(d: date) -> pl.DataFrame:
     if not I.settled(path, d):
         x = read(px.pages("/benzinga/v2/news", {"published.gte": f"{d}T00:00:00Z", "published.lt": f"{d + timedelta(days=1)}T00:00:00Z",
                                                 "sort": "published.asc", "limit": 10_000}))  # fmt: skip
-        if x.height < FEW and d.weekday() < 5 and d != datetime.now(UTC).date() and not _holiday(d):
+        few = x.height < (FEW if datetime.now(NY) < I.due(d) + LONG_AGO else min(FEW, 1))  # a thin day must not stop all later ones for good
+        if few and d.weekday() < 5 and d != datetime.now(UTC).date() and not _holiday(d):
             raise NoNews(f"only {x.height} articles of {d}")
         I._write(x, path)
     return pl.read_parquet(path)
@@ -192,6 +200,8 @@ def calls(days: Sequence[date], names: pl.DataFrame) -> pl.DataFrame:
     from . import track_inputs as I
 
     today = days[-1]
+    if days[0] >= beside.BEGIN:  # else what was said before the first of them would count as said on it
+        raise ValueError(f"the sessions must go back to before {beside.BEGIN}")
     use = [d for d in days if d >= beside.BEGIN]
     if len(use) < SPAN:
         raise NoNews(f"{today} is too near to the first day of the articles, {beside.BEGIN}")
