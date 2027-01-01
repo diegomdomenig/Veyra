@@ -19,12 +19,13 @@ from veyra_live.flow import Flow
 from veyra_live.links import Link, Links
 from veyra_live.settings import NY
 
-from veyra.research.intraday import r6_holdout
+from veyra.research.intraday import beside, r6_holdout
 
 DAYS = [date(2026, 12, d) for d in (14, 15, 16, 17)]  # EV34 leaves at the close of the fourth
 CLOSE = {  # by name: the close before, then of each session
     "AAA": (50.0, 51.0, 52.0, 50.0, 53.0), "BBB": (20.0, 19.0, 19.5, 20.0, 21.0), "SPY": (100.0, 101.0, 100.0, 102.0, 103.0),
     "XLF": (40.0, 40.4, 40.0, 41.0, 41.2)}  # fmt: skip
+ALL = 16  # alphas on the list
 c = pl.col
 
 
@@ -65,7 +66,7 @@ def run(n, x, **kw):
 
 
 def test_the_engine_runs_as_in_the_backtest():
-    plan = {k: v.spec for x in r6_holdout.plan().values() for k, v in x.items()}
+    plan = {k: v.spec for x in r6_holdout.plan().values() for k, v in x.items()} | beside.SPECS
     assert {k: plan[k] for k in P.SPECS} == P.SPECS and set(P.SPECS) == set(P.alone.NAMES)
 
 
@@ -75,7 +76,7 @@ def test_a_trade_of_a_day():
     assert t["gross"].to_list() == pytest.approx([51 / 50 - 40.4 / 40, 19 / 20 - 1])
     assert drops["UD-03"] == {"limit not filled": 1}
     assert d.schema == pl.Schema(P.DAILY) and t.schema == pl.Schema(P.TRADES)
-    assert d.height == 15 and d.filter(c("n") > 0)["trade"].to_list() == ["LL25", "UD-03"]
+    assert d.height == ALL and d.filter(c("n") > 0)["trade"].to_list() == ["LL25", "UD-03"]
     x = d.row(by_predicate=c("trade") == "LL25", named=True)
     assert x["usd"] == t["usd"][0] == 25_000 and x["gross"] == pytest.approx(250) and x["net"] == x["gross"] - x["cost"] < x["gross"]
     assert d.filter(c("trade") == "EV34").select("gross", "cost", "n").row(0) == (0, 0, 0)
@@ -197,13 +198,14 @@ def folder(tmp_path, monkeypatch):
     monkeypatch.setattr(I, "daily", lambda d: {i: x[DAYS.index(d) + 1 if d in DAYS else 0] for i, x in CLOSE.items()})
     monkeypatch.setattr(T, "_actions", lambda d: ({}, {}))
 
-    def keep(day, x, lacks=None, rows_too=True, source="file"):
+    def keep(day, x, lacks=None, rows_too=True, source="file", alphas=tuple(P.SPECS)):
         I._write(bars.filter(c("date") == day), tmp_path / "work" / "bars" / f"{day}.parquet", names=json.dumps(list(CLOSE)), source=source)
         if rows_too:
             I._write(rows.filter(c("date") == day).drop("close"), T._file("rows", day))
             T.keep_sums(day, bars.filter(c("date") == day))
         if x is not None:
-            I._write(x, T._file("decisions", day), made_at=T.datetime.now(NY).isoformat(), lacks=json.dumps(lacks or {}))
+            I._write(x, T._file("decisions", day), made_at=T.datetime.now(NY).isoformat(), lacks=json.dumps(lacks or {}),
+                     **({"alphas": json.dumps(alphas)} if alphas else {}))
 
     def read():
         return pl.read_parquet(tmp_path / "trades.parquet"), pl.read_parquet(tmp_path / "daily.parquet"), json.loads((tmp_path / "status.json").read_text("utf-8"))
@@ -218,7 +220,7 @@ def test_day_by_day_is_the_same_as_all_at_once(folder):
         T.update([d])
         T.update([d])  # once more changes nothing
     one = folder.read()
-    assert one[0]["open"].to_list() == [False] * 3 and one[1].height == 4 * 15
+    assert one[0]["open"].to_list() == [False] * 3 and one[1].height == 4 * ALL
     T.update(DAYS)
     two = folder.read()
     assert one[0].equals(two[0]) and one[1].equals(two[1])
@@ -234,7 +236,7 @@ def test_a_gap_is_seen_and_what_was_held_lives_on(folder):
     t, d, s = folder.read()
     assert s["missing"] == [str(DAYS[1])] and s["sessions"][str(DAYS[2])]["incomplete"] == {"EV39": "no news"}
     assert d.filter(c("date") == DAYS[1])["trade"].to_list() == ["EV34"]  # what it held then, and nothing of the others
-    assert d.filter(c("date") == DAYS[2]).height == 14 and "EV39" not in d.filter(c("date") == DAYS[2])["trade"]
+    assert d.filter(c("date") == DAYS[2]).height == ALL - 1 and "EV39" not in d.filter(c("date") == DAYS[2])["trade"]
     assert t["x_session"].to_list() == [DAYS[3]] and t["gross"][0] == pytest.approx(53 / 50.5 - 41.2 / 40.2, abs=1e-6)
     assert d["gross"].sum() == pytest.approx((t["gross"] * t["usd"]).sum())
 
@@ -276,12 +278,29 @@ def test_a_price_that_could_not_be_had_makes_the_alpha_incomplete(folder, monkey
     monkeypatch.setattr(I, "openings", lambda d, t: ask(d, t).filter(c("security_id") != "BBB"))
     T.update([DAYS[0]])
     t, d, s = folder.read()
-    assert t["trade"].to_list() == ["SH-02"] and d.height == 14 and "LL25" not in d["trade"]
+    assert t["trade"].to_list() == ["SH-02"] and d.height == ALL - 1 and "LL25" not in d["trade"]
     assert "opening of BBB" in s["sessions"][str(DAYS[0])]["incomplete"]["LL25"]
     monkeypatch.setattr(I, "openings", ask)  # the next evening it is there
     T.update([DAYS[0]])
     t, d, s = folder.read()
-    assert t.height == 3 and d.height == 15 and s["sessions"][str(DAYS[0])]["incomplete"] == {}
+    assert t.height == 3 and d.height == ALL and s["sessions"][str(DAYS[0])]["incomplete"] == {}
+
+
+def test_an_alpha_has_no_zeros_on_days_before_it_was_on_the_list(folder):
+    folder.keep(DAYS[0], frame(("LL25", "AAA", DAYS[0], 1, -5)), alphas=None)  # as before 2027
+    folder.keep(DAYS[1], frame(("NE65", "AAA", DAYS[1], 1, -5)))
+    T.update(DAYS[:2])
+    _, d, s = folder.read()
+    assert d.filter(c("trade") == "NE65")["date"].to_list() == [DAYS[1]] and d.filter(c("date") == DAYS[0]).height == ALL - 1
+    assert [s["sessions"][str(x)]["incomplete"] for x in DAYS[:2]] == [{"NE65": T.LATER}, {}]
+
+
+def test_a_day_is_final_without_the_alpha_that_came_later(folder, monkeypatch):
+    for d, a in zip(DAYS, (None, tuple(P.SPECS)), strict=False):
+        folder.keep(d, frame(), {} if a is None else {"NE65": "no news"}, alphas=a)
+    T.update(DAYS[:2])
+    monkeypatch.setattr(I, "due", lambda day: datetime(2026, 1, 1, tzinfo=NY))
+    assert T.final(DAYS[0]) and not T.final(DAYS[1])
 
 
 def test_what_the_last_run_could_not_do_is_told(folder):

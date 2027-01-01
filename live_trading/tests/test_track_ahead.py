@@ -119,7 +119,7 @@ def said(ds, until: int) -> set:
 
 def test_every_alpha_trades_on_the_made_up_session(monkeypatch):
     got = decide(monkeypatch)
-    assert {x.label for d in got for x in d.exits} == set(P.SPECS)
+    assert {x.label for d in got for x in d.exits} == set(P.SPECS) - {"NE65"}  # that one: ``test_track_calls``
     when = {d.trade: d.t for d in got if d.symbol in ("DAYI", "DIV", "RIS", "H3", "LWN", "REP")}
     assert when == {"EV110": 95, "EV34": 100, "LD-12": 60, "SH-02": 156, "LW-01": 370, "FI-13": 370}
 
@@ -160,6 +160,8 @@ def test_ld12_leaves_at_the_first_news_after_its_entry_and_the_hedge_has_its_rat
 
 # ---- what is handed over
 
+CALLS = I.calls
+
 
 @pytest.fixture
 def inputs(tmp_path, monkeypatch):
@@ -194,6 +196,7 @@ def inputs(tmp_path, monkeypatch):
 
     monkeypatch.setattr(I, "Filed", Filed)
     monkeypatch.setattr(I, "papers", lambda day, end, filed, ciks: asked.update(papers=end) or ([], [], ""))
+    monkeypatch.setattr(I, "calls", lambda day, table, names: asked.update(calls=day) or ([], ""))
     monkeypatch.setattr(I, "told", lambda day, *a: asked.update(told=day) or [])
     monkeypatch.setattr(I, "minutes", lambda day, names: asked.update(minutes=day) or (BARS, set()))
     monkeypatch.setattr(I, "evening", lambda day, names: asked.update(evening=day) or {})
@@ -206,8 +209,14 @@ def test_what_is_gathered_ends_with_the_close(inputs):
     end = datetime(DAY.year, DAY.month, DAY.day, 16, tzinfo=NY)
     assert inputs["evening"] == EVE  # LL21 goes by the evening before, never by the one of the session itself
     assert inputs["of"][1] == inputs["buys"][1] == inputs["papers"] == end and {u for _, u in inputs["collect"]} == {end}
-    assert inputs["told"] == inputs["minutes"] == f.session == DAY and f.days[-1] == DAY
+    assert inputs["told"] == inputs["calls"] == inputs["minutes"] == f.session == DAY and f.days[-1] == DAY
     assert f.last["SRC"] == 110.0
+
+
+def test_the_brokers_calls_cannot_cost_the_others_their_day(inputs, monkeypatch):
+    monkeypatch.setattr(I, "calls", CALLS)
+    f, _, _ = I.gather(DAY)  # the made-up days are far too few for the articles
+    assert set(f.lacks) == {"NE65"} and "brokers' calls" in f.lacks["NE65"] and f.calls == []
 
 
 def test_filings_count_by_the_time_they_were_accepted(tmp_path):

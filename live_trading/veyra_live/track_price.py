@@ -44,12 +44,12 @@ BACK = 63  # sessions of the profile of the spreads (``costs.half_spread``)
 CUTOFF = 950  # 15:50: from then on research takes no closing auction for a stock that is bought only then
 RESEARCH = ROOT / "data" / "ho_book" / "research" / "intraday"
 
-# as in ``r6_holdout.plan``; a test compares them
+# as in ``r6_holdout.plan``, and ``beside`` has those of the alphas with no orders; a test compares them
 SPECS = {
     "LL25": Spec(entry="moo"), "LL21": Spec(entry="moo"), "EV111": Spec(entry="moo"), "EV110": Spec(), "EV110 3d": Spec(days=3),
     "EV39": Spec(entry="moo", days=1), "EV34": Spec(days=3), "EV129": Spec(entry="moo", days=3), "L-04": Spec(entry="loo"),
     "LW-01": Spec(entry="moc", exit="open", days=1), "LD-12": Spec(exit="minute", at=390), "FI-13": Spec(entry="moc", days=3),
-    "ST-02": Spec(entry="moo"), "SH-02": Spec(), "UD-03": Spec(entry="loo", hedge=None),
+    "ST-02": Spec(entry="moo"), "SH-02": Spec(), "UD-03": Spec(entry="loo", hedge=None), "NE65": Spec(entry="moo"),
 }  # fmt: skip
 
 # one decision, as the engine wants it

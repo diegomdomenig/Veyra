@@ -7,6 +7,8 @@ things differ from the program on purpose, and each is as research has it:
 - LL21 keeps the stocks that LL25 trades too: each alpha stands on its own;
 - nothing published after 09:24 counts for the opening auction (the program takes it until 09:27 and marks it ``late``);
 - Rule 201 is not asked here: research's engine leaves those shorts out itself.
+
+NE65 is tracked only and has no orders, so the strategy does not know it: its decisions come ready from ``track_calls.py``.
 """
 
 from __future__ import annotations
@@ -63,6 +65,7 @@ class Facts:
     path: Callable[[str], DM.Path | None]  # by security; None: its minutes are not known
     opened: Callable[[Collection[str]], Mapping[str, Opened]]  # by security
     lacks: dict[str, str] = field(default_factory=dict)  # by alpha, what else was missing
+    calls: list[Decision] = field(default_factory=list)  # of ``track_calls``
 
 
 class _Whole:
@@ -153,7 +156,7 @@ def decide(f: Facts) -> tuple[list[Decision], dict[str, str]]:
         if not found.waits or (len(x.scanner.seen.paths), len(x.scanner.seen.opens)) == (len(before.paths), len(before.opens)):
             break
     closing = x.closing(end)
-    out = {d.id: d for d in (*opening.trades, *(d for _, d in day), *closing.trades)}
+    out = {d.id: d for d in (*opening.trades, *(d for _, d in day), *closing.trades, *f.calls)}
     skipped = [(d.id, why) for d, why in (*opening.skipped, *closing.skipped)]
     assert not skipped, skipped
     lacks = {}

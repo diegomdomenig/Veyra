@@ -86,6 +86,7 @@ TRIES = 5  # evenings on which a session is calculated again that could have bee
 SETTLED = timedelta(minutes=15)  # after the close: then its last prices are there
 SHUT_FROM = clock(9)  # until ``SETTLED`` after the close the PC belongs to the program that trades,
 PREPARING = clock(19, 50), clock(22, 50)  # and here too
+LATER = "this alpha was added to the list after the day was calculated"
 c = pl.col
 
 
@@ -115,7 +116,7 @@ def keep(day: date, x: pl.DataFrame, why: Mapping[str, str]) -> None:
         log.warning("%s: the first decisions stay for %s", day, "; ".join(f"{a}: {why[a]}" for a in kept))
         x = pl.concat([x, pl.read_parquet(path).filter(c("trade").is_in(kept)).select(x.columns)])
         why = {a: w for a, w in why.items() if a not in kept}
-    I._write(x, path, made_at=datetime.now(NY).isoformat(timespec="seconds"), lacks=json.dumps(why), kept=json.dumps(kept))
+    I._write(x, path, made_at=datetime.now(NY).isoformat(timespec="seconds"), lacks=json.dumps(why), kept=json.dumps(kept), alphas=json.dumps(list(P.SPECS)))
 
 
 def keep_prices(day: date, table: pl.DataFrame, bars: pl.DataFrame) -> None:
@@ -137,7 +138,10 @@ def done(day: date) -> bool:
 
 
 def lacks(day: date) -> dict[str, str]:
-    return json.loads(pl.read_parquet_metadata(_file("decisions", day))["lacks"])
+    """By alpha, why it has no decisions of ``day``. One that came to the list after the day was calculated has none either."""
+    meta = pl.read_parquet_metadata(_file("decisions", day))
+    asked = json.loads(meta["alphas"]) if "alphas" in meta else P.alone.ST.NAMES  # before 2027 they were these
+    return json.loads(meta["lacks"]) | {a: LATER for a in P.SPECS if a not in asked}
 
 
 def made_at(day: date) -> str:
@@ -174,7 +178,7 @@ def final(day: date) -> bool:
     """To calculate it again would change nothing."""
     f = WORK / "bars" / f"{day}.parquet"
     return (done(day) and not json.loads(pl.read_parquet_metadata(_file("decisions", day)).get("kept", "[]")) and datetime.fromisoformat(made_at(day)) >= I.due(day) and f.exists() and pl.read_parquet_metadata(f).get("source") == "file"
-            and not [a for a, why in incomplete(day).items() if why != I.OLDER])  # fmt: skip
+            and not [a for a, why in incomplete(day).items() if why not in (I.OLDER, LATER)])  # fmt: skip
 
 
 def todo(days: Sequence[date]) -> list[date]:

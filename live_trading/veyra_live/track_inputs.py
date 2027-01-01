@@ -12,7 +12,7 @@ reports          has read is taken from it
 ===============  =====================================================================================================================
 
 All of it is kept below ``data/live/tracked/work``, so a second run asks only for what may have changed. Nothing is written to a folder of the
-live program. No text of an article or a filing is kept.
+live program. No text of an article or a filing is kept, but the headlines are (``track_calls.py``).
 """
 
 from __future__ import annotations
@@ -60,7 +60,7 @@ from .decide_peers import LARGE, Evening
 from .edgar import SEC
 from .engine import window
 from .links import Links
-from .model import InsiderBuy, NewsEvent, Norm
+from .model import Decision, InsiderBuy, NewsEvent, Norm
 from .news import Filing
 from .settings import LIVE, NY, research_keys
 from .track_build import AT_ONCE, WORK, borrow
@@ -616,6 +616,17 @@ def told(day: date, days: list[date], names: dict[str, Norm], by_cik: dict[str, 
     return [e for e in news.once((e for e in x if e.at <= end), days) if e.at >= (back if e.kind == "release" else since)]
 
 
+def calls(day: date, table: pl.DataFrame, names: dict[str, Norm]) -> tuple[list[Decision], str]:
+    """What NE65 trades, or why that is not known. Nothing that goes wrong here may cost the alphas of the strategy their day."""
+    from . import track_calls
+
+    try:
+        return track_calls.decisions(track_calls.calls(calendar(day), table), names), ""
+    except Exception as e:  # noqa: BLE001
+        log.exception("NE65 of %s", day)
+        return [], f"the brokers' calls could not be had ({e if isinstance(e, track_calls.NoNews) else type(e).__name__})"
+
+
 def _all(read: Callable, raw: list[dict]) -> list:
     out, bad = [], 0
     for x in raw:
@@ -681,6 +692,10 @@ def gather(day: date, insiders: bool = True, again: bool = False) -> tuple[Facts
     tables = facts_tables.Tables(tables.pins, tables.brokers, tables.paid, True, tables.remarks)
     events = told(day, days, names, by_cik, filings, facts.paid_by(tables.paid) if tables.paid else (lambda name, at: None)) if whole else []
     lacks |= {} if whole else dict.fromkeys(sorted(set(SPECS) - set(FOR["4"])), OLDER)
+    called = []
+    if whole:
+        called, unread = calls(day, table, names)
+        lacks |= {"NE65": unread} if unread else {}
     step("news")
 
     bars, lost = minutes(day, names.values())
@@ -688,7 +703,7 @@ def gather(day: date, insiders: bool = True, again: bool = False) -> tuple[Facts
         raise NotReady(f"the minutes of {len(lost)} of {len(names)} names did not come")
     step("minutes")
     f = Facts(day, days, names, by_cik, buys, events, evening(days[-2], names.values()) if linked else {}, linked, tables, traded,
-              releases, reports, last_before(bars, names, lost), DM.Seen(), lambda i: None, lambda ids: {}, lacks)  # fmt: skip
+              releases, reports, last_before(bars, names, lost), DM.Seen(), lambda i: None, lambda ids: {}, lacks, called)  # fmt: skip
     look(f, bars, lost)
     step("the evening before and the openings")
     return f, table, bars
