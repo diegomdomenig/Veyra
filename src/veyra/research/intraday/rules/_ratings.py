@@ -36,6 +36,11 @@ def _all() -> pl.DataFrame:
     appeared: name, broker, action, target, level, session and minute it is known, the split factor and
     the previous close then (``ref``), and the same broker's previous target on the name (in today's shares),
     its level, and the price then."""
+    return previous(told(), prices(R.FIRST_YEAR))
+
+
+def told() -> pl.DataFrame:
+    """The articles themselves, those revised late too (``late``)."""
     a = pl.read_parquet(
         config.DATA_DIR / "research" / "intraday" / "r2_earnings" / "analyst_articles.parquet"
     )
@@ -49,13 +54,21 @@ def _all() -> pl.DataFrame:
     )
     a = a.join(n.select("id", "lev", "late", ts="published"), on="id")
     a = a.filter(pl.col("ts").dt.date() < X.END)
-    e = RD._on_session(a.with_columns(pl.col("ts").cast(pl.Datetime("us", "UTC")))).filter(
+    return RD._on_session(a.with_columns(pl.col("ts").cast(pl.Datetime("us", "UTC")))).filter(
         pl.col("session") < X.END
     )
-    px = pl.concat([
+
+
+def prices(first: int) -> pl.DataFrame:
+    """The previous close in the session's shares, and the session's split, from the year ``first`` on."""
+    return pl.concat([
         RD._days(y).select("security_id", pl.col("date").alias("session"), "ref", "split")
-        for y in range(R.FIRST_YEAR, config.RESEARCH_END.year + 1) if R.days_path(y).exists()
+        for y in range(first, config.RESEARCH_END.year + 1) if R.days_path(y).exists()
     ]).sort("security_id", "session")  # fmt: skip
+
+
+def previous(e: pl.DataFrame, px: pl.DataFrame) -> pl.DataFrame:
+    """The articles ``e`` (``told``) with what the same broker had said before. ``px``: ``prices``, sorted."""
     px = px.with_columns(F=pl.col("split").fill_null(1.0).cum_prod().over("security_id")).drop(
         "split"
     )

@@ -136,8 +136,19 @@ def articles(years: list[int], tickers: int = 2, kinds: tuple[str, ...] = ("stor
     """Articles of the years with their tone ``a``, session ``s`` and minute ``t``, by name and time.
     ``parts``: headline and body ("hb"), or one of them. ``usual``: less the average tone of its topic in
     the calendar year before (a contract is always good news, a lawsuit never)."""
-    x = pl.scan_parquet([articles_path(y) for y in years]).filter(
-        (pl.col("n_tickers") <= tickers) & pl.col("kind").is_in(list(kinds)))  # fmt: skip
+    x = toned(pl.scan_parquet([articles_path(y) for y in years]), tickers, kinds, parts, dup)
+    x = x.filter(pl.col("session").dt.year() <= max(years))
+    if usual:
+        y = pl.col("session").dt.year()
+        m = x.group_by("topic", y=y + 1).agg(m=pl.col("a").mean())
+        x = x.with_columns(y=y).join(m, on=["topic", "y"], how="left").with_columns(a=pl.col("a") - pl.col("m"))
+        x = x.drop("m", "y").drop_nulls("a")
+    return x.sort("security_id", "s", "t", "id")
+
+
+def toned(x: pl.LazyFrame, tickers: int, kinds: tuple[str, ...], parts: str = "hb", dup: bool = False) -> pl.DataFrame:
+    """Those rows of the article tables ``x`` that count, with ``a``, ``session``, ``s`` and ``t``."""
+    x = x.filter((pl.col("n_tickers") <= tickers) & pl.col("kind").is_in(list(kinds)))
     if not dup:
         x = x.filter(~pl.col("dup"))
     h = (10.0 * (pl.col("hp") - pl.col("hn")) / (pl.col("hw") + 5.0) / SCALE["h"]).clip(-3, 3)
@@ -145,14 +156,7 @@ def articles(years: list[int], tickers: int = 2, kinds: tuple[str, ...] = ("stor
     b = pl.when(pl.col("bw") >= MIN_BODY).then(b)
     a = {"h": h, "b": b, "hb": pl.coalesce((h + b) / 2, h)}[parts]
     x = x.select("id", "security_id", "ts", "late", "kind", "topic", a=a.cast(pl.Float64)).drop_nulls("a").collect()
-    x = RD._on_session(x).filter(pl.col("session").dt.year() <= max(years))
-    x = x.join(r3.calendar().select(pl.col("date").alias("session"), "s"), on="session")
-    if usual:
-        y = pl.col("session").dt.year()
-        m = x.group_by("topic", y=y + 1).agg(m=pl.col("a").mean())
-        x = x.with_columns(y=y).join(m, on=["topic", "y"], how="left").with_columns(a=pl.col("a") - pl.col("m"))
-        x = x.drop("m", "y").drop_nulls("a")
-    return x.sort("security_id", "s", "t", "id")
+    return RD._on_session(x).join(r3.calendar().select(pl.col("date").alias("session"), "s"), on="session")
 
 
 # --------------------------------------------------------------------------- signals
