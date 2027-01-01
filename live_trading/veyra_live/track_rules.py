@@ -133,8 +133,7 @@ class Whole(Strategy):
         m = Morning(self.days, News(self.stories.events(since), since, self.stories.fresh_at), self.names, self.etf["SPY"], self.links,
                     self._last, self.evenings.of({}), until)  # fmt: skip
         told, missing = decide_peers._known(self.days, m.news, until, 1), set()
-        have = {d.security_id for d in got.trades if d.trade == "LL21"}
-        return Decided([*got.trades, *(d for d in decide_peers._after_hours(m, told, missing) if d.security_id not in have)], got.missing | missing)
+        return Decided([*got.trades, *decide_peers._after_hours(m, told, missing)], got.missing | missing)  # ``decide`` counts each once
 
 
 def decide(f: Facts) -> tuple[list[Decision], dict[str, str]]:

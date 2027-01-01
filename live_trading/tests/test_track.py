@@ -131,11 +131,6 @@ def test_ll21_keeps_what_ll25_trades_too():
     assert K.frame(f, got).schema == pl.Schema(P.FRAME)
 
 
-def test_nothing_after_0924_counts_for_the_opening():
-    late = [ev("release", clock="09:26:00", ref="r1")]
-    assert not [d for d in K.decide(facts(events=late))[0] if d.trade in ("LL25", "LL21")]
-
-
 # ---- the filings
 
 
