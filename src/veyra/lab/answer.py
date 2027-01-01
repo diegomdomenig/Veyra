@@ -366,6 +366,9 @@ AUCTION = {  # kind -> when it decides, trades, and what a day of its P&L is
     "close": "decided at 15:30, traded in the closing auction, held from close to close",
     "open": "decided at 09:25, traded in the opening auction, held from open to open",
 }
+# measured by ``opening.auction_dollars``: how little can be traded there
+SMALL_OPEN = ("Capacity     the opening auction is about 0.75% of a median stock's daily volume, about"
+              " $60k a day in the least liquid third (2023): P&L from there can hardly be traded")
 
 
 def text(t: dict) -> str:
@@ -396,6 +399,7 @@ def text(t: dict) -> str:
         f"Sides        long {_f(r['long_sharpe'])} ({_f(r['long_ann'], '.1%')} a year over the market),"
         f" short {_f(r['short_sharpe'])} ({_f(r['short_ann'], '.1%')})",
         f"By liquidity {size}",
+        *([SMALL_OPEN] if r["at"] == "open" else []),
         f"Turnover     {_f(r['turnover'], '.0%')} a day unsmoothed, {_f(r['turnover_best'], '.0%')}"
         " at the best half-life",
         f"Net of 5 bps {_f(r['net'])} unsmoothed; best {_f(r['net_best'])} at half-life"

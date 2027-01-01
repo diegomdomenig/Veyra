@@ -15,7 +15,7 @@ import threading
 import time
 import types
 from dataclasses import replace
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 
 import numpy as np
@@ -43,26 +43,35 @@ from veyra.research.alphas import alpha
 
 LAG = 1
 
-@alpha("{name}", "T", "-", "{name} of the test")
+@alpha("{name}", "T", "-", "{name} of the test", at="{at}")
 def fn(p, ctx):
     {body}
 '''
 
 
-def idea(name: str, body: str) -> str:
-    return IDEA.format(name=name, body=body.replace("\n", "\n    "))
+def idea(name: str, body: str, at: str = "close") -> str:
+    return IDEA.format(name=name, at=at, body=body.replace("\n", "\n    "))
+
+
+def no_auctions(p) -> pl.DataFrame:
+    """Instead of ``opening.auctions``: the panel's own opening prices are used."""
+    return pl.DataFrame(schema={"security_id": pl.String, "session_date": pl.Date,
+                                "price": pl.Float64, "shares": pl.Float64})  # fmt: skip
 
 
 def made_up():
-    """150 names whose return repeats, with the other sign, a fifth of the one two sessions
-    before: (panel, 15:30 snapshot, fundamentals)."""
+    """150 names whose return repeats, with the other sign and overnight, a fifth of the one two
+    sessions before: (panel, 15:30 snapshot, fundamentals)."""
     from veyra.research import leak
 
     p, snap, fund = leak.synthetic(T=560, N=150)
     ret = np.array(p.ret)
     for t in range(2, p.T):
         ret[t] -= 0.2 * ret[t - 2]
-    p = replace(p, ret=ret.astype(np.float32), logp=np.cumsum(np.log1p(ret), 0),
+    logp = np.cumsum(np.log1p(ret), 0)
+    k = 50 * np.exp(logp) / p.close  # the prices go along, and the day from open to close stays
+    p = replace(p, ret=ret.astype(np.float32), logp=logp, r_on=(1 + ret) / (1 + p.r_id) - 1,
+                **{x: (getattr(p, x) * k).astype(np.float32) for x in ("open", "high", "low", "close", "vwap")},
                 dv=p.dv.astype(np.float32))  # fmt: skip
     return p, snap, fund
 
@@ -71,9 +80,10 @@ def bench(threads: int):
     """The engine of the test's workers. The file ``FUND`` plays the tables behind the arrays
     that come ready made."""
     from veyra.lab.worker import LabCtx
-    from veyra.research import costs, evaluate, fast_eval, panel
+    from veyra.research import costs, evaluate, fast_eval, opening, panel
 
     evaluate.WINDOWS["is"] = WINDOW
+    opening.auctions = no_auctions
     panel.cache_path = lambda: Path("made_up")
     worker.LOOK = 0.2
     p, snap, fund = made_up()
@@ -558,6 +568,170 @@ def test_search_notes_and_top(lab):
     assert hits and all(h["source"] == "library" and h["thesis"] for h in hits)
     out, _ = lab.cli("search", "momentum").communicate(timeout=30)
     assert f"library: {hits[0]['name']}" in out
+
+
+def both(j: dict) -> tuple[dict, dict]:
+    """The tests of a job with one idea ``at="both"``: (close, open)."""
+    assert j["state"] == "done" and [t["at"] for t in j["tests"]] == ["close", "open"], j
+    return tuple(j["tests"])
+
+
+def test_one_idea_at_both_auctions(lab):
+    code = idea("lab_two", "return -ops.delay(ctx.lr, 1) * np.where(ctx.r_now > -9, 1, 1)", "both")
+    before = lab.store.count()
+    c, o = both(lab.ask(code, leak=True))
+    assert (c["name"], o["name"]) == ("lab_two", "lab_two__open")
+    assert o["config"] == c["config"] + "@open"
+    assert [t["status"] for t in (c, o)] == ["ok", "ok"] and o["result"]["at"] == "open"
+    assert o["result"]["sharpe"] > 2 and c["result"]["sharpe"] > 2
+    assert o["result"]["sharpe"] != c["result"]["sharpe"]
+    assert o["result"]["lookahead"]["synthetic"] == "pass"
+    after = lab.store.count()
+    assert [after[k] - before[k] for k in ("ideas", "close", "open")] == [2, 1, 1]  # one bar for all
+    assert [t["id"] for t in both(lab.ask(code))] == [c["id"], o["id"]]
+    for t, other, when in ((c, o, "15:30"), (o, c, "09:25")):
+        text = answer.text(lab.store.test(t["id"]))
+        assert f"decided at {when}" in text and f"The same idea at the {other['at']}" in text
+        assert ("Capacity" in text) == (t is o)
+        near = [n["name"] for n in t["result"]["nearest"]]
+        kinds = {x["at"] for x in lab.store.rows("SELECT name, at FROM tests") if x["name"] in near}
+        assert kinds <= {t["at"]}
+    st = lab.store
+    assert o["id"] in [r["id"] for r in st.top(at="open", limit=99)]
+    assert {r["at"] for r in st.top(at="open", limit=99)} == {"open"}
+    assert {r["at"] for r in st.top(at="close", limit=99)} == {"close"}
+    assert [r["id"] for r in st.search("lab_two", at="open")] == [o["id"]]
+    out, err = lab.cli("top", "--at", "open").communicate(timeout=30)
+    assert "lab_two__open" in out and "[close]" not in out, err
+
+
+def test_what_0925_does_not_know(lab):
+    c, o = both(lab.ask(idea("lab_late", "return -ctx.r_1530", "both")))
+    assert c["status"] == "ok" and o["status"] == "failed" and "TooEarly" in o["error"]
+    c, o = both(lab.ask(idea("lab_night", "return p.r_on", "both"), leak=True))
+    assert c["result"]["lookahead"]["synthetic"] == "pass"
+    assert o["verdict"] == "look-ahead suspected", o["result"]["lookahead"]
+
+
+def test_what_an_idea_keeps_is_apart_between_the_auctions(lab):
+    plain = both(lab.ask(idea("lab_now", "return -np.nan_to_num(ctx.r_now)", "both")))
+    kept = idea("lab_now2", "return -ctx.get('now', lambda: np.nan_to_num(ctx.r_now))", "both")
+    got = both(lab.ask(kept))
+    assert [t["result"]["sharpe"] for t in got] == [t["result"]["sharpe"] for t in plain]
+    assert plain[0]["result"]["sharpe"] != plain[1]["result"]["sharpe"]
+
+
+def test_events_by_the_time_they_came_out(lab):
+    """``ctx.events`` in an idea: an article of 8:00 counts on its day in both kinds, one of 10:00
+    and one of the evening a session later at the open."""
+    p = made_up()[0]
+    rows = []
+    for t in range(300, 420, 6):
+        for k, (hour, later) in enumerate(((13, 0), (15, 0), (20, 1))):  # UTC; known by 15:30 or not
+            day = p.dates[t].item()
+            stamp = datetime(day.year, day.month, day.day, hour + 1 - (hour == 13))
+            rows.append((p.ids[k], stamp, p.dates[t + later].item()))
+    table = pl.DataFrame(rows, orient="row", schema={"security_id": pl.String, "published": pl.Datetime("us", "UTC"),
+                                                    "known": pl.Date})  # fmt: skip
+    (lab.root / "clean/benzinga").mkdir(parents=True, exist_ok=True)
+    table.write_parquet(lab.root / "clean/benzinga/news_tickers.parquet")
+    body = """e = ctx.events("clean/benzinga/news_tickers.parquet")
+x = np.zeros(p.ret.shape, np.float32)
+x[e["_t"], e["_i"]] = 1
+days = [sorted(np.flatnonzero(x[:, k]) - 300)[:2] for k in range(3)]
+want = [[0, 6], [0, 6], [1, 7]] if ctx.at == "close" else [[0, 6], [1, 7], [1, 7]]
+assert days == want, days
+return x"""
+    for t in both(lab.ask(idea("lab_articles", body, "both"), leak=True)):
+        assert t["status"] == "ok", t["error"]
+        assert "found" not in t["result"]["lookahead"]["real"], t["result"]["lookahead"]
+
+
+# --------------------------------------------------------------------------- the holdout run
+
+
+def to_2025():
+    """The context of a holdout run on made-up data: 80 names to the spring of 2025."""
+    from veyra.lab.worker import LabCtx
+    from veyra.research import leak, opening
+
+    opening.auctions = no_auctions
+    p, snap, fund = leak.synthetic(T=3600, N=80, seed=3)
+    return LabCtx(p, start_row=200, fund=fund, snapshot=snap)
+
+
+def test_the_holdout_run_is_logged_and_kept_apart(tmp_path, monkeypatch):
+    """On made-up data in a folder of its own. What the lab is to have found comes from the same
+    data, by the engines themselves."""
+    from veyra.lab import holdout
+    from veyra.research import fast_eval, opening
+
+    root, log = tmp_path / "ho", tmp_path / "log.md"
+    log.write_bytes(b"| date | what | data | seen? | approved by |\r\n|---|---|---|---|---|\r\n")
+    st = store.Store(tmp_path / "lab.sqlite")
+    monkeypatch.setattr(opening, "auctions", no_auctions)
+    ctx, code = to_2025(), idea("lab_later", "return ops.delay(ctx.lr, LAG)", "both")
+    eng = {"close": fast_eval.Engine(ctx.p, ctx, worker.cost_model(ctx), "is", 2)}
+    eng["open"] = opening.engine(ctx.p, ctx, None, "is", 2, close=eng["close"])
+    job, ids = st.submit(code, "tester", "i.py"), []
+    with guard.private(code) as alphas:
+        for a in alphas:
+            ev = eng[a.at].evaluate(a, a.fn(ctx.p, ctx.view(a.at)), two_way=True)
+            near = {"nearest": [], "rest_sharpe": None, "rest_t": None, "rest_r2": None}
+            r = answer.result(ev, near, {"ideas": 1, "library": 0, "sessions": 3000}, eng[a.at].factors, 80.0)
+            g = ev.pnl["gross_h0"].to_numpy()
+            ids.append(st.add_test({
+                "job": job, "idea": st.job(job)["idea"], "author": "x", "name": a.name, "at": a.at, "source": "lab",
+                "thesis": "", "data": "", "status": "ok", "config": guard.fingerprint(a, code), "panel": "x",
+                "verdict": r["verdict"], "sharpe": r["sharpe"], "t": r["t"], "result": json.dumps(r),
+            }, eng[a.at].dates, g, g))  # fmt: skip
+    before = dict(st.count()), [st.test(i) for i in ids]
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(Path(__file__).parent), *sys.path]))
+    (root / "research").mkdir(parents=True)
+    for look in (1, 2):
+        assert holdout.start(st, ids, "the owner | in a test", root, log, "test_lab:to_2025") == 0
+        rows = log.read_bytes().split(b"\r\n")
+        assert len(rows) == 3 + look and rows[-1] == b""
+        row = rows[-2].decode()
+        assert row.count("|") == 6 and "`lab_later__open`" in row and "the owner / in a test" in row
+        assert "2024-01-02" in row
+    (looks,) = root.rglob("looks.jsonl")
+    got = [json.loads(x) for x in looks.read_text("utf-8").splitlines()]
+    assert [(x["test"], x["at"]) for x in got] == [(ids[0], "close"), (ids[1], "open")] * 2
+    for x in got:
+        assert x["again"]["sharpe"] == pytest.approx(x["lab"]["sharpe"], abs=1e-6)
+        assert set(x["holdout"]["years"]) == {"2024", "2025"}
+        days = pl.read_parquet(looks.parent / "pnl" / x["pnl"])["date"]
+        assert days.min() >= date(2024, 1, 1)
+    # the lab itself knows nothing of it
+    assert (dict(st.count()), [st.test(i) for i in ids]) == before
+    assert "2024" not in json.dumps([st.test(i)["result"] for i in ids])
+
+
+def test_no_holdout_without_a_yes(tmp_path):
+    """The command asks for ``--yes``, names what it would open, and takes no doubtful test."""
+    from veyra.lab import holdout
+
+    st = store.Store(tmp_path / "lab.sqlite")
+    base = {"job": 1, "author": "x", "at": "close", "source": "lab", "thesis": "", "data": "", "status": "ok",
+            "config": "c", "result": json.dumps({"lookahead": {}})}  # fmt: skip
+    day, x = np.array(["2012-01-03"], "datetime64[D]"), np.zeros(1)
+    good, bad = (st.add_test(base | {"name": n, "verdict": v}, day, x, x)
+                 for n, v in (("lab_a", "weak"), ("lab_b", "look-ahead suspected")))  # fmt: skip
+
+    def run(*args):
+        p = subprocess.run([sys.executable, "-m", "veyra.cli", "lab", "holdout", *map(str, args)], text=True,
+                           capture_output=True, env=os.environ | {"VEYRA_LAB_DIR": str(tmp_path),
+                                                                 "VEYRA_DATA_DIR": str(tmp_path / "data")})  # fmt: skip
+        return p.returncode, p.stdout + p.stderr
+
+    code, text = run(good)
+    assert code == 1 and "#1 lab_a" in text and "--yes" in text
+    code, text = run(good, bad, 99, "--yes")
+    assert code == 1 and "look-ahead suspected" in text and "#99: no such test" in text
+    assert not (tmp_path / "data").exists()
+    with pytest.raises(PermissionError):  # only the command opens the holdout
+        holdout.main([str(st.path), str(good)])
 
 
 def test_one_supervisor_only(lab, monkeypatch):
