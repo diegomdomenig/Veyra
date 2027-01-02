@@ -375,7 +375,8 @@ def test_each_kind_has_its_own_fundamentals():
         assert o.fund("mcap") is o.mcap_now
         q = snap["q_1545" if c.on_time else "q_1530"]
         assert np.array_equal(c.mcap_now, fund["mcap"] * q, equal_nan=True)
-        assert c.r_now is snap["r_1545" if c.on_time else "r_1530"]
+        r = snap["r_1545" if c.on_time else "r_1530"]
+        assert np.array_equal(c.r_now, np.where(c.on_time & (np.abs(r) < 1e-6), 0, r), equal_nan=True)
         assert c.logp_now is snap["logp_1545" if c.on_time else "logp_1530"]
         with pytest.raises(TooEarly):
             _ = o.r_1530
@@ -445,3 +446,212 @@ def test_every_table_the_check_cuts_has_a_rule_for_the_morning():
             continue
         name = pat.replace("**", "x").replace("*", "x").replace("[", "").replace("]", "")
         assert any(fnmatch.fnmatch(name, q) for q, _ in timing.TABLES), pat
+
+
+# ---- events before their session, far from the cuts
+
+
+def _ten_oclock(df, after=date(2012, 1, 9)):
+    """Some articles of ten o'clock, all after the last cut (2011-12-30)."""
+    ny = pl.col("published").dt.convert_time_zone("America/New_York")
+    return df.filter(ny.dt.hour() == 10, pl.col("known") > after, pl.col("id") % 3 == 0)
+
+
+@pytest.mark.parametrize("at", ["open", "close"])
+def test_a_rare_event_used_a_day_early_is_found_on_its_own_day(data, at):
+    """``known`` by hand passes the cut worlds where no event is near a cut, and the run without the events of every third session shows it."""
+    _, p, ctx = data
+    early = 0 if at == "open" else -1  # (at the close ``known`` itself is right)
+
+    def cheat(p, ctx):
+        e = _ten_oclock(pl.read_parquet(config.DATA_DIR / O.NEWS)).join(_ids(p), on="security_id")
+        return O._sum(p, O._rows(p, e["known"], early), e["_i"], w=3) + ops.delay(p.ret, 1)
+
+    def honest(p, ctx):
+        e = _ten_oclock(ctx.events(O.NEWS, ["id", "published", "known"]))
+        return O._sum(p, e["_t"], e["_i"], w=3) + ops.delay(p.ret, 1)
+
+    def lagged(p, ctx):  # two sessions after the event, which looks like a day early at first
+        e = _ten_oclock(ctx.events(O.NEWS, ["id", "published", "known"]))
+        return O._sum(p, e["_t"] + 2, e["_i"], w=3) + ops.delay(p.ret, 1)
+
+    a, info = _alpha(cheat, at), {}
+    assert L.check(a, p, ctx(), cuts=CUTS, events=False) == []
+    got = L.check(a, p, ctx(), cuts=CUTS, info=info)
+    assert [m.kind for m in got] == [L.LOOK_AHEAD] and "events before their session" in got[0]
+    assert info["events"] and "scores up to that day change" in got[0]
+    for fn in (honest, lagged):
+        assert L.check(_alpha(fn, at), p, ctx(), cuts=CUTS) == []
+
+
+def _ids(p):
+    return pl.DataFrame({"security_id": p.ids, "_i": np.arange(p.N)})
+
+
+def test_an_alpha_without_events_pays_nothing(data, monkeypatch):
+    _, p, ctx = data
+    monkeypatch.setattr(L, "_late_rows", lambda *a: 1 / 0)
+    assert L.check(_alpha(lambda p, ctx: -ctx.r_now / ctx.mcap_now), p, ctx(), cuts=CUTS) == []
+
+
+# ---- what counts from the session after its date
+
+
+D1, D2 = date(2011, 11, 9), date(2011, 11, 10)  # a Wednesday and a Thursday
+
+
+def _write(root, rel, **cols):
+    f = root / rel
+    f.parent.mkdir(parents=True, exist_ok=True)
+    pl.DataFrame(cols).write_parquet(f)
+    return f
+
+
+DAY_AFTER = {
+    "clean/price_events.parquet": dict(date=[D1], split_factor=[2.0], ret=[0.1]),
+    "clean/links/mcap_quarter_end.parquet": dict(period=[D1], mcap=[1e9]),
+    "clean/alt/trials/studies.parquet": dict(first_post_date=[D1], phase=["2"]),
+    "raw/dividends.parquet": dict(declaration_date=[str(D1)], ex_dividend_date=["2011-12-01"],
+                                  ticker=["A"], cash_amount=[1.0]),
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("rel", DAY_AFTER)
+def test_a_date_without_an_hour_counts_from_the_session_after(data, rel):
+    root, p, ctx = data
+    file = _write(root, rel, security_id=[p.ids[0]], **DAY_AFTER[rel])
+    try:
+        for at in ("open", "close"):
+            e = timing.events(p, at, rel)
+            assert p.dates[e["_t"][0]].astype(object) == D2
+            for d, n in ((D1, 0), (D2, 1)):
+                w = L.World(p, ctx(), p.index(d), True, at=at)
+                assert w.cut_table(pl.scan_parquet(file), rel).collect().height == n
+                w.close()
+    finally:
+        file.unlink()
+
+
+def test_values_that_come_later_than_their_row(data):
+    """A patent counts from its grant, its value from the day after ``xi_known``."""
+    root, p, ctx = data
+    rel = "clean/alt/patents/weekly.parquet"
+    file = _write(root, rel, security_id=p.ids[:2], known=[date(2011, 11, 1)] * 2, claims=[3, 4],
+                  xi_known=[D1, None], xi_real=[5.0, 6.0])  # fmt: skip
+    try:
+        for at in ("open", "close"):
+            e = timing.events(p, at, rel)
+            assert "xi_real" not in e.columns and set(e["_t"]) == {p.index(date(2011, 11, 1))}
+            e = timing.events(p, at, rel, ["claims", "xi_real"])
+            assert e.select("claims", "xi_real").rows() == [(3, 5.0), (4, None)]  # (undated: empty)
+            assert [p.dates[t].astype(object) for t in e["_t"]] == [D2, date(2011, 11, 1)]
+            assert timing.events(p, at, rel, ["claims"], pl.col("xi_real") > 1)["_t"].to_list() == [p.index(D2)]
+            for d, want in ((D1, None), (D2, 5.0)):
+                w = L.World(p, ctx(), p.index(d), True, at=at)
+                assert w.cut_table(pl.scan_parquet(file), rel).collect()["xi_real"][0] == want
+                w.close()
+    finally:
+        file.unlink()
+
+
+def test_reports_of_owners_before_june_2013(tmp_path, monkeypatch):
+    """Up to then some came out after 09:25 of the day ``known``: one session later at the open."""
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    p, _, _ = leak.synthetic(T=750, N=3)
+    rel = "clean/links/edges_own13f.parquet"
+    days = [date(2013, 5, 17), date(2013, 8, 15)]
+    _write(tmp_path, rel, src_id=p.ids[:2], dst_id=p.ids[1:], known=days)
+    assert p.dates[timing.events(p, "close", rel)["_t"].to_numpy()].tolist() == days
+    got = p.dates[timing.events(p, "open", rel)["_t"].to_numpy()].tolist()
+    assert got == [date(2013, 5, 20), days[1]]
+
+
+@pytest.mark.parametrize("at", ["open", "close"])
+def test_the_day_edgar_was_closed(tmp_path, monkeypatch, at):
+    """A filing of the evening before, dated 2021-06-18 by the SEC's data sets, came out on Monday."""
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    days = np.array(["2021-06-17", "2021-06-18", "2021-06-21", "2021-06-22"], dtype="datetime64[D]")
+    fri = date(2021, 6, 18)
+    rel = "clean/sec/fsds/segments.parquet"
+    file = _write(tmp_path, rel, filed=[fri], known=[fri],
+                  accepted=pl.Series([_utc(date(2021, 6, 17), 21, 4)], dtype=pl.Datetime("us", "UTC")))  # fmt: skip
+    p = leak.synthetic(T=4, N=3)[0]
+    p.dates = days
+    assert timing.events(p, at, rel)["_t"].to_list() == [2]
+    w = L.World(p, O.IdeaCtx(p), 1, True, at=at)
+    assert w.cut_table(pl.scan_parquet(file), rel).collect().height == 0
+    w.close()
+
+
+def test_several_files_and_a_filter(data):
+    root, p, _ = data
+    news = pl.read_parquet(root / O.NEWS)
+    parts = [root / f"clean/finra/short_volume/{k}.parquet" for k in ("2011", "2012")]
+    was = pl.read_parquet(parts[0])
+    was.write_parquet(parts[1])
+    try:
+        for both in ([f"clean/finra/short_volume/{k}.parquet" for k in ("2011", "2012")],
+                     "clean/finra/short_volume/*.parquet"):  # fmt: skip
+            e = timing.events(p, "open", both, ["date"])
+            assert e.height == 2 * timing.events(p, "open", "clean/finra/short_volume/2011.parquet").height
+    finally:
+        parts[1].unlink()
+    e = timing.events(p, "close", O.NEWS, ["id"], where=pl.col("value") > 1)
+    assert e.columns == ["id", "_t", "_i"]
+    late = timing.events(p, "close", O.NEWS, ["id", "value"]).filter(pl.col("value") > 1)
+    assert e["id"].to_list() == late["id"].to_list() and 0 < e.height < news.height
+    with pytest.raises(ValueError, match="different rules"):
+        timing.events(p, "open", [O.NEWS, "clean/alt/unknown.parquet"])
+    with pytest.raises(KeyError, match="has no column 'nothing'"):
+        timing.events(p, "open", O.NEWS, ["id"], where=pl.col("nothing") > 1)
+
+
+def test_an_unchanged_price_gives_zero():
+    p, snap, fund = leak.synthetic(T=60, N=10)
+    for name in ("r_0925", "r_1545"):
+        snap[name] = np.array(snap[name], np.float32)
+        snap[name][5, :3] = [3e-8, -4e-8, 2e-4]
+    c = O.IdeaCtx(p, fund=fund, snapshot=snap)
+    for x in (c, c.view("open")):
+        assert x.r_now[5, :3].tolist() == [0.0, 0.0, np.float32(2e-4)]
+    assert np.array_equal(c.r_now[6:], snap["r_1545"][6:], equal_nan=True)
+
+
+def test_an_old_number_goes_with_the_spin_off(tmp_path, monkeypatch):
+    """Hertz in 2016: the old CIK is Herc's from its first day on, though the new one files later.
+    Not where the other stock traded from the start (two lines of a holding company)."""
+    from veyra.sec import ciks
+
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    start, day, end = date(2006, 11, 16), date(2016, 6, 20), date(2016, 10, 28)
+    _write(tmp_path, "clean/security_master.parquet", security_id=["HTZ", "HRI", "CG", "L"],
+           first_date=[start, day, start, start])  # fmt: skip
+    a, b, c, d = (f"{k:010d}" for k in range(1, 5))
+    who = [[(a, None, end), (b, None, None)], a, [(c, None, end), (d, None, None)], c]
+    monkeypatch.setattr(ciks, "for_ids", lambda ids: who)
+    got = fund_ontime.companies(["HTZ", "HRI", "CG", "L"])
+    assert got == [[(a, None, date(2016, 6, 19)), (b, None, None)], *who[1:]]
+
+
+# ---- what only some days show
+
+
+def _split_day(p, ctx):
+    return np.where(p.split != 1, p.ret, -ctx.r_now)
+
+
+def _dividend_day(p, ctx):
+    return np.where(p.div > 0, p.ret, -ctx.r_now)
+
+
+def _first_bar(p, ctx):
+    new = np.isfinite(p.r_id) & ~np.isfinite(ops.delay(p.close, 1))
+    new[0] = False
+    return np.where(new, p.r_id, -ctx.r_now)
+
+
+@pytest.mark.parametrize("at", ["open", "close"])
+@pytest.mark.parametrize("fn", [_split_day, _dividend_day, _first_bar])
+def test_the_return_of_the_day_on_some_days_only(fn, at):
+    got = leak.check_alpha(_alpha(fn, at), same_day=True)
+    assert any(m.startswith("same_day:") and "changed" in m for m in got), got

@@ -34,6 +34,7 @@ import functools
 import gc
 import hashlib
 import mmap
+import os
 import re
 import sys
 from collections import OrderedDict
@@ -45,6 +46,7 @@ import numpy as np
 from veyra.research import ops
 from veyra.research.panel import Panel, market_return
 
+EVEN = 1e-6  # a return of less is that of an unchanged price: what rounding leaves of it
 _PRICE_TAGS: dict[int, tuple[np.ndarray, str]] = {}
 
 
@@ -379,9 +381,9 @@ class Ctx:
 
         return timing.row_of(self.p.dates, known, stamp, self.decides)
 
-    def events(self, path, columns=()):
-        """A table as a polars frame, ``path`` relative to ``data/`` (a pattern for several files),
-        with the session that may use each row first, for this kind of alpha:
+    def events(self, path, columns=(), where=None):
+        """A table as a polars frame, ``path`` relative to ``data/`` (a pattern or a list for several
+        files), with the session that may use each row first, for this kind of alpha:
 
         - ``_t``: that row of the panel. Rows that only count after the last session are left out;
           what was known before the first one has 0.
@@ -390,19 +392,28 @@ class Ctx:
 
         ``columns``: those you want (default all). The dates are done with this: no ``known``, no
         shift. Of bars and features by session, ``_t`` is the session after, except when you ask
-        for nothing but columns that the day's own decision knows (``_1545``, ``_0925``)::
+        for nothing but columns that the day's own decision knows (``_1545``, ``_0925``). Values
+        that a row gets later than the rest of it (``xi_real`` of a patent) come when you name them,
+        and the row then counts from the day after they were there.
+
+        ``where``: a polars filter, done while the table is read: for the big ones, and for tables
+        that go by company, filing or article, which have ``_t`` only::
 
             e = ctx.events("clean/sec/events.parquet", ["event_type"])
             e = e.filter(pl.col("event_type") == "8k_5.02")
             x = np.zeros(p.ret.shape, np.float32)
             x[e["_t"], e["_i"]] = 1.0
 
-        The rules per table, with the reasons, are in ``veyra.research.timing``."""
+            e = ctx.events("clean/sec/facts.parquet", ["cik", "val"],
+                           where=(pl.col("tag") == "Goodwill") & pl.col("cik").is_in(p.cik))
+
+        This is the only way of an idea to a table that says when its rows were known. The rules per table, with the reasons, are in ``veyra.research.timing``."""
         from veyra.research import timing
 
-        if ".." in str(path).replace("\\", "/").split("/"):
-            raise ValueError(f"{path}: a path for ctx.events starts at data/ and has no '..' in it")
-        return timing.events(self.p, self.decides, path, columns)
+        for x in [path] if isinstance(path, (str, os.PathLike)) else path:
+            if ".." in str(x).replace("\\", "/").split("/"):
+                raise ValueError(f"{x}: a path for ctx.events starts at data/ and has no '..' in it")
+        return timing.events(self.p, self.decides, path, columns, where)
 
     def by_now(self, x: np.ndarray) -> np.ndarray:
         """``x``, whose row t holds what was known at 15:30 of t (what the library's helpers give of
@@ -629,16 +640,20 @@ class Ctx:
     def r_now(self) -> np.ndarray:
         """Total return from the close of t-1 to the decision of t: ``r_1545`` at the close. At
         the open ``r_0925``, and 0 for a stock that has a close at t-1 and did not trade before
-        09:25: nothing is known of it, and a split or dividend of t is no gain or loss."""
-        if self.at == "close":
-            return self.r_1545 if self.on_time else self.r_1530
+        09:25: nothing is known of it, and a split or dividend of t is no gain or loss. An unchanged
+        price gives 0 in both, not the 1e-8 that rounding leaves (``EVEN``)."""
+        if self.at == "close" and not self.on_time:
+            return self.r_1530
 
         def f():
-            r = np.asarray(self.snap("r_0925"))
-            quiet = ~np.isfinite(r) & np.isfinite(ops.delay(self.p.logp, 1))
-            return np.where(quiet, 0.0, r).astype(self.float_dtype)
+            r = np.array(self.snap("r_1545" if self.at == "close" else "r_0925"), self.float_dtype)
+            if self.at == "open":
+                r[~np.isfinite(r) & np.isfinite(ops.delay(self.p.logp, 1))] = 0.0
+            with np.errstate(invalid="ignore"):
+                r[np.abs(r) < EVEN] = 0.0
+            return r
 
-        return self.get("snap__r_now_open", f)
+        return self.get(f"snap__r_now_{self.at}", f)
 
     @property
     def logp_now(self) -> np.ndarray:

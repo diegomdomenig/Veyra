@@ -6,7 +6,8 @@ as a private module and hands back its alphas without leaving them in the librar
 ``fence`` watches the process while the idea's code runs and refuses writes, network and
 changes of the environment that the scan could not see.
 
-An idea reads tables one way: ``pl.scan_parquet`` or ``pl.read_parquet`` on files under
+An idea reads tables of events with ``ctx.events``, which knows from which session each row counts;
+bars, features by session and lists of names also with ``pl.scan_parquet`` or ``pl.read_parquet`` on files under
 ``data/``. Those the look-ahead check on real data can cut at a chosen day; ``fence`` refuses
 the closed places among them, SQL and every other reader of polars, whatever name it is called
 by, and ends every table with the last session of the window (``LAST``). ``again`` runs the
@@ -688,7 +689,6 @@ _scratch: tuple[str, ...] = ()
 _code: tuple[str, ...] = ()  # Python, its packages and ours: read by every import
 _through = False  # ``_readers`` is at work: polars may open what it asks for
 reads: dict[str, str] = {}  # the tables behind the running job: pattern -> ``stamp``
-by_hand: set[str] = set()  # those the alpha's own code opened, not ``ctx.events`` or a loader
 
 
 def _norm(path) -> str:
@@ -870,6 +870,27 @@ def _until(lf, rel: str):
     return lf.with_columns(told.values()) if told else lf
 
 
+def _not_by_hand(source, files: list[str], names: list[str]) -> None:
+    """Refuse a table that says when its rows were known: an idea takes it from ``ctx.events``, which
+    gives each row the session that may use it. By its ``known`` or a date of publication an idea is
+    easily a day early, and the check on real data sees that only where something came out late on a
+    day it looks at. Bars and features by session stay open, they have rows for every day; and so do
+    lists of names and calendars that are published ahead."""
+    from veyra.research import real_leak, timing
+
+    for rel in files:
+        t = timing.table_of(rel, names)
+        if t is None or t.rule == "day" or (t.known or t.stamp) not in names:
+            continue
+        if (rule := real_leak.rule_of(rel, names)) and rule.kind in ("static", "fomc"):
+            continue
+        own = [c for c in names if c not in (t.known, t.stamp, "security_id", "src_id", "dst_id")][:2]
+        raise PermissionError(
+            f"an idea must not open {source} by itself: its rows became known at different times. Take "
+            f'ctx.events("{_data(_norm(source)) or rel}", {own!r}): each row with the session that may use it '
+            "(_t) and its stock (_i); where=pl.col(...) == ... filters while it is read (docs/lab/README.md)")  # fmt: skip
+
+
 # tables whose rows from 2024 on lie in a file or folder of their own
 APART = {"clean/intraday/daily_features.parquet": "daily_features_holdout.parquet",
          "clean/intraday/premarket/*.parquet": "../premarket_holdout/*.parquet",
@@ -900,11 +921,12 @@ def _readers(scan, read):
             more = _and_later(sources)
             return _until(scan(source if more == sources else more, *a, **kw), first)
         mine = _allowed(_and_later(sources))
-        by_hand.update(filter(None, (_data(_norm(x)) for x in sources)))
-        first = _data(_norm(_files(mine[0])[0])) if mine and _files(mine[0]) else ""
+        files = [_data(_norm(f)) for x in mine for f in _files(x)]
         through, _through = _through, True
         try:
-            return _until(scan(source if mine == sources else mine, *a, **kw), first)
+            lf = scan(source if mine == sources else mine, *a, **kw)
+            _not_by_hand(sources[0], files, lf.collect_schema().names())
+            return _until(lf, files[0] if files else "")
         finally:
             _through = through
 
