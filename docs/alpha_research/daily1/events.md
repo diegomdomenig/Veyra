@@ -7,7 +7,8 @@ Time of a table row: "day 0" is the session of the first closing decision that m
 
 1. **One thing here is worth keeping: the busy company.** Companies that filed many 8-Ks about deals (and told them in a press release) and about changes of people in the last half year do worse than quiet ones. #1061: gross 2.14, net 1.56 at $1 million, turnover 6% a day, both halves and 2020-2023 alike. The form with fewer choices is #809 (deals told alone, styles left in): gross 1.47, net 1.03.
 2. **It is not proven.** My one prediction for fresh years (October 2009 to 2011, form #1054) failed: 0.63 where I had said above 1. I guess 1.3 to 1.5 gross and about 1 net. The lab's look-ahead checks are still waiting; my own rebuild from the raw filings, a day later, gives the same.
-3. **A good part of the bill comes with the next results**, in the session after the release and not in the night before. That fits "holders believe the story until the numbers come", but I have not shown which number disappoints.
+3. **Where it is lost, but not why.** About half of it is lost around the next results, most of that in the session after the release (-31 bp between busiest and quietest, t 5.4), the rest drop by drop. No number of the quarter explains it, nor the surprise against the estimate, nor the outlook, nor the "adjusted" profit; all numbers together take away a fifth. The count is not a stand-in: growth of debt, goodwill, assets, interest and shares gives 0.06 (#1064), the count without them 2.13 (#1065).
+   It does not pay to hold it larger around the results: the added trades earn about 6 bp a dollar, the plain ones 15.
 4. **Single events are weak as alphas.** In the lab, sales of shares, private sales, shelves, trouble, takeover buyers and activists gave between -0.6 and 0.7 gross. Trading a filing on its day does not pay its costs.
 5. **Long event tables mislead.** -79 bp in days 22-63 after news of a sale of shares became 0.17 in the lab. Beyond the first week believe the book, not the table.
 6. Takeover targets pay what merger arbitrage pays, with its bad months (cash deals: 2.5% a year, worst month -2.9%; deals in shares: 5.4%, worst -11.7%).
@@ -206,8 +207,125 @@ Talk is not needed; trouble with the books is a style bet and nothing else: drop
 
 **Looks altogether:** about 1,400 cells in event tables, about 16 scores on the own scorer, and the lab tests listed above. #1054 and #1061 are the best of a line that I improved over several cycles on the same years, so 2.1 to 2.2 is too high. My guess for new years (a judgement, not a calculation) is a gross of 1.3 to 1.5 and a net of about 1; the fresh years alone would say less (0.63).
 
+# Second part (from 12:40): the coordinator's three questions
+
+## Cycle 9: which number disappoints at busy companies?
+
+**Written before any look (12:45).** At each release I take how busy the company was at the close before (#1061's score) and the numbers of the quarter that is told, against the same quarter a year before, and sales and profit per share against the analysts' estimate. Three steps: (a) which numbers are worse at busy companies, (b) which of these move the price *in the session after* the release and not already in the night, (c) how much of the busy effect in that session is left when the numbers are held equal.
+
+**Expectation.** Busy companies show more shares, more interest, more one-off charges (profit by the accounting rules below the "adjusted" one), lower margins and less cash than a year before. Against the estimate little: analysts know the deals. In the session after the release cash is the number that is read late (the finding of "company"), so cash should explain most of what numbers can explain. But #1054 kept 1.80 of 2.22 beside the cash alphas, so I expect numbers to explain less than a half.
+
+**Wrong if** no number differs with a t above 3, or if the busy effect vanishes (then the count is a stand-in and the number should be traded instead).
+
+**What came out** (own tables `d2`, `d3`, about 150 looks; 81,000 releases 2012-2023; "busy effect" = busiest less quietest by rank, own return in bp, t by session)
+
+| Busy effect | bp (t) | 12-17 / 18-23 / 20-23 | all 19 numbers and the night's move held equal |
+|---|---|---|---|
+| night of the release | -14 (2.0) | -18 / -10 / -10 | -5 (0.7) |
+| **session after** | **-31 (5.4)** | -29 / -33 / -32 | **-25 (4.4)**: -28 / -24 / -25 |
+| next day | -8 (2.2) | -3 / -13 / -11 | -5 (1.4) |
+| days 2-5 | -11 (2.1) | -9 / -13 / -22 | -10 (1.9) |
+
+| Number of the quarter (high = good) | at busy companies, rank | what it is worth in the night | in the session after | busy effect with it held equal |
+|---|---|---|---|---|
+| operating cash | -0.018 (t 4.7) | 197 | **164 (23.6)** | -32 -> -29 |
+| operating margin | -0.034 (8.1) | 310 | 47 (6.5) | -38 -> -37 |
+| less debt than a year before | **-0.086 (18.5)** | 12 | 26 (3.6) | -30 -> -28 |
+| smaller balance sheet; less goodwill | -0.061; -0.048 (16; 12) | -40; -10 | 36; 40 (5) | about -2 each |
+| fewer shares | -0.033 (8.6) | -9 | 2 | no change |
+| GAAP profit not below the "adjusted" one | -0.051 (13.0) | 55 | 29 (4.7) | -33 -> -32 |
+| profit per share; sales, against the estimate | -0.007; -0.003 (1.9; 0.8) | 692; 549 | 54; 28 | no change |
+| outlook raised less lowered | 0.001 (0.2) | | 3 (0.6) | no change |
+
+**No number does it.** As expected the busy have more debt, more goodwill, more interest, more shares, lower margins, a little less cash, and more profit that is only "adjusted"; and analysts know it, they are not surprised. But what is different hardly moves the price in the session after the release, and what moves the price there (cash) is hardly different. All numbers together take away a fifth of the effect. **So the number of filings is not a stand-in for a number.** My story "holders believe until the numbers come" is not supported: the numbers come, and it is not they.
+Correction of cycle 3: it is not quite true that nothing happens in the night. For #1061 it is -14 bp (t 2.0), and this part *is* explained by the numbers. Of the two halves of the score, deals make the session after (-28, t 4.9), people little of it (-9, t 1.6).
+
+Three lab tests follow: the five balance-sheet changes instead of the count, the count with them taken out, and both side by side. **Expected:** 0.3 to 0.6 alone (asset growth gave "company" 0.02), 1.9 to 2.1 for the count without them, no gain from adding.
+
+## Cycle 10: hold it larger around the results?
+
+**Written before any look (12:55).** First a check of the place: is the session after a release special, or does a busy company lose after every loud night? Comparison: sessions after a night with an own move of more than 3% and no release within five sessions. Expected: about half the effect, so that the release is special.
+Then the book. The expected release is last year's date plus 52 weeks (63 sessions after the last release where there is none). Weight k times the normal one from K sessions before it until one session after the release is seen; k = 2, 3, 5 and "only then"; K = 1, 3, 5, 10. Also: the score is renewed only before results and left alone otherwise. Also with the true dates, which is hindsight and only an upper bound (companies announce the date some two weeks ahead, we have no table of that).
+I judge by gross and by **bp per dollar traded of what is added**: (gain with less gain without) / (turnover with less turnover without). Expected: the gross Sharpe rises a little, to 2.3; the added trades earn 6 to 8 bp a dollar, half of what the plain score's trades earn (15), because a position that lives for some days pays twice for 45 bp at most between the extremes. Wrong if the added trades earn more than the plain ones.
+
+**Cycle 9, the three lab tests** (12:42)
+
+| Test (close, without 15 styles) | Gross | 12-17 / 18-23 / 20-23 | turnover | net $1M |
+|---|---|---|---|---|
+| #1064 the five numbers instead of the count | 0.06 | 0.45 / -0.22 / 0.11 | 5% | -0.30 |
+| #1065 the count, the numbers taken out (the lab: a copy of #1061) | 2.13 (t 6.9) | 2.11 / 2.18 / 2.30 | 6% | 1.54 |
+| #1066 both, half each | 1.41 | 1.78 / 1.18 / 1.54 | 6% | 0.81 |
+
+Plain: the numbers are worth nothing and the count loses nothing without them. Don't mix them in. I did not build a score on the *expected* number: for cash, the best of them, the whole difference between the busiest and the quietest (0.018 of a rank) times what cash is worth (164 bp) is 3 of the 31 bp.
+
+**Cycle 10, what came out** (own scorer, `d4`, 31 looks). Is the release special?
+
+| Busy effect in the session (open to close) | a year | bp (t) | 12-17 / 18-23 / 20-23 |
+|---|---|---|---|
+| after a release, night move above 3% | 2,743 | -41 (3.9) | -45 / -38 / -29 |
+| after a release, night below 3% | 4,020 | -23 (3.7) | -19 / -28 / -34 |
+| after a night above 3% without a release | 2,986 | -12 (1.2) | -1 / -20 / -10 |
+| another 8-K in the night, no release | 12,266 | 0 | 2 / -3 / -2 |
+| all other sessions | 365,000 | -1.2 (4.2) | -0.8 / -1.5 / -2.0 |
+
+Yes: it takes the results; a loud night alone does about a third of it, without certainty. But the many quiet sessions count as well: 58 a quarter at -1.2 make -70 bp.
+
+| Held larger around the results | Gross | 12-17 / 18-23 / 20-23 | a year, per gross | turnover | bp a dollar traded | **of the added trades** | net of 5 bp and borrowing |
+|---|---|---|---|---|---|---|---|
+| plain (#1061) | 2.14 | 2.13 / 2.17 / 2.29 | 2.1% | 5.7% | 14.7 | | 1.03 |
+| 2 times, from 3 sessions before | 2.27 | 2.35 / 2.23 / 2.31 | 2.6% | 8.6% | 11.9 | **6.3** | 0.99 |
+| 3 times, from 3 before | 2.26 | 2.38 / 2.19 / 2.24 | 2.9% | 11.3% | 10.3 | 5.8 | 0.87 |
+| 5 times, from 3 before | 2.16 | 2.30 / 2.08 / 2.08 | 3.5% | 15.8% | 8.9 | 5.6 | 0.71 |
+| 3 times, from 1 / 5 / 10 before | 2.26 / 2.19 / 2.21 | | | 11% | 10 to 11 | 6.2 / 5.2 / 4.9 | 0.91 / 0.82 / 0.81 |
+| only then (3 before) | 0.98 | 1.03 / 0.95 / 0.74 | 8.7% | 66% | 5.2 | | 0.00 |
+| with the true dates (hindsight): 2 times, 3 before | 2.26 | 2.28 / 2.27 / 2.43 | 2.6% | 8.9% | 11.6 | 6.2 | 0.97 |
+| with the true dates: only then, 3 before | 1.31 | 1.02 / 1.55 / 1.60 | 14.6% | 87% | 6.7 | | 0.29 |
+| score renewed only in the 10 sessions before results | 1.54 | 1.41 / 1.71 / 1.91 | 1.9% | 4.5% | 16.4 | | 0.77 |
+
+**What it means.** As expected almost to the number: gross goes from 2.14 to 2.27 (within chance), and each dollar added earns about 6 bp, against 15 for the plain score and about 5 of cost. **It does not pay to hold it larger around the results**, not as a book and not inside a larger one, unless the trades cost the big book less than about half of 5 bp because others cancel them. Better dates would not change it. Renewing the score only before results saves too little turnover for what it loses.
+One thing for the combined book: when a trade in a busy or quiet name is due anyway, it is better done before the results than after.
+
+## Cycle 11: what happens in that session?
+
+**Written before any look (13:05).** If no number is behind it, two stories are left. (a) *The adjusted headline*: busy companies show a good "adjusted" profit, the night buys it, the session reads the rest. Then the effect should sit where the profit beat the estimate **and** the accounting profit is well below it (-50 bp or more), and be near zero where both are the same. (b) *Cash is read more slowly where there is more to read*: then the cash line (164 bp in the session) should be worth about half as much again at busy companies, and that would be of use to the alphas on cash. I also look at when it happens: until 10:00 (the call) or later. Wrong if the products have a t below 2.
+
+**What came out** (own table `d6`, about 35 looks)
+
+| | session after the release, bp (t) | 12-17 / 18-23 / 20-23 |
+|---|---|---|
+| busy effect, open to 9:35-10:00 | -14 (3.8) | -11 / -16 / -21 |
+| busy effect, from there to the close | -17 (4.1) | -18 / -16 / -11 |
+| busy x operating cash | -2 (0.1) | 25 / -27 / -45 |
+| busy x cash less profit | -60 (2.5), the wrong way | -25 / -93 / -45 |
+| busy x accounting profit less "adjusted" | -7 (0.3) | -41 / 28 / 42 |
+| beat the estimate, accounting profit well below it (10,124) | -55 (2.9) | |
+| beat the estimate, both about the same (16,424) | -23 (1.8) | |
+| beat the estimate, accounting profit above (8,532) | -47 (2.5) | |
+| missed the estimate: below, same, above | -21, -19, -60 (0.8, 1.3, 2.6) | |
+
+**Both stories fail.** The headline "adjusted" profit has nothing to do with it: where the accounting profit is *above* the adjusted one the busy lose as much. And cash is worth the same at the busiest third (171 bp) as at the quietest (174): nothing to gain for the alphas on cash. Half of the loss comes before 10:00 and half after, so it is not the call alone.
+So I know *where* the loss comes (session after the results, more at smaller companies, product with size t 2.9) but not *why*. An effect without a known reason deserves less trust, also because the fresh years were weak.
+
+## Count: spin-offs, new listings, lock-up ends (13:10, no returns looked at)
+
+| 2012-2023, a year | In our lists | traded enough and above $5 | median traded a day, first 60 sessions | median market value | prices |
+|---|---|---|---|---|---|
+| New listings (`ipo`) | 80 (9 in 2022, 146 in 2021) | 68 | $5.3M (upper quarter above $14M) | $1.0bn (known for 72%) | daily from the first session |
+| Lock-up ends (nearly all day 180) | 82 | 66 just before the end | $5.0M just before the end | | daily, all; the end is session 119, known since the listing |
+| Spin-offs | 12 (7 to 23) | 11 | $24M (upper quarter above $50M) | $2.2bn | daily from the first session |
+| Other new listings (direct, moved, from other markets) | 35 | 18 | $1.5M | $0.6bn (44% known) | daily |
+
+"Traded enough" = more than the least traded member of the universe at that time ($0.5M a day in 2012, $2.5M in 2021).
+
+**Two faults that must be mended before any test:**
+1. **The lists were made with hindsight.** They hold only companies that joined our universe later. The price table has 3,600 more new common stocks in these years; not one of them ever joined, and none is in a list. About 870 of them (73 a year) traded enough and above $5 in their first 90 days; some are "when issued" lines and old companies under a new name, but new listings that soon failed must be there too. A test on the lists of today would buy survivors: new listings would look too good and shorts at the lock-up end too bad. The list must be made again from the prospectuses and the price table.
+2. **No minute data**: for new listings none of the first 240 sessions are in `daily_features`, for spin-offs 10%. So no 9:35 price, no spread, no measured auction cost; only open and close of the day.
+
+Also: some spin-offs stand under their "when issued" line (a ticker with "w" or "WV"), not under the later one.
+**Is it worth it?** Spin-offs are large enough, but 12 a year will not give a proof in 12 years. New listings and lock-up ends are 65 to 70 a year, small, and a short at a lock-up end is the dearest kind to borrow. With the list mended, lock-up ends are the one of the three I would test.
+
 ## Next questions
 
-1. Why do busy companies disappoint in the session after the release: margins, cash or the share count? If it is cash or shares, the release line has it already.
-2. Which departures count: who leaves, and is it said with a press release or only in the filing? This needs the text of 8-Ks without results, which the clean tables do not hold.
-3. A true fresh test of #1061 exactly as it stands. Only 2024 onward is left for that, and the owner decides about those years.
+1. Is it the company or its people? The text of the 8-Ks (which departures, which contracts) is the only place left for a reason. It is not in the clean tables.
+2. A list of new listings made without hindsight, then lock-up ends.
+3. A true fresh test of #1061 exactly as it stands; only 2024 onward is left, and the owner decides about those years.

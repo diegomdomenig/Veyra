@@ -94,3 +94,9 @@ A dash between the two ends of a range is read as 0: "$1.43 - $1.53" gives the p
 - **As an overlay on version 1** the index-day trades add a little at a size of 25% (net 2.24 to 2.39), all of it since 2018, and lose at full size. Not added.
 - **Pay day (#1038) is clean:** only dividends declared before the day are used; one session late it is half as good, two late it is nothing. It is a fast alpha for version 3.
 - **Never list or scan the whole data folder** from your own code: it took 14 GB and held everyone up for ten minutes.
+
+## 2027-01-02, 13:00: events, second round
+
+- **Busy companies (#1061) stand, without a known reason.** They lose 31 bp in the session after their results, and none of 19 reported numbers explains it: with those numbers taken out the alpha is the same (#1065, gross 2.13). The count is not a stand-in for a bad balance sheet. But "we know where, not why", with weak fresh years (2009-2011), is a reason for less trust.
+- **Holding it larger around the results does not pay:** the added trades earn 6 bp per dollar, about what they cost. Use for the book: a trade in such a name that is due anyway is better done before the results than after.
+- **The lists of new listings, lock-up ends and spin-offs were made with hindsight:** they hold only companies that joined our universe later. Don't test on them until they are made again from the price table and the filings of the time.
