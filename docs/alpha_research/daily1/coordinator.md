@@ -15,3 +15,9 @@
 - "Five min on" also shows the book traded at the average price of 09:35-10:00, before and after costs.
 - Every answer, `top` and `search` show the Sharpe of 2020-2023 by itself, old answers too.
 - Order-flow columns (`_ix_data.trades`) can be checked for look-ahead now: `--again` for tests that say "not ruled out".
+
+## 2027-01-02, 07:30: numbers first
+
+- The lab gives the numbers of all waiting jobs first and checks for look-ahead afterwards. `--wait` returns with the numbers ("look-ahead check pending"), `--wait-check` waits for both. Nothing counts before its check is a pass.
+- Checks start by themselves only above the luck bar. For anything you rely on below it: `--leak`.
+- `ctx.events` puts all filings from before the panel on row 0: drop `_t` = 0. Sort with a full tie-break before `unique` or "first", or the check sees differences that are none (#278).

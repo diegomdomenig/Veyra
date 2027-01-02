@@ -344,6 +344,17 @@ def _texts_done(p: subprocess.Popen | None) -> None:
         alert(f"the news texts of this evening are not saved ({code}): the next session and the next evening try again", critical=False)
 
 
+def _borrow(day: date) -> None:
+    """The broker's list of what can be shorted, for later backtests. Nothing waits for it or needs it."""
+    try:
+        from . import borrow_list
+
+        borrow_list.keep(day)
+    except Exception as e:  # noqa: BLE001 - the norms must be built all the same
+        log.exception("the broker's list")
+        alert(f"the broker's list of what can be shorted is not saved today: {type(e).__name__}", critical=False)
+
+
 def prepare() -> int:
     """The norms of the next session and what is built from them, on the evening before, and the texts of the news that no session
     saw. Returns the exit code."""
@@ -357,6 +368,7 @@ def prepare() -> int:
     texts = None
     try:
         texts = _texts(Path(__file__).resolve().parents[1])
+        _borrow(today)
         with _log(LIVE / "norms") as out:
             b, told = Builder(session, Path(__file__).resolve().parents[1], out, []), False
             while why := b.one():

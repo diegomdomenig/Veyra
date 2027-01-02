@@ -13,6 +13,15 @@ All numbers: gross Sharpe, unsmoothed, 2012-2023, neutral to industry, beta, vol
 8. Before the open the order is the same, but most of the gain is in the opening print (fairly sure).
 9. All of it is **small per unit traded** (about 3% a year on gross 1) and **weaker since 2018** (1.4 to 1.6 against 2.4 to 2.9).
 
+**After round 2**
+
+10. **Many small and slow bets pay better than few large ones** (fairly sure). Bets grow with the size of the move, but roughly in proportion, and need as much hedge: 3.7 bp per dollar traded against 5.6 to 7.2 for the slow score in all stocks.
+11. **The slow score pays for its trades in the closing auction** if the lab's cost model is right (about 3 bp a dollar for $1M): net about 1.0 at half-life 10 to 40 (not sure: the slip of an auction is assumed). At 5 bp a side 0.6 to 0.7. At the dearest third of stocks nothing is left, and at $10M little.
+12. In every size a move with nothing new said comes back and one with something new does not (sure). Finer kinds of news do not improve the score (fairly sure).
+13. Very large unexplained moves (4 deviations and more) came back only in 2020 and 2021. No law.
+14. Pressure is more common at the turn of a quarter (fairly sure, 48 quarters), and since 2020 it is paid mainly when VIX is high (not sure: not so before).
+15. Industries' moves are not sorted by the same questions. Pressure is a matter of the single stock.
+
 ## Cycle 1: does the way of taking out the common part matter?
 
 **Question.** The plain 5-day reversal has Sharpe 0.81. It bets against the stock's own move and against the common part (styles, industries). If reversal is pay for taking the other side of someone who must trade one stock, only the own part should come back.
@@ -391,3 +400,12 @@ Size of the book, half-life 10 / 20 / 40, net: $100,000 1.35 / 1.41 / 1.29; $1M 
 | #313 | control: small moves (0.5 to 1), both signs agree | 1.42 | 4.6 | 2.38 / 0.80 | 0.63 | 33% | 2.2 | 0.06 |
 
 Both controls earn less per dollar, as written down before (1.2 and 2.2 against 3.7). But the slow score in all stocks earns 5.6 to 7.2 per dollar. **Few and large is worse, not better.** One thing for the bets: in 2020-23 they hold (1.42) where the small moves fade (0.63).
+
+**Still waiting when this round was closed:** job 70 (`lab_resid_new10`, `new20`, `new10_hold`, `new20_hold`, `own10_hold`), job 71 (`lab_resid_quarter10`, `quarter21`, `quarter10_other`), job 72 (`lab_resid_new20_risk`, `new40_risk`, `own20_risk`). All numbers on them above are from my own copy of the lab's book and have passed **no look-ahead check**. My copy gave 1.92 where the lab has 1.96 (#186). The text of job 70 says its rules were written down before the look; that is true of the holding rule only (see the correction in cycle 10). The queue stood still because job 67 ran out of memory again and again.
+
+**Number of looks in round 2:** 17 new alphas sent (6 answered), and roughly 600 numbers in own analyses, most of them cells of the event tables with their halves. With round 1 about 2,000.
+
+## Where I would go next (after round 2)
+1. What does the closing auction really cost? The whole net result hangs on an assumed 1.5 bp. Compare the auction price with the quotes just before it, for orders of our size, by stock and by day.
+2. Put the slow score into a mix with the other slow scores (peers, cash, night share) and count costs on the trades of the mix: opposite trades cancel, and correlations are near zero.
+3. Use pressure to time other trades: when another alpha wants to buy a stock that has just been pushed up without news, wait. That earns the edge without a trade of its own.

@@ -7,12 +7,13 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import httpx
+import polars as pl
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from veyra_live import borrow_list, guard  # noqa: E402
 from veyra_live import broker as B  # noqa: E402
-from veyra_live import guard  # noqa: E402
 from veyra_live.broker import Account, Alpaca, BrokerError, Rejected, Unknown, Unsent  # noqa: E402
 from veyra_live.guard import Guard, Refused  # noqa: E402
 from veyra_live.settings import NY  # noqa: E402
@@ -196,6 +197,20 @@ def test_what_can_be_shorted(monkeypatch):
     a, _ = answers(monkeypatch, httpx.Response(200, json=[
         x | {"symbol": "EASY"}, x | {"symbol": "HARD", "easy_to_borrow": False}, x | {"symbol": "NOW", "borrow_status": "hard_to_borrow"}]))  # fmt: skip
     assert [k for k, v in a.assets().items() if v.shortable] == ["EASY"]
+
+
+def test_the_list_of_what_can_be_shorted_is_kept_once_a_day(monkeypatch, tmp_path):
+    monkeypatch.setattr(borrow_list, "LIVE", tmp_path)
+    rows = [{"symbol": f"S{i}", "tradable": True, "shortable": i % 2 == 0, "easy_to_borrow": False, "other": 1} for i in range(1200)]
+    a, seen = answers(monkeypatch, httpx.Response(200, json=rows))
+    x = pl.read_parquet(borrow_list.keep(D, a))
+    assert x.height == 1200 and x["shortable"].sum() == 600 and x["borrow_status"].null_count() == 1200
+    borrow_list.keep(D, a)
+    assert len(seen) == 1
+    a, _ = answers(monkeypatch, httpx.Response(200, json=rows[:5]))
+    with pytest.raises(ValueError, match="only 5"):
+        borrow_list.keep(date(2021, 3, 3), a)
+    assert len(list(tmp_path.rglob("*.parquet"))) == 1
 
 
 def test_the_calendar_knows_early_closes(monkeypatch):

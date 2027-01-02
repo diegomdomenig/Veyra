@@ -7,7 +7,7 @@ from datetime import UTC, date, timedelta
 from types import SimpleNamespace
 
 import pytest
-from veyra_live import backup, sessions
+from veyra_live import backup, borrow_list, sessions
 from veyra_live import supervise as S
 from world import ny
 
@@ -116,6 +116,8 @@ def d(monkeypatch, tmp_path):
         monkeypatch.setattr(m, "LIVE", tmp_path)
         monkeypatch.setattr(m, "now", lambda: (ny(d.session, 0, 0) + timedelta(seconds=d.at)).astimezone(UTC))
     monkeypatch.setattr(S, "awake", lambda on: None)
+    monkeypatch.setattr(borrow_list, "keep", lambda day: lists.append(day))
+    lists = Day.lists = []
     monkeypatch.setattr(S, "alert", alert)
     monkeypatch.setattr(S, "WATCH", 0)
     monkeypatch.setattr(S, "frozen", lambda out: tmp_path)
@@ -296,6 +298,14 @@ def test_the_evening_builds_the_next_session(d):
     evening = [n for n, *_, at in S.EXTRAS if at >= S.EVENING]  # the trades of the day are there in the morning only
     assert [n for _, n in d.extras] == evening == ["links", "tables of the event trades"]
     assert d.extras[0][0] == hour(22, 20)  # EDGAR's index is there
+
+
+def test_the_list_of_what_can_be_shorted_is_kept_and_nothing_waits_for_it(d, monkeypatch):
+    d.at = hour(20, 35)
+    assert S.prepare() == 0 and d.lists == [D] and not d.said
+    monkeypatch.setattr(borrow_list, "keep", lambda day: 1 / 0)
+    d.at = hour(20, 35)
+    assert S.prepare() == 0 and len(d.said) == 1 and d.critical == [False] and len(d.built) == 2
 
 
 @pytest.mark.parametrize("code, said", [(0, ""), (1, "(1)"), (None, "too long"),

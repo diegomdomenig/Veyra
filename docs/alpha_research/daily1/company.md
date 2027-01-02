@@ -11,7 +11,7 @@ Researcher "company". Simple English, newest cycle last. All numbers are gross, 
 5. **The open is the place, not the close** (5.9 against 3.5): the day after the release is when it is made, half of it by 10:00.
 6. **Other lines first seen in the release behave alike but are small**: inventory, receivables, capital spending (1.7 alone, 2012-23). Tone, momentum and the last month add a little (6.1 for the whole).
 7. **It faded.** 2012-19 was excellent. From October 2020 to June 2021 it was gone, and I can't explain most of that. 2022-23 before costs is about four fifths of the level of 2012-17 in the lab's book (5.9 against 7.3, #290) and less than half in an event book (3.8 against 8.6).
-8. **After honest costs a daily book of it is worth nothing at $1M.** An event book (in 9:35-10:00, out at the third close) has 1.5 to 2.4 over all years, but only 0.6 to 1.2 in 2022-23 and below zero in 2020-21 (liquid third: about zero). At $100,000: 1.4 to 1.9 in 2022-23.
+8. **After honest costs little of it is left at $1M.** The fast daily books at the open are below zero (#210 -0.8), the slower ones just above (#208 0.6, #201 1.2), the closing ones, weak before costs, as good (#207 1.35, #209 1.1). An event book (in 9:35-10:00, out at the third close) has 1.5 to 2.4 over all years, but only 0.6 to 1.2 in 2022-23 and below zero in 2020-21 (liquid third: about zero). At $100,000: 1.4 to 1.9 in 2022-23.
 9. **Away from the report date the figures say little** in 2012-23. Value is nothing, asset growth nothing. Four slow ones together have 1.3, in a few good years.
 10. Foreseeing the next cash flow from the accounts works for the accounts, not for the price.
 
@@ -259,3 +259,19 @@ More than half of the costs of the $1M book are its own impact, as the model has
 
 Looks of this cycle: 16 books at $1M, 8 at $100,000, 16 with the limit, and 16 of a wrong version that I threw away.
 
+**The main tests again with the new costs** (#355 to #365, the same alphas with the mended line; Sharpe before costs as before):
+
+| Alpha | Auction | Before costs | 2020-23 | Average of 09:35-10:00 | $1M in the auction | $1M in 09:35-10:00 |
+|---|---|---|---|---|---|---|
+| three readings (#207) | close | 2.86 | 1.5 | | **1.35** | |
+| three readings, sharp (#209) | close | 3.46 | 1.8 | | 1.07 | |
+| cash surprise (#193) | close | 2.50 | 1.3 | | 1.07 | |
+| fresh only from a release (#199) | close | 1.48 | 1.0 | | 0.82 | |
+| three readings (#208) | open | 5.32 | 3.4 | 4.29 | 0.60 | 0.48 |
+| three readings, sharp (#210) | open | 5.85 | 4.0 | 4.98 | -0.82 | -0.33 |
+| cash surprise (#198) | open | 5.01 | 3.0 | 3.97 | 0.55 | 0.34 |
+| fresh only from a release (#201) | open | 3.57 | 2.2 | 2.67 | **1.15** | 0.70 |
+| cash less profit (#203) | open | 4.20 | 3.1 | 3.39 | -1.16 | -0.79 |
+| last two sessions only (#211) | open | 4.09 | 2.1 | 3.67 | -1.48 | -0.27 |
+
+The expensive hour takes the whole advantage of the open. After costs close and open are equal, and the slowest book of the open is its best.

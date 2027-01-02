@@ -1,13 +1,15 @@
 # Notebook: factor (common factors, macro, conditions)
 
 ## What I believe now
-(last change: cycle 12)
+(last change: cycle 21)
 
-- **Indebted companies follow the market late**, over about ten days (#79, #197). Fairly sure: controls empty, larger moves give more, every year positive. But it was chosen after looking at 100 pairs, and it earns only 5 to 7 bps per dollar traded.
-- **Styles built from company figures and prices can be forecast one day ahead**, by their own day (#24) and by what market and macro series did (#106, #107). Sure of the gross effect (the rule uses the past only). Too fast to trade alone.
-- **Reversal is paid only when the stocks' own returns are spread wide for the past year, or after large market moves.** In calm times it earns nothing (#282: 0.02). Sure of the direction in both halves, less of the size: 2019 is a clear exception.
-- The common news before 09:25 is only partly in the opening auction (#25, #69, #98). Sure, but not tradable alone.
-- No longer believed: style momentum beyond a day (#26, #27, #242), calendar of styles (#249), PCA factor momentum (#31, #195), changes and risk of exposures (#108 to #114), macro trends (#159, #160), slow credit measures (#156 to #158).
+- **Who takes a stock over and who sells it short says something slowly** (cycles 16 to 21). #394, mean of ranks of the shift from other institutions to hedge funds and the short share of half a year: 1.40 gross, 1.26 after styles, 4% turnover, net 0.98 at 5 bps, 2020-23 1.01. Fairly sure of the shift: its own predictions held and the controls have the other sign or nothing. Less sure of the size: both parts were chosen on the same years. Ownership in few hands is only a style.
+- **Indebted companies go on with the market after large moves**, for some days (#79, #197, best as an event of 5% with half-life 5: 1.13 at 6% turnover, 12 bps per dollar). Sure that it is there and about debt. **No longer believed: that it is fear of default.** Companies near trouble are not later than sound ones.
+- It is no family: oil, rates and the own industry are not followed late.
+- **Styles built from company figures and prices can be forecast one day ahead** (#24, #106, #107). Too fast to trade alone.
+- **Reversal is paid only when the stocks' own returns are spread wide, or after large market moves** (#281, calm control #282: 0.02). Smoothed by 10 days it earns 11 bps per dollar.
+- The common news before 09:25 is only partly in the opening auction (#25, #69, #98). Not tradable alone.
+- No longer believed: style momentum beyond a day, calendar of styles, PCA factor momentum, changes and risk of exposures, macro trends, slow credit measures, insiders, amount of shares short, shares not delivered, new debt.
 
 ## Cycle 1: do factor returns have a structure in time?
 
@@ -261,20 +263,157 @@ New debt has no clear sign in this story (a company that just borrowed is safe f
 
 Coverage (`b1.py`, share of the universe): debt due in a year 0.33 (2012) to 0.48, interest and operating income 0.70 to 0.77, selling costs 0.43 to 0.47.
 
+**Results** (own scorer, see the note before cycle 18; close; half-life 0 unless said).
+
+| What | Sharpe | 2012-17 / 2018-23 | 2020-23 | Turnover | bps per dollar | Net of 3.5 bps |
+|---|---|---|---|---|---|---|
+| #197, 3%, held 10 days | 1.08 | 1.15 / 1.08 | 1.27 | 12% | 7.4 | 0.56 |
+| 5%, held 10 days | 0.82 | 0.67 / 0.96 | 1.12 | 7% | 7.5 | 0.43 |
+| 3%, only top and bottom fifth of leverage | 1.10 | 1.00 / 1.21 | 1.40 | 12% | 10.2 | 0.72 |
+| among indebted: debt due within a year | **-0.45** | -0.10 / -0.69 | -0.25 | 12% | -2.3 | |
+| among indebted: interest hardly earned | **0.11** | -0.14 / 0.24 | 0.28 | 13% | 1.0 | |
+| among indebted: losses | **0.25** | 0.11 / 0.35 | 0.21 | 13% | 2.0 | |
+| control: fixed costs in place of leverage | -0.12 | -0.38 / 0.01 | -0.06 | 12% | | |
+| few articles / many articles | 0.86 / 0.90 | both halves positive | 0.77 / 1.29 | 16% | 5 | 0.23 / 0.28 |
+| only while the move is 3% or more | **1.58** | 1.91 / 1.51 | 1.47 | 19% | 4.7 | 0.40 |
+| the same, half-life 5 | 1.06 | 0.95 / 1.18 | 1.58 | 10% | 8.6 | 0.63 |
+| only while it is 5% or more | 1.16 | 1.37 / 1.23 | 1.22 | 10% | 5.4 | 0.40 |
+| **the same, half-life 5** | **1.13** | 1.08 / 1.24 | 1.41 | **6%** | **12.1** | **0.80** |
+
+**What it means, by the story's own predictions.** Dose: half right (the ends of leverage give more per dollar, a higher threshold only with smoothing). **Nearness: wrong, all three.** Control: empty, as it should be. Attention: wrong. Direction: undecided. So the effect is real and it is about debt (cycle 6), but it is *not* about fear of default: among indebted companies the shaky ones are not later than the sound ones. I give up the sentence "debt gets safer and owners notice late". What is left is a fact without a proven reason: how much a company owes tells how its stock goes on after a large market move. In the best form the trade must be quick: one day later 0.95, five days later 0.54, three weeks later 0.26 (`b6.py`). Liquidity low/middle/high 0.95 / 0.48 / 0.94; long side 0.93, short side 0.63. The best 30 days make 60% of it. Half-life 5 is the best of five shown, so the net number is a little too good.
+
 ## Cycle 14: is every dependence followed late?
 
 **Question.** Is lateness a matter of credit, or do stocks follow any large common move late that they depend on? **Rule before the tests, one for all:** a factor's last 10-day move is large when it is at least its own usual 10-day deviation (daily deviation of the past year times root 10); its direction is held at most 10 days; the score is the stock's dependence times this direction. Dependence is measured (252-day beta beside SPY), or a figure where there is one (leverage for credit). **Expected if general:** all six positive, 0.5 or more. **My guess:** only credit, as a stock's measured delay was noise in #86 and macro trends failed in #159.
 
 (Cycle 13, direction and age, `b2.py`, stored P&L of #197.) After falls 1.45 bps a day, after rises 0.86 (2012-17: 0.86 and 1.00; 2018-23: 1.82 and 0.74; 2020-23: 2.10 and 1.04): more after falls only in the second half, so prediction 5 is neither confirmed nor refuted. Unexpected: nearly everything is earned on the days on which the ten-day move is **still** 3% or more (36% of the days: 2.4 bps, Sharpe 2.5; 2012-17 3.7, 2018-23 2.1, 2020-23 1.9). In the days after it has shrunk below 3% the book loses (-0.4). That is what the story should have said: when the market comes back, the reason to follow is gone. So I break my rule of "no other states" once, openly: no holding on, flat as soon as the move is below the threshold (3% and 5%).
 
+**Results** (own scorer).
+
+| Dependence times its last large move | Sharpe | 2012-17 / 2018-23 | 2020-23 | Turnover |
+|---|---|---|---|---|
+| oil, within industries / not neutral to them | 0.20 / 0.29 | 0.29 / 0.13; 0.38 / 0.20 | 0.17 / 0.19 | 13% |
+| rates (TLT), within / not neutral | -0.33 / -0.21 | -0.69 / -0.23; -0.51 / -0.09 | -0.26 / -0.05 | 13% |
+| leverage, move of HYG beyond SPY and TLT | 0.76 | 1.07 / 0.57 | 0.17 | 10% |
+| own industry | 0.04 | 0.62 / -0.34 | -0.40 | 24% |
+
+**What it means.** There is no family. Oil, rates and the own industry are followed at once. Only leverage is late, and it follows the whole market, not the part of credit that is its own (that part is 0.17 since 2020). I wrote that guess before.
+
 ## Cycle 15: people inside the company
 
 **Question.** Nobody has tested insiders yet. Officers and directors who buy their own stock with their own money know it is cheap, and have few other reasons. Selling has many reasons. **On the other side:** investors who do not read Forms 4, or wait for numbers. **Rule before the tests:** window of 126 sessions (half a year, the time in which they may not sell again), officers and directors only, holders of 10% left out, number of people-days, not dollars; 0 for all others. **Expected:** buying 0.5 to 0.9 and stronger in the first month; selling outside of plans weaker (0.2 to 0.4); control (shares kept back for taxes, code F) nothing. **Wrong if** the control does as well or buying has nothing after styles (insiders buy what has fallen). Turnover should be about 2% to 8%.
+
+**Results** (own scorer): officers' and directors' buying, half a year 0.27 (2020-23 0.05), last month 0.33 (0.41), in dollars 0.30 (0.14); selling, sold, -0.09; control (taxes) -0.32. Turnover 3% to 13%. **What it means:** nothing worth having in the 2,000 largest stocks after beta, volatility and size. The order is as expected, the size is a third of it. Not pursued: insiders buy in few and small companies.
 
 ## Cycle 16: who holds the stock (13F, from 2013)
 
 **Question.** Do holdings of institutions say something, slowly? Three different reasons, each with its own sign, written before the tests: (a) *more holders*: when many funds open a position, good opinions are no longer locked out, positive (0.3 to 0.5); (b) *informed holders*: what hedge funds add, and what they hold among their ten largest positions, positive (0.5), stronger than (c) the control, what all institutions add; (d) *crowded*: shares in few hands, and holdings that are large against the daily volume, fall harder when somebody must sell: negative. **Wrong if** hedge funds say no more than all institutions. **Rule:** only reports known 48 days after the quarter's end, first reports only, held until the next quarter; turnover 1% to 4% by nature. Checked before (`b3.py`): reading a quarter takes half a second.
 
+**Results** (own scorer; data from May 2013).
+
+| What | Sharpe | 2012-17 / 2018-23 | 2020-23 | Turnover | bps per dollar | Net of 3.5 bps |
+|---|---|---|---|---|---|---|
+| more holders | 0.25 | 0.40 / 0.18 | 0.20 | 4% | 7 | 0.12 |
+| **hedge funds added** | **0.89** | 1.17 / 0.71 | 0.81 | 4% | 11 | 0.60 |
+| control: all institutions added | **-0.47** | -0.13 / -0.68 | -0.98 | 4% | | |
+| among the ten largest of hedge funds | 0.52 | 0.30 / 0.67 | 0.57 | 3% | 16 | 0.41 |
+| few hands, sold | 0.71 | 0.50 / 0.86 | 1.01 | 2% | 18 | 0.56 |
+| days of volume to get out, sold | 0.11 | -0.49 / 0.45 | 0.72 | 4% | 2 | |
+
+**What it means.** The story's own test holds: hedge funds and all institutions have *opposite* signs. Few hands is as expected, too. Days to get out is not stable. Goes on in cycle 19.
+
 ## Cycle 17: shorting and outside money, the slow forms
 
 **Expected, before the tests.** #151 (short share of 21 days) should hold at 126 days with less turnover (0.7 to 1.0; if it dies, the edge was in the recent part). Shares not delivered (hard to borrow) sold: 0.5, mostly in the less liquid third. Outside money: companies that raise it do worse, debt and equity both 0.3 to 0.5, and the sum better than the parts. Wrong if only the payout side works, which the company researcher already has in #240 (buybacks).
+
+**Results** (own scorer): short share of 126 days, sold: 1.02, as #151, at 4% turnover instead of 11% (table in cycle 18). Shares not delivered 0.42 (1.21 / -0.13; 2020-23 -0.30): gone. New debt -0.12, new shares 0.37 (2020-23 0.43), both 0.30: only new shares, which is the other side of #240's buybacks. Not pursued.
+
+(**How these numbers were made.** The lab stood still from about 05:50: its workers ran out of memory and began again and again, so none of my waiting jobs was answered. I wrote a small scorer of my own (`score.py`, scratch folder) with the lab's steps: rank, neutral to industry, beta, volatility and size, smoothed, neutral again, close to close. It gives the lab's numbers for #197 (1.08; halves 1.15 and 1.08; turnover 12%), #79, #281 and #151. It has **no look-ahead check** and takes a flat 3.5 bps per dollar traded as cost. All ideas scored this way are in the lab's queue already, so they are counted as tries.)
+
+## Cycle 18: what is the slow short share?
+
+(Written after seeing in my own scorer that the share of 126 days keeps the whole Sharpe of the 21 days, 1.02, at 4% turnover.) **Question.** Is it knowledge of short sellers about the company, a bet on styles, or only the venue? The short file covers trades off the exchanges, so a high share could mean many things. **Expected if it is knowledge:** the own part, without 15 styles, is at least half as strong as the whole; shares short (from 2018) say the same, 0.4 or more; both together are better than each; the **control**, the share of all volume that is in the file at all, is empty. **Wrong if** only the style part works or the control does as well. Neighbour: 252 days.
+
+(Cycle 18, results, own scorer.)
+
+| What (sold) | Sharpe | 2012-17 / 2018-23 | 2020-23 | Turnover | bps per dollar | Net of 3.5 bps |
+|---|---|---|---|---|---|---|
+| short share, 126 days | **1.02** | 1.79 / 0.65 | 0.59 | 4% | 20 | **0.84** |
+| neighbour: 252 days | 0.82 | 1.40 / 0.52 | 0.46 | 3% | 20 | 0.67 |
+| own part, without 15 styles (half-life 10) | 0.86 | 1.49 / 0.60 | 0.52 | 2% | 23 | 0.73 |
+| the part styles explain | 0.56 | 0.64 / 0.57 | 0.66 | 9% | 8 | 0.30 |
+| control: share of volume that is in the file | -0.23 | -0.05 / -0.35 | -0.41 | 4% | | |
+| shares short over shares outstanding (only 2018-23) | 0.02 | - / 0.02 | -0.09 | 3% | | |
+| mean of both | 0.85 | 1.79 / 0.42 | 0.35 | 4% | 15 | 0.65 |
+
+**What it means.** Knowledge rather than style: the own part keeps most of it, and the venue says nothing. But one prediction failed: the *amount* of shares short says nothing, so adding it only hurts. Amounts contain hedges and arbitrage (convertible bonds, mergers) that stay for years; the flow does not. That is an explanation after the fact. It is weaker since 2018, and 2018 and 2020 are below zero.
+
+## Cycle 19: hedge funds against the others
+
+(Written after cycle 16's numbers from my scorer, table there: what hedge funds add 0.89, what all institutions add -0.47.) **Question.** Is it what hedge funds know? **Checked first:** the kind of adviser is the one known at the time of the filing, no hindsight. **Expected:** the shift of a stock from others to hedge funds is at least as good as the added shares (0.9 or more); the number of hedge funds agrees (0.5); what the others add, sold, 0.4; the **control**, the same change one quarter older, half or less; over four quarters about 0.6. **Wrong if** the old change is as good as the fresh one (then it is a lasting trait of the stock, no news) or the number of funds says nothing. Last, one plain mean of ranks of the three things about owners that had a reason and worked (shift, few hands, short share): expected 1.3; it is chosen after seeing its parts.
+
+(Cycle 19, results, own scorer; 13F data from May 2013 on, so the years before are empty.)
+
+| What | Half-life 0 | Half-life 10 | 2012-17 / 2018-23 (0) | 2020-23 (0) | Turnover | bps per dollar | Net of 3.5 bps (0 / 10) |
+|---|---|---|---|---|---|---|---|
+| shift to hedge funds, one quarter | 0.95 | **1.10** | 1.20 / 0.83 | 1.03 | 4% | 12 | 0.67 / 0.85 |
+| over four quarters | 1.01 | 0.92 | 1.10 / 1.01 | 1.29 | 3% | 18 | 0.82 / 0.75 |
+| control: one quarter older | **0.83** | 0.57 | 0.22 / 1.26 | 1.36 | 3% | 11 | 0.55 / 0.32 |
+| number of hedge funds | 0.37 | 0.54 | 0.99 / 0.00 | 0.02 | 4% | 5 | 0.10 / 0.30 |
+| what the others add, sold | 0.85 | 0.79 | 0.75 / 0.96 | 1.25 | 4% | 14 | 0.63 / 0.61 |
+| mean rank: shift, few hands, short share | **1.35** | 1.28 | 1.99 / 1.05 | 1.13 | **4%** | 21 | **1.12 / 1.12** |
+
+**What it means.** The shift is real in both halves and since 2020. But the control is not empty: the old change still earns, mostly since 2018. Either the price needs half a year (then the four-quarter form is the natural one, and it is as good), or something lasting hides in it. The number of funds is weak: it is the size of the position that says something. "What the others add, sold" is half about new shares (P&L correlation 0.56 with companies that raised equity, which is known); the shift is not (0.20). **The mean of three** is the best slow book I have found: its parts correlate 0.10 to 0.42, it has nothing in common with #240 (0.02) or #79 (-0.11), a little with reversal #281 (0.37). It was chosen after seeing its parts.
+
+## Cycle 20: which hedge funds, and is it their decision?
+
+**Expected, before the test:** (1) funds with at most 50 stocks carry more than funds with more than 200 (0.8 against 0.4): who owns few has studied them; (2) the same filers in both quarters give as much as all (0.8 or more): otherwise it is the list of filers that changed; (3) without 15 styles at least two thirds stay; (4) **control**, advisers of mutual funds: zero or below. **Wrong if** the broad funds carry it (then it is a copy of what their models like) or (2) fails. 50 and 200 are round numbers, no others are tried.
+
+(Cycle 20, results, own scorer.)
+
+| Shift of the stock to | Half-life 0 | Half-life 10 | 2012-17 / 2018-23 (0) | 2020-23 (0) | Net of 3.5 bps (0 / 10) |
+|---|---|---|---|---|---|
+| hedge funds with at most 50 stocks | 0.76 | 0.96 | 0.30 / 1.09 | 0.94 | 0.49 / 0.70 |
+| hedge funds with more than 200 | 0.46 | 0.73 | 0.88 / 0.25 | 0.40 | 0.19 / 0.47 |
+| hedge funds that reported in both quarters | **1.03** | 1.11 | 1.48 / 0.77 | 0.99 | 0.74 / 0.85 |
+| all hedge funds, without 15 styles | 0.99 | 1.09 | 1.31 / 0.83 | 1.02 | 0.58 / 0.81 |
+| control: advisers of mutual funds | 0.11 | -0.28 | -0.14 / 0.28 | 0.33 | |
+
+**What it means.** All four predictions hold over the whole time. The first one does not hold in 2012-17, where the broad funds were better, so I don't use the split.
+
+**How robust is the mean of three** (`b6.py`, half-life 5: 1.29): one day later 1.26, five days later 1.26, 21 days later 1.12: no hurry, it can be traded with patient orders. Liquidity low/middle/high 1.25 / 1.03 / 1.03. Long side 1.14, short side 1.26. Worst fall 4.8%. It earns 2% a year on the gross book at low risk (1.6% a year), so it is a part of a book and needs size. The cost of borrowing is not in my numbers; the shorts are stocks that are sold short a lot.
+
+**Together** (`cor.py`, sum of P&L at equal risk, 2014-2023, no new test): shift + short share + #240: 1.98 (2020-23 1.62). With the credit event (3%) and #281 as well: 2.64 (2018-23 2.25, 2020-23 2.37). All parts were chosen on the same years, so this is an upper limit.
+
+**Own looks of the second round:** `b2.py` (4 periods x 6 states of one P&L), `cor.py` (one table, 3 sums), `b6.py` (two books, 9 cells each; run twice, the first time with wrong liquidity groups), five half-lives for each idea in the scorer. New ideas of this round: 50 (32 in cycles 13 to 17, 17 in cycles 18 to 20, one in cycle 21), all written down here.
+
+**The lab's answers** (it was renewed at 07:25 and answered all waiting jobs): every number of my own scorer above is right to 0.02. New tests: cycle 13 #333, #335, #336, #338, #340, #342, #343, #345, #347, #348; cycle 14 #337, #339, #341, #344, #346, #350; cycle 15 #349, #351 to #354; cycle 16 #369, #371, #372, #374 to #376; cycle 17 #366 to #368, #370, #373; cycle 19 #377 to #379, #381, #383, #385; cycle 20 #380, #382, #384, #386, #387; cycle 18 in job 88. (Cycles 18 to 20 stand there as "unknown": I forgot to give my name.)
+
+With the costs by time of the day, net of 5 bps a side at the best half-life, and for a book of $1M with modelled costs of the closing auction:
+
+| Test | Gross | After styles | 2020-23 | Net of 5 bps | $1M |
+|---|---|---|---|---|---|
+| #327 (#79 again) | 1.56 | 1.82 | 1.40 | -0.21 at 0 | -0.55 |
+| #329 (#197 again) | 1.08 | 1.38 | 1.27 | 0.25 at 0 | 0.17 |
+| #348 credit, only while the move is 5% or more | 1.16 | 1.64 | 1.22 | **0.59 at 5** | 0.51 |
+| #331 (#281 again) | 1.04 | 0.30 | 1.17 | 0.45 at 10 | 0.59 |
+| #334 (#151 again) | 1.02 | 0.74 | 0.39 | 0.59 at 40 | 0.67 |
+| #366 short share, 126 days | 1.02 | 0.75 | 0.59 | 0.65 at 5 | 0.73 |
+| #377 shift to hedge funds | 0.95 | 1.04 | 1.03 | 0.62 at 20 | 0.72 |
+| #378 over four quarters | 1.01 | 1.10 | 1.29 | 0.57 at 0 | 0.61 |
+| #375 few hands | 0.70 | **-0.01** | 1.01 | 0.36 at 0 | 0.42 |
+| **#385 mean of three** | **1.35** | 0.97 | 1.13 | **0.89 at 10** | **0.99** |
+
+New here: **few hands is only a style** (own volatility, reversal). My reason for it (crowded owners) is not supported.
+
+## Cycle 21: the slow book without the style
+
+**Rule before the test:** the same mean of ranks without few hands: only the shift and the short share of 126 days, which both keep most of their Sharpe after styles. **Expected:** gross a little lower than #385 (1.25), after styles higher (1.1 or more). If after styles it is not better, few hands does no harm and #385 stays. One test.
+
+| Test | Gross | 2012-17 / 2018-23 | 2020-23 | After styles | Turnover | Net of 5 bps | $1M |
+|---|---|---|---|---|---|---|---|
+| **#394 shift and short share** | **1.40** | 2.20 / 0.98 | 1.01 | **1.26** | 4% | **0.98 at 10** | **1.09** |
+
+**What it means.** As expected, and better than #385 in every column but 2020-23 (1.01 against 1.13). I keep this one: two reasons, no style. By half-life 0 / 5 / 10 / 20 / 40: 1.40, 1.40, 1.41, 1.38, 1.28, a flat region. Weak points: the middle liquidity third gives almost nothing (0.11; low 1.21, high 0.79), for which I have no reason; 2018 and 2020 are about zero (0.3, -0.3); until May 2013 it is the short share alone; the second half is half of the first.
+
+**Still open:** the lab's look-ahead check of all tests of this round (#327 to #394) was still waiting when I stopped; it takes some minutes for each alpha. The holdings are used from 48 days after the quarter's end and only when the filing was known by then.

@@ -2,15 +2,18 @@
 
 ## What I believe now
 
-1. **Companies with a tie by business lead each other, and the market takes it up late.** What 20 companies with similar texts did in 5 days, without the own move, says where a stock goes (#21 1.30). Random stocks of the same industry say nothing (#23 -0.34), so it is the tie, not the industry. Peers of another industry lead as well as those of the same (#122).
-2. **It runs from companies that trade more to those that trade less** (#212 1.51 against #214 0.86, which is -0.50 after #212), and what is carried is the **own part** of the move, not market, industry or style (#260-263).
-3. **It is fast at first and then slow.** Half of what the linked companies did in the morning is in the price by 09:35, three quarters by 10:00 (#288). The next day is the strongest, after that a small tail of weeks. So a score with a long memory keeps most of it with far fewer trades (#263, #216).
-4. **Peers' results say something for the next own release, not at once.** Nothing in the 10 sessions after the own release, most near the next one (#232/#233; control with stale reactions #234 half as good). It doesn't look like anything else here.
-5. **A company's figures are better judged against the companies nearest in text** than against its industry (#267 0.83 against #266 0.43). Small, weak in liquid stocks, nearly free to hold.
-6. **What leads nothing:** owners' ties since about 2018, fresh mentions together in the news, links of links, leaders learned by statistics from day to day, peers' figures, cash surprises, shorting, insiders and offerings.
-7. **Costs are the problem.** The fast forms are gross only. What may live is the slow end: #263, #216, #65, #232, #267, and their mix (cycle 9).
+(after round 2, cycle 16)
 
-Own looks besides the lab: about 20 scripts with about 150 series, most of them splits of the same few ideas. The t-values of my own tables are therefore flattered; the lab's numbers were asked after the looks and are not fresh evidence either.
+1. **Companies of a like business take each other's moves up late**, and what they take up is the peer's *own* part, not market, industry or style. Random stocks of the same size say nothing (0.1 to 0.6 gross, net far below zero).
+2. **The tie that carries is: similar 10-K text, weighted by nearness and by how much larger the peer is.** In that form, half-life 42, the lead earns 1.89 gross and 1.16 net for $1M at the close (#395; the first form, #299, had 1.56 and 0.79), and as much in the two liquid thirds (0.99 net of 1.05 in my own run). Market value for dollar volume, past leadership, other ties at once, mutual ties, age of the text, brokers in common, customers, names in the news, owners: none adds.
+3. **It is there in every kind of follower and year that I can cut**; 2023 was an ordinary weak year, not a break.
+4. **It is fast at its front.** One day late costs a quarter of the net; of the morning's moves half is gone by 09:35 (#288). The score is slow, its newest day is not.
+5. **A move that near peers don't share comes back, one they share stays** (t -4.2 against -1.2 at a half-life of 5; the same in liquid stocks). A book that holds the lead and #306 has all of it: 2.62 gross, 1.63 net, 1.52 in liquid stocks, no losing year.
+6. **Everything else a group says slowly is in the peers' prices already**: signed and retail flow, price targets, ratings, new companies, seasons, customers, figures, cash, short sales, insiders. Peers' reactions to results are real but don't pay their trades at the close.
+7. **Whom a stock is judged against hardly matters for other scores.** I take back the general form of what I said in round 1: #267 beats #266, but six other slow scores gain nothing or lose when judged against near texts.
+8. **Costs**: with costs twice as high the lead alone keeps 0.38. It belongs in a mix: #396 (four of mine) 2.34 gross, 1.61 net; in the book of ten it adds 0.15 in place of #299.
+
+Own looks: round 1 about 20 scripts with 150 series; round 2 about 20 scripts with 230 series (traits 50, forms of the lead 75, other ideas 105). Most are splits and variants of a few ideas, all on 2012-2023. Nothing here is fresh evidence.
 
 ## Cycle 1: against whom is a stock judged, and does the group say anything by itself?
 
@@ -241,3 +244,230 @@ The order is the one I wrote down before: the nearer the group by business, the 
 
 - The reactions by size add nothing to the same by rank (1.09 and 1.33): same alpha. Spread evenly over liquidity, and it loses nothing until 10:00: patient trading is possible.
 - The morning is the quickest spill-over of all: 5.6% a year on a book, every year at least 3, also in the liquid third (2.15). But half of it is gone by 09:35 and three quarters by 10:00, and the whole position turns every day. By itself not tradable with these costs (best net below zero). It says where to look: whoever trades in the opening auction anyway should know what linked companies did before 09:25.
+
+**Result of the tests of cycle 9:**
+
+| # | alpha | auction | Sharpe | t | 2012-17 / 2018-23 | 2020-23 | worst year | turnover | low / mid / high liquidity | net of 5 bps, best (half-life) | net, book of $1M with modelled slippage |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 314 | mix of four, corrected | close | **2.18** | 6.6 | 2.21 / 2.20 | 2.37 | 0.9 (2023) | 16% | 1.90 / 0.94 / 1.29 | 0.77; 1.09 (2) | **1.36** |
+| 316 | the same | open | **2.51** | 7.4 | 2.62 / 2.46 | 2.64 | 1.3 (2019) | 17% | 2.17 / 1.26 / 1.30 | 1.00; 1.24 (2) | 0.11 |
+| 307 / 315 | faulty first file, doesn't count | close / open | 2.05 / 2.38 | | | | | 15% | | | |
+
+- As expected (gross about 2, net near 1), and better than its best part (1.62 at the close). No losing year. Both sides earn. Nothing of it is a known style (2.14 after styles).
+- At the open 2.28 is left from 09:35 and 2.21 at the average price of 09:35-10:00. But the modelled spread at the open takes nearly all of it (0.11), at the close not (1.36). **So this one belongs to the closing auction.**
+- What flatters it: the four parts were chosen after I had seen each of them on the same twelve years, and the half-life of 21 after my own table. The weights were not chosen. I would expect clearly less than 2.18 on new years. About half of the P&L at the close comes from the least liquid third.
+
+**Look-ahead check.** All single parts passed on the real data at the close (#296, #232, #65, #267), at the open #298 and #233. The check of the mix itself (#314, #316) was broken off for lack of memory and waits again (job 69); look at it before the mix is used. The check on made-up data is not possible for alphas with links.
+
+## Best next questions
+
+1. The mix of four at the close with real costs: fewer trades (only trade large differences, leave out the least liquid third), and next to the other areas' slow scores.
+2. What peers say on the night of the own release: reactions of the peers together with the event signals of "release" and "company".
+3. Better ties in place of the plain 20 nearest texts: newer texts, customers and suppliers, and peers that led this stock in past years.
+
+---
+
+# Round 2: slow forms at the close, judged by the modelled net for $1M and by 2018-2023
+
+My own studies now run through the lab's own engine and cost model (`q0.py`: #299 gives gross 1.56 and net 0.68 without smoothing, as in the lab). So gross and net below are comparable with the lab's; they are not lab tests, and I count the looks at the end.
+
+## Cycle 10: what makes a tie carry?
+
+**Written before the look.** x = own part of a company's moves (Barra-like residual), half-life 21 or 42. Each follower has up to 60 companies with the nearest texts. For each kind of tie the sum of x over the peers of that kind, divided by the number of all peers: so the slope is the worth of **one** peer of that kind, and the kinds can be compared. Own moves, industry and styles taken out. Followers: all; the two liquid thirds; 2012-17 and 2018-23.
+
+| Trait | What I expect | Would change my mind |
+|---|---|---|
+| A. strength (rank 1-5, 6-20, 21-60) | falls with rank, still above zero at 21-60 | flat: then the group counts, not the tie |
+| B. size of the peer over the follower (dollar volume: under 1/3, 1/3-1, 1-3, over 3) | rises | |
+| C. other ties at once (also among the 60 by products, by news, by owners) | each adds | flat |
+| D. age of the texts | newer is a little better | |
+| E. mutual (each among the other's 60) or one way | mutual is better: a peer of everybody says little | |
+| F. did this peer lead this stock in the past two years | yes is better (0.84 against 0.42 for fast moves) | |
+| G. brokers in common (names in the headlines on ratings, a year) | more in common = the same analyst looks at both = taken up **faster**, so less is left for a slow form; or the analyst carries it over slowly, and more is left. I lean to more | |
+| H. customer to supplier, supplier to customer | the first carries, few pairs, noisy | |
+| I. attention to the follower (articles in 63 sessions, given its size) | little attention = slower = more | |
+
+**2023.** With a true Sharpe of 1.6 a single year has an error of about 1. The worst of twelve such years is expected near 0.0. So -0.2 needs no reason. I look at it all the same: by liquidity, by industry, and whether the links themselves got thin. I will believe in a reason only if it also explains other weak years (2016, 2017).
+
+**Result** (`pairs.py`, `traits.py`; 4.9 million ties in 53 quarters; worth of one peer, bps a day for a full share of the peers; t; half-life 21):
+
+| Trait | share of ties | all, 12-23 | 12-17 | 18-23 | two liquid thirds, 12-23 | 18-23 |
+|---|---|---|---|---|---|---|
+| all 60 | | 6.0 (3.9) | 2.5 | 3.1 | 5.3 (3.4) | 2.5 |
+| rank 1-5 / 6-20 / 21-60 | 10 / 30 / 60% | 15.0 (4.3) / 6.5 (3.1) / 4.1 (2.5) | 4.1 / 2.1 / 1.2 | 2.3 / 2.3 / 2.3 | 10.7 / 5.2 / 4.4 | 0.8 / 2.0 / 2.1 |
+| peer's size under 1/3 / 1/3-1 / 1-3 / over 3 | 28 / 21 / 22 / 29% | 1.8 (1.1) / 2.7 (1.2) / 6.1 (2.5) / **15.1 (6.5)** | 1.2 / 0.9 / 1.2 / 4.0 | 0.4 / 0.7 / 2.3 / 5.2 | 1.8 / 3.4 / 7.8 / **19.3 (5.1)** | 0.3 / 1.1 / 2.4 / 3.8 |
+| led before / middle / the reverse | thirds | 8.5 (4.2) / 5.5 (3.0) / 4.0 (2.1) | 2.4 / 2.2 / 1.3 | 3.5 / 2.0 / 1.7 | 7.0 / 6.3 / 2.6 | 2.3 / 2.3 / 1.0 |
+| other ties at once: none / one / two | 59 / 34 / 6% | 5.7 / 6.3 / 10.3 | | | 5.7 / 4.1 / 11.9 | |
+| mutual / one way | 59 / 41% | 6.7 / 5.4 | | | 5.3 / 5.7 | |
+| both texts under 6 months old / older | 31 / 69% | 5.0 / 6.6 | | | 3.7 / 6.4 | |
+| brokers in common: many / some / none / too few known | | 5.4 / 6.2 / 4.5 / 8.2 | | | 4.8 / 6.3 / 3.1 / 14.0 | |
+| same two-digit industry / another | 44 / 56% | 4.4 (1.8) / 7.3 (4.9) | | | 2.0 / 7.8 | |
+
+- **Size of the peer is what counts**, in both halves, and for liquid followers just as much per peer. They only have fewer peers above them. Smaller peers add noise.
+- The nearest count more, as expected, but the far ones are not worthless. Having led before sorts the ties a little. Mutual, age, brokers and other ties: nothing worth a parameter. (Brokers: my guess was wrong.)
+- The links did not get thin in 2023 (50 per stock in every year, same nearness).
+
+**Next look, written before.** Weight of a peer = by how much it is larger (log of the ratio, cut at ten times, nothing below the own size), times nearness, over all 60 instead of "the 20 nearest larger ones, all alike". And a question of form: mean over the peers (a stock with one large peer gets as extreme a score as one with 20), sum, or sum over the root. I expect the root to be best, since it makes the noise alike. Expected: net of 2018-23 up by a quarter for all stocks, more for liquid ones.
+
+**Result** (`form.py`, `slowc.py`; 18 forms of weights, 19 of memory and controls; gross > net for $1M, no smoothing, half-life 42):
+
+| Weight of a peer, form | whole book | 12-17 | 18-23 | liquid two thirds only | 18-23 |
+|---|---|---|---|---|---|
+| 20 nearest larger, mean (#299) | 1.52 > 0.57 | > 0.07 | > 0.97 | 1.26 > 0.50 | > 0.87 |
+| all 60 by nearness, no size, mean | 1.25 > 0.42 | > 0.06 | > 0.73 | 0.95 > 0.30 | > 0.43 |
+| log size, mean | 1.62 > 0.72 | > 0.01 | > 1.29 | 1.28 > 0.55 | > 0.94 |
+| **log size x nearness, root** | **1.82 > 0.90** | > 0.34 | > 1.35 | **1.56 > 0.80** | > 1.15 |
+| the same, only the own slow part taken out (not the own week and month) | **1.85 > 1.05** | > 0.53 | > 1.47 | **1.65 > 0.99** | > 1.31 |
+
+- As expected, and by more: the net rises by half, in both halves, for the liquid stocks too. Each of the three steps (size, nearness, root) was named before the look, and each helps a little in nearly every pair of rows. The root helps the liquid stocks most, as it must: they have few peers above them.
+- Taking out the own week and month only cost trades (1.0 to 1.5 points a day). If *nothing* of the own move is taken out the net halves: a company that has already gone along has nothing left to do.
+- Half-life 21 to 84 gives the same net (0.82 to 1.05). I stay with 42, which I had fixed before. Smoothing the score (5 sessions) gives the same net at a third of the trades (1.37 > 1.02, 5%): a third of the gross is in the newest day.
+- Weak until 2017 after costs in every form (0 to 0.7).
+- **Liquid stocks alone carry the idea now**: a book of the 1,330 most liquid earns 0.99 net against 1.05.
+
+## Cycle 11: which moves of the large peer, and what do liquid followers need?
+
+**Written before the look.** Base: log size x nearness, root, half-life 42, own slow part out.
+1. *Size by market value instead of dollar volume.* If attention is the reason, dollar volume is better. Expected: volume a little better.
+2. *Peers that led this stock before count more* (weight x (1 + past lead), from 0 to 2.5). Expected: a little better.
+3. *The move in units of the peer's own volatility.* Expected: a little better, a calm company's 3% says more.
+4. *The move counts by the volume of its day* (volume over its usual, 0.5 to 3). Expected: better, heavy days are news.
+5. *Night or day part of the peer's move.* Expected: both lead, the night more.
+6. *More kinds of ties for liquid followers*, all weighted in the same way: products, named together, owners. Large companies are seldom near in text but often named together. Expected: named together helps liquid stocks, owners nothing since 2018.
+
+**Result** (`moves.py`, `kinds.py`; 17 forms; whole book / two liquid thirds, net, then 18-23):
+
+| Change to the base (net 1.05 / 0.99; 18-23 1.47 / 1.31) | net | 18-23 | my guess |
+|---|---|---|---|
+| 1. size by market value | 0.84 / 0.81 | 0.94 / 0.79 | right, but before 2018 the other way round: no clear winner |
+| 2. times past lead / only those that led / only those that did not | 0.95 / 0.77 / 0.32 | 1.28 / 1.05 / 0.75 | wrong: past lead sorts a little, but leaving peers out costs more |
+| 3. in own volatility / its root | 1.04 / 1.12 | 1.38 / 1.51 | nothing |
+| 4. heavy days / quiet days / only large moves / only other moves | 0.69 / 0.68 / 0.65 / 0.35 | | wrong: every part is worse than the whole. For liquid stocks the large moves carry most (0.75 against 0.18) |
+| 6. products instead of texts | 0.71 / 0.80 | 0.86 / 0.78 | |
+| 6. named together / owners | -0.71 / 0.07 | -0.26 / 0.01 | wrong on the first: nothing, for liquid stocks neither |
+| 6. texts + products | 1.08 / 1.05 | 1.37 / 1.22 | a little; but the product links end in 2023, so it can't be used from now on |
+
+**So the tie is: similar text, weighted by nearness and by how much larger the peer is. Nothing else I tried improves it.** That so many changes do no better is a good sign for the base and a warning not to go on turning the knobs.
+
+**Next, written before.** (a) Weak years (2012, 2016, 2017, 2023) against strong ones: by third of liquidity, by sector. I expect noise. (b) Which *followers* take it up late? Traits, each split at the middle within the two liquid thirds: how near the peers are (near = more), articles for its size (few = more), own volatility (high = more bps, not more Sharpe), sessions since the own release (long ago = more), share of retail trades (high = more), the part of its moves that peers explain (high = more). If one of them is strong in both halves, the score is sized by it.
+
+**Result** (`who.py`, `who2.py`; 22 looks):
+
+- **2023 is no riddle.** With the new weights and every stock counted alike the slope has a Sharpe of 0.9 in 2023 (0.8 in the middle third, 0.7 in the low one), between 0.5 (2016) and 3.7 (2020). The links are as many and as near as before. Weak years are weak in different sectors and thirds each time. I see noise round a mean, and no reason.
+- Followers, within the two liquid thirds (t of 12-17 / 18-23): near peers 3.5 / 4.3, far ones 1.5 / 3.4; volatile 3.2 / 3.8, calm 1.6 / 3.5; released long ago 1.9 / 3.0, lately 3.0 / 4.1; many articles 2.4 / 4.4, few 3.1 / 2.6; retail share high 2.5 / 3.8, low 3.6 / 2.7; moves with its peers 3.2 / 2.6, little 0.7 / 4.1. **It is there in every half I can cut.** My guesses on attention and the clock were wrong. Only nearness is stronger in both halves; sizing by it gives 1.08 / 1.06 against 1.05 / 0.99: not worth a parameter.
+
+**What liquid stocks need, then:** not another idea but less noise: peers weighted by how much larger they are, and the root. Net 0.50 to 0.99.
+
+## Cycle 12: do the other three scores of the mix gain from the same ties?
+
+**Written before the look.** Log size x nearness, root, in place of 20 alike: for the peers' months 2-12 (#65) and for the reactions to their results (#232) I expect a gain, since both are leads. For the figures against text peers (#267) I expect none from size: that is a comparison, not a lead; there weight by nearness alone. Then the mix of four again.
+
+**Result** (`three.py`, `spw1.py`, `spw2.py`, `mix.py`; 22 looks; net for $1M, whole book / liquid two thirds; 18-23):
+
+| Score | as it was | with the new ties | my guess |
+|---|---|---|---|
+| peers' months 2-12 | 0.51 / 0.26; 0.54 / 0.32 | 0.51 / 0.33; 0.25 / 0.10 | wrong: no gain. Months-old moves do not need a large peer |
+| peers' reactions | -0.66 / -0.33 | -0.61 / -0.52; nearness alone -0.45 / -0.32; without the clock -0.22 / -0.10 | wrong. **By itself this score does not pay its trades at the close at all**, in any form, and the clock does not help at the close |
+| figures | 0.55 / 0.25 | 0.52 / 0.22 by nearness, 0.43 / 0.12 by size | right |
+
+| Mix, ranks, equal weights | gross > net | 12-17 | 18-23 | 20-23 | traded | liquid two thirds | 18-23 |
+|---|---|---|---|---|---|---|---|
+| old four (#299 in it) | 2.13 > 1.28 | > 1.07 | > 1.46 | > 1.69 | 13.7% | 1.61 > 0.93 | > 1.08 |
+| **four, new lead in it** | **2.35 > 1.51** | > 1.21 | > 1.77 | > 2.11 | 13.4% | 1.83 > 1.15 | > 1.29 |
+| three, without the reactions | 2.12 > 1.50 | > 1.26 | > 1.70 | > 1.99 | 10.8% | 1.61 > 1.10 | > 1.22 |
+| lead + figures | 2.10 > 1.39 | > 1.09 | > 1.64 | > 2.08 | 11.7% | 1.58 > 1.04 | > 1.14 |
+
+Only the lead changes; the other three stay as they were. The reactions add gross and no net: for a book that pays costs they can be left out. Sent to the lab: `lab_peers_larger` (expected 1.85 > 1.05) and `lab_peers_four_larger` (2.35 > 1.5).
+
+## Cycle 13: slow things a group can say that nobody has looked at
+
+**Written before the look.** Ties as above unless said. Each in one or two round forms, beside the own value and, where it could be the same thing, beside the new lead.
+
+| | Idea | Why it might hold | Expected sign, strength | What kills it |
+|---|---|---|---|---|
+| a | **Where the money goes first**: signed order flow of the larger peers over 21 and 63 sessions | funds build a position in a kind of business over weeks and begin where it is easy to trade | +, t 2-3 beside the peers' price | nothing beside the peers' price |
+| b | **Analysts of the peers**: price targets raised less lowered, up- less downgrades, for the peers in 63 sessions (counted from headlines) | analysts revise one company after the other | +, t 2-3 | nothing beside the lead |
+| c | **The season of a group**: what similar companies did in the same weeks of earlier years | seasons of a business are shared; the mean over peers has less noise than the own | +, t 2 | own season does as well |
+| d | **New companies in the field**: share of the near peers listed for less than a year | new supply of shares and new competition | -, t 2 | |
+| e | **Customers** (reported in the 10-K): the slow own move of customers for the supplier, and the other way | known from the literature, few pairs | +, weak | |
+| f | **Night or day**: own part of the large peers' moves over night against those in the session | night = news, day = trading. News should lead | night > day | (left from cycle 11) |
+
+**Lab:** #395 `lab_peers_larger` 1.89 gross, modelled net for $1M 1.16, 2018-23 2.17, 15% a day (#299: 1.56, 0.79). #396 `lab_peers_four_larger` **2.34 gross, net 1.61**, 2018-23 2.47, 2020-23 2.76, worst year 0.9, 13% a day, liquid third 1.08 (#314: 2.18, 1.36). Both as expected. #316 has passed the look-ahead check.
+
+**Result of cycle 13** (`g13.py`; 32 looks; bps a day per deviation, t of 12-17 / 18-23; net = as a score by itself, whole book):
+
+| | Idea | peers' value beside the own | beside the lead | net | Verdict |
+|---|---|---|---|---|---|
+| a | signed flow of larger peers, 21 / 63 sessions | -0.03 (-0.9 / 0.4) / -0.15 (-0.9 / -0.5) | -0.9 / -1.8 (t, all years) | -1.4 / -0.9 | nothing. The peers' price says it all |
+| a | retail flow of larger peers | 0.05, -0.06 | 0.7 / 0.1 | -1.0 / -0.6 | nothing |
+| b | price targets of the peers, 63 sessions | 0.78 (2.3 / 2.3) | 0.30 (1.2) | 0.35 | real, but it is the peers' price again |
+| b | up- and downgrades of the peers | 0.24 (1.4 / 0.8) | 0.7 | -0.6 | nothing |
+| c | season of the group | 0.21 (2.1 / -0.8) | 1.0 | -1.0 | dead since 2018, and so is the own season (4.8 / -2.0) |
+| d | share of near peers that are new | 0.15 to 0.32 (0.5 to 1.1) | | -0.3 to 0.2 | nothing, and the wrong sign |
+| e | customers, suppliers | 106 and 72 stocks a day; Sharpe -0.2 to 0.1 | | | nothing; too few pairs |
+| f | night / day part of the large peers' moves | nights 0.48 (1.1 / 2.4), days 0.86 (2.6 / 3.4) | | -0.20 / 0.21 | both lead, the day more: my guess was wrong |
+
+Seven ideas, none stands by itself. **What a group says to a stock slowly is said in the peers' own prices**; flow, analysts and results are in them already.
+
+## Cycle 14: against whom is a stock judged, for the other slow scores?
+
+**Written before the look.** Figures doubled when judged against the nearest texts in place of the industry (#266, #267). So:
+1. *Every slow score of the book less its mean over the 60 nearest texts* (weight nearness), same form for all, nothing chosen. I expect a gain for traits of a business or its owners (#240 four slow figures, #151 short share, #274 share of the night), none for moves and events (#306, #207, #197).
+2. *A move that the peers share stays, one they don't share comes back.* Own part of the own moves, half-life 5, 20 and 42, split by whether the near peers' own parts moved to the same side. Expected: not shared t under -4, shared about 0. It would sharpen #306.
+3. *More peers for liquid followers*: 100 in place of 60. Expected: a little for liquid stocks.
+
+**Result of cycle 14** (`h14.py`; 46 looks)
+
+*1. Judged against the near peers: no.* Net for $1M, as it is > less the mean of the near peers > less half of it: slow figures #240 1.08 > 0.87 > 0.99; short share #151 0.35 > 0.31 > 0.33; night share #274 0.47 > 0.12 > 0.33; #306 0.82 > 0.78 > 0.80; cash #207 1.35 > 0.92 > 0.97; #197 0.17 > 0.11 > 0.18; #65 0.51 > 0.36 > 0.46. Nothing gains, some lose. **So I take back the general form of my belief 5**: that #267 beats #266 holds for that one set of seven figures, and since four other slow figures get worse by the same step, part of it was luck.
+
+*2. A move the peers don't share comes back, one they share stays: yes.* Own part of the own moves beside the lead, bps (t; t of 12-17 / 18-23):
+
+| half-life | near peers clearly the same way | peers quiet | clearly the other way | the same in liquid stocks: same / quiet / other |
+|---|---|---|---|---|
+| 5 | -0.7 (-1.2; 0.4 / -1.6) | -1.4 (-2.9) | **-2.4 (-4.2; -4.0 / -2.5)** | -0.2 / -1.3 / **-2.6 (-4.1)** |
+| 20 | -0.8 (-1.3; 0.2 / -1.7) | -1.3 (-2.6) | **-2.1 (-3.7; -3.0 / -2.6)** | -0.5 / -1.2 / **-2.6 (-4.1)** |
+| 42 | -0.3 (-0.5; 0.5 / -0.9) | -1.2 (-2.1) | **-1.9 (-3.4; -2.3 / -2.6)** | -0.1 / -1.1 / **-2.0 (-3.1)** |
+
+In order at every memory, in both halves, and no weaker in liquid stocks. As a score with a yes-or-no split it trades too much (25 to 56% a day, no net).
+
+## Cycle 15: a slow form of it
+
+**Written before the look.** The smooth form of "sized by how much the peers disagree" is: own reversal x (one half - agreement) = half the own reversal + lead x size of the own move. So the only new thing in it is the **lead sized by how far the stock itself has moved**. Controls: the plain sum of the lead and the own reversal. Tried on my own slow own part (half-life 42) and on #306, which is the same idea made better (moves without news). Expected: the sized form beats the plain sum by 0.1 to 0.2 net. If not, the book already has all of it by holding both scores.
+Also left from before: 100 near texts in place of 60 (expected: a little better for liquid stocks).
+
+**Result of cycle 15** (`i15.py`; 11 looks; net, whole book / liquid two thirds; 18-23): lead 1.05 / 0.99; #306 0.82 / 0.82. Plain sum of the two **1.63 / 1.52 (1.76 / 1.72), gross 2.62 / 2.30, 18% a day, no losing year in either book**. With the product added 1.59 / 1.50; sized form 1.39 / 1.35; #306 only where the peers don't share it 1.40 / 1.33 (against 0.82 / 0.82 alone). So the effect is there, but it is the sum of two effects and nothing more: **my guess was wrong; a book that holds the lead and #306 has it all.** The two scores are unrelated (-0.01).
+100 near texts can't be tried: the table ends at rank 63.
+
+## Cycle 16: is the new lead what I say it is?
+
+**Written before the look.** Controls with the same sizes, the same weights and the same number of peers, but the wrong companies: (1) each peer replaced by a random stock of the same size (a twentieth of the universe) from any business; (2) by one of the same size and the same two-digit industry. If size alone were the reason (large stocks lead small ones), these would earn. Expected: both under 0.4 gross, three draws each. Then: the score 1, 5 and 10 sessions late; costs twice as high; the ten scores of `book.md` with the new lead in place of #299 and without #232.
+
+**Result of cycle 16** (`k16.py`; 20 looks; gross > net; net of 18-23):
+
+| | whole book | liquid two thirds |
+|---|---|---|
+| lead | 1.85 > 1.05 (1.47) | 1.65 > 0.99 (1.31) |
+| chance: peers of the same size, any business (three draws) | 0.11, 0.14, 0.57 > -1.7, -1.7, -1.2 | -0.19, -0.12, 0.30 |
+| chance: same size and same two-digit industry (three draws; 15% are true peers by chance) | 0.65, 0.80, 0.90 > -0.9, -0.7, -0.6 | 0.66, 0.50, 1.04 |
+| 1 / 2 / 5 / 10 / 21 sessions late, net | 0.77 / 0.55 / 0.39 / 0.17 / -0.02 | 0.73 / 0.58 / 0.52 / 0.26 / 0.04 |
+| costs twice as high: lead / #299 / lead + #306, net | 0.38 / -0.07 / 0.79 | 0.46 / 0.04 / 0.89 |
+| ten scores of the book | 3.77 > 2.81 (2.48) | 3.07 > 2.33 (2.12) |
+| **the same with the new lead for #299** | 3.91 > **2.96** (2.67) | 3.20 > **2.46** (2.25) |
+| and without #232 | 3.80 > 2.93 (2.59) | 3.08 > 2.40 (2.18) |
+
+- Size alone explains nothing. Size within the industry earns more than I expected (0.5 to 1.0 gross against my line of 0.4), but never its costs: a large stock of the same industry is a poor man's peer. The text adds 1.0 gross and turns -0.7 net into +1.0.
+- One day late costs a quarter of the net: the score is slow, its newest day is not. It should be traded the day it is made.
+- **By itself the lead does not survive costs twice as high with comfort** (0.38). In a mix it does.
+- The book gains 0.13 to 0.15 net. All ten scores were chosen on these years (see `book.md`), so the level means little, the difference a little more.
+
+## Best next questions (after round 2)
+
+1. Trading the newest day of the lead at once and the old part slowly: two speeds in one book, with the band of `book.md`. The fast front is a third of the gross.
+2. Newer texts than the yearly 10-K (10-Q, releases) for young companies and those that change their business; the tie is as good as the text.
+3. Why does a large stock of the same size and industry earn 0.5 to 1.0 gross without a near text? A tie for companies whose texts say little (banks, insurers, real estate) may be missing.
+
+## Cycle 17: two speeds
+
+**Written before the look.** A third of the gross is in the newest day, and waiting costs. Leads of half-life 2, 42 and 126 as ranks: fast + slow in equal parts, and 42 + 126; each also with the score smoothed over 3 sessions. Expected: fast + slow has more gross and no more net; nothing here beats 42 alone by more than 0.1. If so, the form is finished.
+
+**Result of cycle 17** (`l17.py`; 12 looks; net whole book / liquid two thirds): half-life 2: -1.64 / -1.23 (gross 1.93, 55% a day); 10: 0.31 / 0.45; **42: 1.05 / 0.99**; 126: 0.78 / 0.81. Two speeds: 2 + 126 -0.32, a third of 2 + 42 0.66, 10 + 126 0.76, 42 + 126 0.98. Smoothed over 2 sessions: 42 gives **1.13 / 1.01 with half the trades** (7% a day, gross 1.55 / 1.38). As expected: no mix of speeds beats 42. The newest day earns gross, not net. Where costs may be higher than modelled, take 42 smoothed by 2 sessions: the same net from half the trades. The form is finished; question 1 below is answered by this.
