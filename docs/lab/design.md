@@ -9,6 +9,7 @@ Many agents send alpha ideas to one service on this PC; it tests them within sec
 | Core | `research/fast_eval.py`, `fast_kernels.py` | The full evaluation of one score in 1-3 s, equal to `evaluate.evaluate` |
 | Opening auction | `research/opening.py` | Returns from open to open, the market at 09:25, and the engine for alphas that trade in the opening auction |
 | What is known when | `research/timing.py`, `ctx.events` in `alphas/base.py` | Per table, from which decision on a row may be used, at 15:30 and at 09:25 |
+| Fundamentals on time | `research/fund_ontime.py` | What `ctx.fund` gives an idea: a report counts from the first decision after EDGAR accepted it. Files of their own; the library's arrays stay as they were |
 | Real-data look-ahead check | `research/real_leak.py` | Cuts the real inputs at a date (15:30 or 09:25) and compares the scores before it; needed because the check on synthetic data cannot test most alphas on filings, news or events |
 | Shared input tables | `research/shared_inputs.py` | What `ctx.get` computes from slow sources is stored once and memory-mapped read-only by every process |
 | Service | `lab/` | Queue, workers, supervision, knowledge base, command line |

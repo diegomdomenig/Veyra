@@ -83,7 +83,7 @@ A function with `at="both"` runs twice, each time with the context of its kind, 
 | `ctx.logp_now` | log total-return index at 15:30: `ctx.logp_now - ops.delay(p.logp, k)` is the return since the close of *t*-k | the same at 09:25 |
 | `ctx.mcap_now` | market cap at 15:30 | at 09:25 |
 | `ctx.events(table, columns)` | rows public by 15:30 | rows public by 09:25 |
-| `ctx.fund(item)` | fundamentals known at 15:30 (not `"mcap"`: that is the close of *t*) | known at 09:25 |
+| `ctx.fund(item)` | fundamentals of the reports EDGAR accepted by 15:30 (not `"mcap"`: that holds the close of *t*) | accepted by 09:25 |
 | `ctx.news_count(max_tickers=3)` | articles about the stock since the last decision | the same |
 | `ctx.macro(series)` | latest value of a FRED series, one number per session | the same |
 
@@ -108,6 +108,7 @@ e = e.filter(pl.col("code") == "P").join(mine, on="issuer_cik")
 
 `p.cik` holds each stock's latest CIK, which misses the years before a company changed it; `clean/sec/security_ciks.parquet` has the periods. Two share classes of a company both get the event.
 
+- **Fundamentals: take `ctx.fund(item)`, not the table.** It goes by the time of acceptance: a 10-Q of 7:00 counts the same day in both kinds. The table has only a date, so its rows come a day later for 44% of the reports at the close.
 - `ctx.row_of(known, stamp)` does the same for dates of your own: `known` is the day for 15:30, `stamp` the time in UTC when it came out. At the open a row without a stamp counts one session later.
 
 What an opening alpha gets, measured on the tables:
