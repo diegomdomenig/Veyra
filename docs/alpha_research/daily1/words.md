@@ -550,3 +550,41 @@ The audit (`coordinator.md`, 10:10) did not refute the word alphas but says to e
 
 **One design, one look.** For every repeat (first 1,500 characters) two controls. *The same company at another time*: its release nearest in time, within six quarters, that gives a range for the year but says neither raised nor repeated nor lowered. *An alike company at the same time*: a release of the last five sessions, same two-digit industry, with a range but none of these words, nearest in ranks of size, volatility, half-year return and the move on the release. Difference of own moves, days 22-63 and 2-63.
 **Expected.** Repeats -52 in days 22-63. Same company otherwise -20, so the repeat itself -30; alike company -5, so -45. In 2021-23 the difference to both -80 or more, before 2021 about -15. **Wrong, and the short side goes,** if the same companies do as badly when they do not repeat.
+
+**Cycle 18, seen** (own, close, 28 event rows, 6 books; bp; the tighter patterns leave fewer events than counted above).
+
+| New statement | a year | days 2-5 | 6-21 | 22-63 (t), 12-17 / 18-23 | 64-126 | expected, 22-63 | liquid third, 22-63 |
+|---|---|---|---|---|---|---|---|
+| spending up (words or range) | 54 | -6 | 22 | 41 (0.8), 44/38 | 18 | -20 | -15 (-0.2) |
+| spending down | 68 | 29 | -31 | -31 (-0.9), -6/-54 | 20 | +30 | -10 (-0.1) |
+| savings target raised | 15 | 39 | -34 | -6 (-0.1) | -215 (-1.7) | +60 | -189 (-1.9) |
+| **dividend started** | 28 | 36 (2.2) | 31 | 60 (1.0), 31/83 | **161 (2.7)**, 181/146 | +80 | 67 (0.6) |
+| dividend stopped or cut | 12 | 34 | 1 | -11 (-0.1) | -99 | 0 | -92 (-0.5) |
+| new program | 12 | -5 | 34 | 9 (0.1) | 26 | -20 | 80 (0.6) |
+| price increases stated | 171 | 14 (1.7) | 2 | 41 (1.7), 84/7 | -9 | +15 | 17 (0.4) |
+| for comparison: outlook raised | 557 | 6 | 14 | 61 (3.8), 87/43 | 52 (2.4) | | 23 (1.2) |
+| first raised | 343 | 10 | 20 | 85 (4.3), 99/74 | 34 | | **58 (2.5)**, 59/56 |
+| repeated | 385 | 11 | -27 | -52 (-2.6), -14/-92 | -44 | | -37 (-1.4) |
+
+Books, to the next release: spending down less up -0.11, savings target 0.29, dividend started 0.18, new program -0.21, price increases 0.51 (0.64/0.40; net 0.18), the three good ones together 0.35 (0.54/0.17; net 0.05). Expected 0.6 for these and 0.3 for prices.
+
+**Meaning.** **"A change the company states itself" is no general rule.** Spending goes against both of my signs, a raised savings target gives nothing, prices are weak and older than 2018, and no book is near the luck bar. The raise of the outlook is special: it is a statement about the profit itself. The one trace is the dividend that is started or taken up again: plus in all five windows and in both halves, about 310 bp over half a year, day 1 included, but on 28 events a year and with no book to show for it (0.18). Ten rows and five windows give such a row by luck easily enough. Closed from the side of words; dividends themselves are a table and need no words.
+
+**Cycle 19, seen** (4,621 repeats of 1,068 companies; 4,009 have the same company at another time, in the median one quarter away, 3,671 an alike one; t by months).
+
+| bp | all | 12-17 | 18-20 | 21-23 |
+|---|---|---|---|---|
+| **days 22-63:** repeats with the same company | -71 (-3.4) | -45 | -29 | **-166 (-3.8)** |
+| the same company, no repeat | -36 (-1.7) | 26 | -36 | **-170 (-4.2)** |
+| **difference** | **-35 (-1.2)** | -71 (-2.3) | 7 | **4 (0.1)** |
+| repeats with an alike one | -55 (-2.8) | -17 | -28 | -159 (-3.7) |
+| alike company, same time | 1 (0.1) | -9 | 21 | 5 |
+| difference | -56 (-1.8) | -8 | -49 | -163 (-2.4) |
+| **days 2-63:** difference to the same company | -60 (-1.9) | -89 (-2.7) | -32 | -24 (-0.4) |
+| difference to the alike one | -89 (-2.5) | -22 | -88 | -232 (-2.7) |
+
+**Meaning. It is the kind of company.** In 2021-23, where nearly all of the gain is, the same companies fell as much after releases in which they did not repeat. Size, volatility, half-year return, the move on the release and the industry do not explain that kind: the alike ones did nothing. What remains for the repeat itself is -35 with a t of 1.2, and it comes from 2012-17. I had written that the short side goes in this case, and it goes. One reservation: the control is mostly the quarter next to it, and a company that has just repeated still is in the same state, so the control may take away a part of a true effect. That is no reason to keep money on it.
+
+## Cycle 20: the mean without "first" and without "repeated"
+
+The audit does not confirm "first", and the control does not confirm "repeated". So the promise becomes: **any stated raise, until the next release, plus the headline above the estimate**; with unchanged report and buyback as before, equal weights. Nothing else is changed. **Expected:** 1.8 at the close, net 1.25; 2.2 at the open. It will look worse than #484 (2.12) in the sample, by about what the two doubtful parts added there, and less in 2021-23 above all.
