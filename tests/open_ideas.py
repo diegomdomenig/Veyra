@@ -33,8 +33,13 @@ class IdeaCtx(Ctx):
 
 
 # The days the check chooses by itself find these only by luck: the graph of customers has 614 links
-# of 2012-2023, is renewed every Wednesday, and a link of that very day must be among them
-CUTS = {"graph_of_1530": ("2015-11-25", "2018-11-28")}
+# of 2012-2023, is renewed every Wednesday, and a link of that very day must be among them; the two
+# macro series come out on a few days a month (new orders on the first day here, the Michigan survey
+# on the second)
+CUTS = {
+    "graph_of_1530": ("2015-11-25", "2018-11-28"),
+    "macro_of_1530": ("2015-08-04", "2018-08-31"),
+}
 NO_TABLES = set()  # work on made-up prices, too
 
 

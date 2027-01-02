@@ -3,7 +3,7 @@ are found, honest ones pass. ``open_ideas.py`` runs all of them on the real pane
 
 import fnmatch
 import sys
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -299,6 +299,29 @@ def test_a_release_counts_from_its_acceptance(data, at):
         assert p_row(got[c, e]) == p_row(day)
         moved += got[c, e] != d
     assert 0 < moved < was.height
+
+
+def test_a_release_of_the_last_quarter_of_an_hour_is_the_latest_one(data):
+    """``earnings_ann`` of a release at 15:30 or 15:44 is that day's number from its close on."""
+    from veyra.sec.fundamentals import asof
+
+    rel = fund_ontime.releases()
+    lf = rel.lazy().select(
+        "cik", pl.lit("earnings_ann").alias("item"), pl.col("known").alias("end"),
+        pl.col("known").cast(pl.Int32).cast(pl.Float64).alias("value"),
+        (pl.col("known") - timedelta(days=1)).alias("filed"), pl.col("known").alias("avail"),
+    )  # fmt: skip
+    p, ny = data[1], rel["accepted"].dt.convert_time_zone("America/New_York")
+    got = fund_ontime._dated(lf, "close")
+    x = asof(got, "earnings_ann", p.dates, [f"{k:010d}" for k in range(p.N)])[0]
+    late = rel.with_columns(ny.dt.date().alias("day")).filter(
+        ny.dt.time().is_between(time(15, 30), time(15, 45), closed="left"),
+        pl.col("known") > pl.col("day"), pl.col("day").is_in(p.dates.astype(object).tolist()),
+    )  # fmt: skip
+    assert late.height > 100
+    for c, d in late.select("cik", "day").iter_rows():
+        if cutoff_minute(d) == 930:  # (not a half day)
+            assert x[p.index(d), int(c)] == (d - date(1970, 1, 1)).days
 
 
 @pytest.mark.parametrize("item", ["eps_sue", "assets"])
