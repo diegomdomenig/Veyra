@@ -3,7 +3,8 @@
   "lab_words_slow_plain",
   "lab_words_slow_simple__open",
   "lab_words_raised_repeated",
-  "lab_words_raised_repeated__open"
+  "lab_words_raised_repeated__open",
+  "lab_events_busy_two"
  ],
  "out": {
   "371": "Counted from a fixed 48 days after the quarter's end instead of each list's own public day, so some lists came too early or too late",
@@ -321,6 +322,48 @@
    "signal": "In the five sessions after the quarterly index day: last quarter's winners against its losers. Flat the rest of the time.",
    "data": "Daily prices, the exchange's calendar",
    "watch": "Trades in only four weeks a year, so the result rests on about 48 events."
+  },
+  "lab_events_busy_two": {
+   "title": "Busy companies do worse",
+   "idea": "A company that keeps announcing deals and changing its directors and officers is in the middle of something, and what that costs shows in later results. Such stocks fall behind for about half a year, a good part of it in the session after the next results.",
+   "signal": "Number of SEC filings (8-K) in half a year about contracts or money that the company also announced, and about changes of directors and officers. Many filings: short. Few: long. Companies with no such filing at all in a year and takeover targets are left out, and 15 styles are taken out.",
+   "data": "SEC 8-K filings, takeover filings, style exposures",
+   "watch": "The form was improved on the same years. On 2009 to 2011, which nobody had looked at, it was weaker (gross 1.41) and a close relative much weaker (0.63). It needs many names."
+  },
+  "lab_events_busy_pure": {
+   "title": "Busy companies do worse, with other news counted too",
+   "idea": "A company that keeps announcing deals and changing its directors and officers is in the middle of something, and what that costs shows in later results. Such stocks fall behind for about half a year, a good part of it in the session after the next results.",
+   "signal": "As the alpha on deals and people, but filings about other news count as well. Many filings: short. Few: long. Companies with no such filing at all in a year are left out, and 15 styles are taken out.",
+   "data": "SEC 8-K filings, takeover filings, style exposures",
+   "watch": "The form was improved on the same years. On 2009 to 2011, which nobody had looked at, it reached only 0.63 gross."
+  },
+  "lab_events_told_quarter": {
+   "title": "Many announced deals in the last quarter",
+   "idea": "A deal is announced with good words, and its costs show at the next results. Companies that announced several deals in a quarter fall behind.",
+   "signal": "Number of SEC filings (8-K) in the last 63 sessions about contracts or money that the company also announced. Many: short. Few: long.",
+   "data": "SEC 8-K filings, results releases",
+   "watch": "A close relative of the busy company alpha. Companies without any filing may count as quiet here although their filings are only missing."
+  },
+  "lab_events_books": {
+   "title": "Trouble with the books or the money",
+   "idea": "Late reports, corrected reports, withdrawn accounts, write-downs, a listing at risk or a registration to sell new shares are signs of trouble that the market takes months to price.",
+   "signal": "How many of these kinds of filing a company made in half a year. Many: short. None: long.",
+   "data": "SEC filings (late filing notices, amended reports, S-3, 8-K)",
+   "watch": "Weaker than the other alphas on filings, and it trades slowly, so it says little about any single month."
+  },
+  "lab_outside_trial3": {
+   "title": "Drug makers that began a late-stage trial",
+   "idea": "A company that starts a phase 3 trial has seen good phase 2 results and has the money for it. The public register shows this on the day.",
+   "signal": "Long drug makers that began a phase 3 trial in the last 126 sessions, against the other companies of their industry.",
+   "data": "Public register of clinical trials",
+   "watch": "Ten companies make 85% of the gain, and the idea was picked from many kinds of events on the same years. The researcher does not count it as a candidate."
+  },
+  "lab_outside_readers_due": {
+   "title": "Growing readership on Wikipedia, only before results",
+   "idea": "When more people read a company's Wikipedia page than usual, its next sales tend to grow more. If that is the reason, the gain should come in the weeks before the results and on the day itself.",
+   "signal": "Growth in page views against the half year before. Positions are held only from 21 days before the expected results until they are out.",
+   "data": "Wikipedia page views, results releases",
+   "watch": "A part of the alpha on growing readership, and weaker than the whole. The link from page to company uses today's pages, which may favor companies that became known later."
   }
  }
 }
