@@ -123,15 +123,17 @@ def _from_0935(p: Panel) -> pl.DataFrame:
     until 10:00."""
     from veyra.intraday import trade_buckets
 
-    a, z = (d.year for d in opening._span(p))
-    lf = trade_buckets.scan(range(a, z + 1)).filter(opening._mine(p))
-    lf = lf.filter(pl.col("bucket").is_between(1, trade_buckets.POST - 1) & (pl.col("first") > 0))
     early = pl.col("bucket") <= 5
-    return lf.group_by("security_id", "session_date").agg(
-        price=pl.col("first").sort_by("bucket").first(),
-        dollars=pl.col("dollar_volume").filter(early).cast(pl.Float64).sum(),
-        shares=pl.col("volume").filter(early).cast(pl.Float64).sum(),
-    ).collect()  # fmt: skip
+    return pl.concat([  # (month by month: all at once takes more than 6 GB)
+        pl.scan_parquet(f).filter(opening._mine(p))
+        .filter(pl.col("bucket").is_between(1, trade_buckets.POST - 1) & (pl.col("first") > 0))
+        .group_by("security_id", "session_date").agg(
+            price=pl.col("first").sort_by("bucket").first(),
+            dollars=pl.col("dollar_volume").filter(early).cast(pl.Float64).sum(),
+            shares=pl.col("volume").filter(early).cast(pl.Float64).sum(),
+        ).collect()
+        for f in _files(p, trade_buckets)
+    ])  # fmt: skip
 
 
 def _files(p: Panel, product) -> list:

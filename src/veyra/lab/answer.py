@@ -364,7 +364,9 @@ def _strength(r: dict, bar: float) -> str:
 
 def _remarks(r: dict) -> list[str]:
     s, out = r["sharpe"] or 0.0, []
-    if (r["t"] or 0.0) >= WEAK_T and r["lookahead"]["synthetic"].startswith(("error", "untestable")):
+    if (r["t"] or 0.0) >= WEAK_T and r["lookahead"].get("synthetic", "").startswith(
+        ("error", "untestable")
+    ):
         out.append("made-up check not possible")
     # (a twin with the other sign is no copy: one of the two is wrong)
     twin = next((n for n in r["nearest"] if n["corr"] >= COPY
@@ -420,8 +422,9 @@ def text(t: dict) -> str:
         later[0] += (f", average of 09:35-10:00 {_f(r['sharpe_1000'])} (t {_f(r['t_1000'])},"
                      f" {_f(r['ann_1000'], '.1%')}): the same book traded later")  # fmt: skip
         later += [f"             net at that average, with the modelled costs of those minutes:"
-                  f" {_f(r['net_1000'])} unsmoothed, {_f(r['net_best_1000'])} at half-life"
-                  f" {_f(r['net_halflife'], 'g')}"]  # fmt: skip
+                  f" {_f(r['net_1000'])} unsmoothed" + (
+                      f", {_f(r['net_best_1000'])} at half-life {_f(r['net_halflife'], 'g')}"
+                      if r["net_halflife"] else "")]  # fmt: skip
     model = ("modelled slippage of the auction, and impact on its dollars" if "spread_part" in r else
              "one modelled spread for all hours, an older model: --again")  # fmt: skip
     out = [
