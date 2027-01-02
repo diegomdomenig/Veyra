@@ -287,6 +287,27 @@
    "signal": "Page views of the last weekend against what is usual for the company. More than usual is bought.",
    "data": "Daily page views of Wikipedia",
    "watch": "The effect came out the other way round than first expected, so the reason is not yet clear."
+  },
+  "lab_company_cash2__told__open": {
+   "title": "Fresh cash flow from the results release, bought at the open",
+   "idea": "When a company reports more cash than usual, the stock keeps rising. Most of the move comes in the first session, so this one buys at the first opening after the number is public.",
+   "signal": "The quarter's operating cash flow against its usual level, read from the results release. Full weight on the first day, half of it each day after that.",
+   "data": "Results releases, 10-Q and 10-K figures",
+   "watch": "It earned nothing after costs in 2020 to 2023. The opening auction is also assumed to be expensive, above all on days of a report; only real orders can tell."
+  },
+  "lab_company_cash_news__stale": {
+   "title": "Cash flow growth, a broad slow book",
+   "idea": "Companies whose cash flow grew against the same quarter a year before do better. This form ignores how fresh the number is, so it trades less.",
+   "signal": "Rank of the change in the quarter's operating cash flow against a year before, divided by total assets.",
+   "data": "10-Q and 10-K figures",
+   "watch": "First built as a comparison for the fresh cash flow alpha."
+  },
+  "lab_release_shorts_before": {
+   "title": "Short sellers before results",
+   "idea": "Short sellers prepare for results. Stocks they sell heavily just before a release tend to disappoint.",
+   "signal": "On the day before results are due: against the share of short selling in the trading of the last 21 sessions.",
+   "data": "Release days, short volume",
+   "watch": "It earned almost nothing after costs in 2020 to 2023."
   }
  }
 }
