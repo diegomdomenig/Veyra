@@ -237,10 +237,11 @@ class Worker:
         self.lists = {k: tuple(v) for k, v in vars(self.p).items() if type(v) is list}
         for k, v in self.lists.items():  # ``ids`` and ``cik``
             setattr(self.p, k, guard.Fixed(v))
-        guard.keep = store.path.parent / "cache"
+        keep = store.path.parent / "cache"
+        guard.keep = str(keep)
         guard.sweep()
         # one worker makes what all of them need; what the fence lets through is part of it
-        real_leak.SHARED = guard.keep / f"worlds_{sources.own_code(('veyra.lab.guard',))}"
+        real_leak.SHARED = keep / f"worlds_{sources.own_code(('veyra.lab.guard',))}"
         views.recording = False
         self.keep: set[str] = set()
         self.warm("close")

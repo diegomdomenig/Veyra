@@ -9,13 +9,23 @@ lab the position of the day before stays, through a halt of any length and into 
 **The price at 09:35** (``at_0935``). The same book of an opening alpha, with every trade done five
 minutes later: at the first trade from 09:35 on. An edge that is there in the auction and gone five
 minutes later lives in the print: in the one price at which the least can be traded, and that
-imbalances push about.
+imbalances push about. ``until_1000`` takes the average price of 09:35 to 10:00 instead, which a
+patient order can get, with what trading in those minutes costs.
 
-**Costs of a book of** ``BOOK`` ($1 million; ``costs`` assumes 100) **that trades in the auction**
-(``costs_at``). The half spread is that of ``costs``. The impact follows the same square-root law, but
-on the dollars of the auction itself, a mean of the last 21 sessions through the day before, where
-``costs`` takes those of the whole day: an opening auction holds 0.75% of them. Strict, since volume
-of the whole day stands ready to trade against a price that an auction has moved.
+**Costs of a book of** ``BOOK`` ($1 million; ``costs`` assumes 100) **by the time of the trade**
+(``costs_at``). The half spread of ``costs`` goes by a stock's volatility and dollar volume and knows
+no time of day. Measured on 144 days of 2012-2023 (``quote_spreads_u2000``, effective half spreads,
+mean over stocks), a spread is 2.4 times that from 09:30 to 09:35 (20 bp), 1.1 times from 09:35 to
+10:00 (9 bp) and 0.35 times from 15:55 to 16:00 (3 bp), in each third by liquidity nearly the same
+multiple (2.4-2.5, 1.07-1.19, 0.34-0.43); in the first half hour it is 1.5 times wider for a stock that
+has reported since the morning before. An auction has one price and no spread: half of the nearby half
+spread stands for what it slips. That is an assumption, not a measurement. The multiples are constants
+of the whole sample; what differs by stock and day is known before the trade.
+
+The impact follows the square-root law of ``costs``, but on the dollars of the auction (or of 09:35 to
+10:00) itself, a mean of the last 21 sessions through the day before, where ``costs`` takes those of
+the whole day: an opening auction holds 0.75% of them. Strict, since volume of the whole day stands
+ready to trade against a price that an auction has moved.
 
 The arrays are made once from the trade tables and kept beside those of ``opening``.
 """
@@ -25,38 +35,66 @@ from __future__ import annotations
 import numpy as np
 import polars as pl
 
+from veyra import config
 from veyra.lab.guard import quiet
 from veyra.research import backtest, costs, evaluate, fast_eval, opening, ops, stats
 from veyra.research.alphas import Alpha
+from veyra.research.alphas.base import Ctx
 from veyra.research.panel import Panel
 
 BOOK = 1e6  # dollars
 DAYS = 21  # sessions of the mean auction
 CLOSING = {"price": "close_auction_price", "shares": "close_auction_volume"}
+# what a trade pays for the spread, in half spreads of ``costs`` (module docstring)
+SPREAD = {"open": 2.4 / 2, "close": 0.35 / 2, "1000": 1.1}
+REPORTED = 1.5  # times that in the morning after a report
+REPORTS = "clean/benzinga/earnings.parquet"
 
 
 def prepare(eng: fast_eval.Engine, at: str) -> fast_eval.Engine:
     """Give an engine (of the closing or the opening auction) what this module is about."""
-    p = eng.ctx.src.p if at == "open" else eng.p
-    eng.stuck, eng.aum = stuck(p, eng), BOOK
-    eng.cost = {k: np.ascontiguousarray(v[eng.bt], dtype=np.float32)  # (maps stay maps)
-                for k, v in costs_at(p, at).items()}  # fmt: skip
-    ret = at_0935(p) if at == "open" else None
-    eng.ret_0935 = None if ret is None else ret[eng.rows]
+    ctx = eng.ctx.src if at == "open" else eng.ctx
+    p = ctx.p
+    window = lambda cost: {k: np.ascontiguousarray(v[eng.bt], dtype=np.float32)  # noqa: E731
+                           for k, v in cost.items()}  # (maps stay maps)  # fmt: skip
+    eng.stuck, eng.aum, eng.cost = stuck(p, eng), BOOK, window(costs_at(ctx, at))
+    eng.ret_0935 = eng.ret_1000 = None
+    if at == "open" and (ret := at_0935(p)) is not None:
+        eng.ret_0935, eng.ret_1000 = ret[eng.rows], until_1000(p)["ret"][eng.rows]
+        eng.cost_1000 = window(costs_at(ctx, "1000"))
     return eng
 
 
 def evaluated(eng: fast_eval.Engine, a: Alpha, raw: np.ndarray) -> tuple[evaluate.Evaluation, dict]:
-    """The evaluation of a score, and its gross P&L when the trades are done at 09:35: empty at the
-    close, and without the prices."""
+    """The evaluation of a score, and what an opening alpha earns when its trades are done at 09:35,
+    or at the average price until 10:00, there after costs too: without smoothing, and at the
+    half-life with the best net result in the auction."""
     ev = eng.evaluate(a, raw, two_way=True)
+    later = {"spread_part": SPREAD["open" if a.at == "open" else "close"]}
     if getattr(eng, "ret_0935", None) is None:
-        return ev, {}
+        return ev, later
     a = ev.alpha  # (with the headline's neutralisation)
-    held = eng._prev(eng.book(eng.weights(eng.x, a.neutral, 0, a.scale, a.gated)))
-    g = np.einsum("ij,ij->i", held, eng.ret_0935, dtype=np.float64)
-    return ev, {"sharpe_0935": backtest.sharpe(g), "t_0935": stats.newey_west_t(g, 10),
-                "ann_0935": float(g.mean() * evaluate.ANN)}  # fmt: skip
+    auction = eng.cost
+
+    def traded(h: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        book = eng.book(eng.weights(eng.x, a.neutral, h, a.scale, a.gated))
+        held = eng._prev(book)
+        first, mean = (np.einsum("ij,ij->i", held, r, dtype=np.float64)
+                       for r in (eng.ret_0935, eng.ret_1000))  # fmt: skip
+        eng.cost = eng.cost_1000
+        try:
+            r = eng.run(book, model=True)
+        finally:
+            eng.cost = auction
+        return first, mean, mean - (r["gross"] - r["net"])  # (costs and borrowing)
+
+    first, mean, net = traded(0)
+    for k, g in (("0935", first), ("1000", mean)):
+        later |= {f"sharpe_{k}": backtest.sharpe(g), f"t_{k}": stats.newey_west_t(g, 10),
+                  f"ann_{k}": float(g.mean() * evaluate.ANN)}  # fmt: skip
+    h = ev.summary["halflife"]
+    best = traded(h)[2] if h else net
+    return ev, later | {"net_1000": backtest.sharpe(net), "net_best_1000": backtest.sharpe(best)}
 
 
 # --------------------------------------------------------------------------- no bar, no trade
@@ -77,19 +115,25 @@ def stuck(p: Panel, eng: fast_eval.Engine) -> list[tuple[int, np.ndarray]]:
     return out
 
 
-# --------------------------------------------------------------------------- at 09:35
+# --------------------------------------------------------------------------- from 09:35 on
 
 
-def _first_from_0935(p: Panel) -> pl.DataFrame:
-    """The first price of every session from 09:35 on."""
+def _from_0935(p: Panel) -> pl.DataFrame:
+    """The first ``price`` of every session from 09:35 on, and the ``dollars`` and ``shares`` traded
+    until 10:00."""
     from veyra.intraday import trade_buckets
 
-    a, z = (d.year for d in opening._span(p))
-    lf = trade_buckets.scan(range(a, z + 1)).filter(opening._mine(p))
-    lf = lf.filter(pl.col("bucket").is_between(1, trade_buckets.POST - 1) & (pl.col("first") > 0))
-    return lf.group_by("security_id", "session_date").agg(
-        price=pl.col("first").sort_by("bucket").first()
-    ).collect()  # fmt: skip
+    early = pl.col("bucket") <= 5
+    return pl.concat([  # (month by month: all at once takes more than 6 GB)
+        pl.scan_parquet(f).filter(opening._mine(p))
+        .filter(pl.col("bucket").is_between(1, trade_buckets.POST - 1) & (pl.col("first") > 0))
+        .group_by("security_id", "session_date").agg(
+            price=pl.col("first").sort_by("bucket").first(),
+            dollars=pl.col("dollar_volume").filter(early).cast(pl.Float64).sum(),
+            shares=pl.col("volume").filter(early).cast(pl.Float64).sum(),
+        ).collect()
+        for f in _files(p, trade_buckets)
+    ])  # fmt: skip
 
 
 def _files(p: Panel, product) -> list:
@@ -112,14 +156,30 @@ def at_0935(p: Panel, prices: pl.DataFrame | None = None) -> np.ndarray | None:
         return None
 
     def make():
-        df = _first_from_0935(p) if prices is None else prices
-        x = opening._grid(p, df, ["price"])["price"]
-        bar = np.isfinite(p.close)
-        x = np.where(bar, np.where(x > 0, x, p.close), np.nan)
-        ret = np.nan_to_num(opening.open_to_open(p, x)[0])
-        return {"ret": np.ascontiguousarray(ret, dtype=np.float32)}
+        df = _from_0935(p) if prices is None else prices
+        return {"ret": _returns(p, opening._grid(p, df, ["price"])["price"])}
 
     return opening._kept(p, "at0935", files, ["ret"], make)["ret"]
+
+
+def _returns(p: Panel, x: np.ndarray) -> np.ndarray:
+    """From one price of a session to that of the next, 0 where there is none."""
+    x = np.where(np.isfinite(p.close), np.where(x > 0, x, p.close), np.nan)
+    return np.ascontiguousarray(np.nan_to_num(opening.open_to_open(p, x)[0]), dtype=np.float32)
+
+
+def until_1000(p: Panel, prices: pl.DataFrame | None = None) -> dict[str, np.ndarray]:
+    """``ret``: as ``at_0935``, at the average price (by volume) of 09:35 to 10:00, or the first one
+    after it for a stock that did not trade then; ``impact``: of a trade in those minutes."""
+    from veyra.intraday import trade_buckets
+
+    def make():
+        g = opening._grid(p, _from_0935(p) if prices is None else prices, ["price", "dollars", "shares"])
+        with quiet():
+            x = np.where(g["shares"] > 0, g["dollars"] / g["shares"], g["price"])
+        return {"ret": _returns(p, x), "impact": _filled(p, impact(p, g["dollars"]))}
+
+    return opening._kept(p, "until1000", _files(p, trade_buckets), ["ret", "impact"], make)
 
 
 # --------------------------------------------------------------------------- costs
@@ -136,8 +196,9 @@ def _closing_dollars(p: Panel) -> np.ndarray:
 
 
 def impact(p: Panel, auction: np.ndarray) -> np.ndarray:
-    """``costs.impact_coef`` on the mean dollars of an auction (``DAYS`` sessions, a session without
-    one is 0), known the day before. A stock without any gets the usual share of its volume."""
+    """``costs.impact_coef`` on the mean dollars of an auction, or of other minutes (``DAYS``
+    sessions, a session without any is 0), known the day before. A stock without any gets the usual
+    share of its volume."""
     sigma, adv = costs._inputs(p)
     dollars = np.where(np.isfinite(p.close), np.nan_to_num(auction), np.nan)
     mean = ops.delay(ops.ts_mean(dollars, DAYS), 1)
@@ -149,25 +210,44 @@ def impact(p: Panel, auction: np.ndarray) -> np.ndarray:
     return out.astype(np.float32)
 
 
-def costs_at(p: Panel, at: str) -> dict[str, np.ndarray]:
-    """``spread`` and ``impact`` of a trade in the auction ``at``, for ``fast_eval``. Without the
-    trade tables (made-up data) those of ``costs``."""
+def _filled(p: Panel, x: np.ndarray) -> np.ndarray:
+    """Unknown ones get the median stock of the session, as in ``costs``."""
+    with quiet():
+        med = np.nanmedian(np.where(p.member, x, np.nan), axis=1, keepdims=True)
+        med = np.nan_to_num(ops.ffill(med), nan=float(np.nanmedian(med)))
+    return np.ascontiguousarray(np.where(np.isfinite(x), x, med), dtype=np.float32)
+
+
+def half_spreads(ctx: Ctx, day: np.ndarray) -> dict[str, np.ndarray]:
+    """What a trade pays for the spread at each time of ``SPREAD``, from that of the ``day``
+    (``costs``): more in the morning for the stocks that have reported since 09:25 of the day before."""
+    out = {k: day * np.float32(x) for k, x in SPREAD.items()}
+    e = ctx.view("open").events(REPORTS, ["fiscal_period"])
+    t, i = e.select("_t", "_i").unique().to_numpy().T
+    for k in ("open", "1000"):
+        out[k][t, i] *= np.float32(REPORTED)
+    return out
+
+
+def costs_at(ctx: Ctx, at: str) -> dict[str, np.ndarray]:
+    """``spread`` and ``impact`` of a trade at ``at`` (one of ``SPREAD``), for ``fast_eval``. Without
+    the trade tables (made-up data) those of ``costs``."""
     from veyra.intraday import trades
 
+    p = ctx.p
     files = _files(p, trades)
     if not files:
         return costs.model(p)
 
     def make():
-        out = {"spread": costs.half_spread(p), "close": impact(p, _closing_dollars(p)),
-               "open": impact(p, opening.auction_dollars(p))}  # fmt: skip
-        for k, x in out.items():  # unknown: the median stock of the session, as in ``costs``
-            med = np.nanmedian(np.where(p.member, x, np.nan), axis=1, keepdims=True)
-            med = np.nan_to_num(ops.ffill(med), nan=float(np.nanmedian(med)))
-            x = np.where(np.isfinite(x), x, med)
-            out[k] = np.ascontiguousarray(x, dtype=np.float32)
-        return out
+        with quiet():
+            out = {"spread": costs.half_spread(p), "close": impact(p, _closing_dollars(p)),
+                   "open": impact(p, opening.auction_dollars(p))}  # fmt: skip
+        return {k: _filled(p, x) for k, x in out.items()}
 
-    with quiet():
-        got = opening._kept(p, "costs", files, ["spread", "close", "open"], make)
-    return {"spread": got["spread"], "impact": got[at]}
+    got = opening._kept(p, "costs", files, ["spread", "close", "open"], make)
+    # (the multiples stand in the name: with others the arrays are made again)
+    kind = "spreads" + "-".join(f"{x:g}" for x in (*SPREAD.values(), REPORTED))
+    spread = opening._kept(p, kind, [config.DATA_DIR / REPORTS], list(SPREAD),
+                           lambda: half_spreads(ctx, got["spread"]))  # fmt: skip
+    return {"spread": spread[at], "impact": until_1000(p)["impact"] if at == "1000" else got[at]}

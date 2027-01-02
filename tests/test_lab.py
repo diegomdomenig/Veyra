@@ -186,6 +186,10 @@ def test_an_idea_gets_its_answer(lab):
     assert "daily returns" in t["data"] and "ctx.lr" in t["data"]
     text = answer.text(t)
     assert len(text.splitlines()) < 40 and "VERDICT: clear" in text and "Luck bar" in text
+    years = lab.store.row("SELECT days, gross_h0 FROM pnl JOIN axes USING (axis) WHERE test = ?", t["id"])
+    assert t["periods"] == answer.by_period(years["days"], years["gross_h0"])
+    assert t["periods"]["2012-17"] == pytest.approx(r["sharpe"], rel=1e-4)  # (made up until 2013)
+    assert set(t["periods"]) == {"2012-17"} and f"; 2012-17 {r['sharpe']:.2f}" in text
     assert before == REGISTRY
 
 
@@ -1107,7 +1111,8 @@ def test_nobody_trades_a_stock_that_does_not_trade():
     ev, later = trading.evaluated(eng, a, x)
     g = ev.pnl["gross_h0"].to_numpy()
     k = t + 3 - eng.lo
-    assert later == {} and g[k] == pytest.approx(np.nansum(w[first + 2] * np.nan_to_num(p.ret[t + 3])), abs=1e-6)
+    assert later == {"spread_part": trading.SPREAD["close"]}
+    assert g[k] == pytest.approx(np.nansum(w[first + 2] * np.nan_to_num(p.ret[t + 3])), abs=1e-6)
     eng.stuck = []  # as outside the lab: sold at the last close before the halt
     assert trading.evaluated(eng, a, x)[0].pnl["gross_h0"][k] > g[k] + 0.001
 
@@ -1129,6 +1134,44 @@ def test_the_price_at_0935():
     on = (1 + p.ret[t, i]) * p.close[t - 1, i] / px[t - 1, i] - 1
     assert trading.at_0935(p, less)[t, i] == pytest.approx(on, abs=1e-5)
     assert trading.at_0935(p) is None  # made-up data have no trades
+    # the average until 10:00, and the first price for a stock that did not trade by then
+    until = df.with_columns(shares=pl.lit(1000.0), dollars=pl.col("price").cast(pl.Float64) * 1010)
+    at = (pl.col("session_date") == p.dates[t].item()) & (pl.col("security_id") == p.ids[i])
+    until = until.with_columns(pl.when(at).then(0.0).otherwise(pl.col("shares", "dollars")).name.keep())
+    got, mean = trading.until_1000(p, until), px * np.float32(1.01)
+    mean[t, i] = px[t, i]
+    assert np.allclose(got["ret"], np.nan_to_num(opening.open_to_open(p, mean)[0]), atol=1e-5)
+    assert np.isfinite(got["impact"]).all()
+
+
+def test_the_same_book_until_1000(monkeypatch):
+    """With the prices and the costs of the auction it gives the auction's own results."""
+    from veyra.lab.worker import LabCtx
+    from veyra.research import backtest, evaluate, fast_eval, opening, ops
+    from veyra.research.alphas import Alpha
+
+    monkeypatch.setitem(evaluate.WINDOWS, "is", WINDOW)
+    monkeypatch.setattr(opening, "auctions", no_auctions)
+    p, snap, fund = made_up()
+    ctx = LabCtx(p, start_row=60, fund=fund, snapshot=snap)
+    close = trading.prepare(fast_eval.Engine(p, ctx, None, "is", 2), "close")
+    eng = worker.open_engine(close, 2)
+    a = Alpha("lab_o", "", "", "", None, at="open")
+    x = np.array(-np.nan_to_num(ops.delay(ctx.lr, 1)), np.float32)
+    ev, later = trading.evaluated(eng, a, x)
+    assert later == {"spread_part": trading.SPREAD["open"]}
+    eng.ret_0935 = eng.ret_1000 = eng.r[eng.lo - eng.b0 :]
+    eng.cost_1000 = auction = eng.cost
+    ev, later = trading.evaluated(eng, a, x)
+    s = ev.summary
+    assert later["sharpe_1000"] == later["sharpe_0935"] == pytest.approx(s["sharpe_gross_h0"], rel=1e-5)
+    assert later["net_best_1000"] == pytest.approx(s["sharpe_net_model"], rel=1e-5)
+    book = eng.book(eng.weights(eng.x, ev.alpha.neutral, 0, a.scale, a.gated))
+    assert later["net_1000"] == pytest.approx(backtest.sharpe(eng.run(book, model=True)["net"]), rel=1e-5)
+    eng.cost_1000 = {k: v * 2 for k, v in auction.items()}
+    dear = trading.evaluated(eng, a, x)[1]
+    assert dear["net_1000"] < later["net_1000"] and dear["sharpe_1000"] == later["sharpe_1000"]
+    assert eng.cost is auction
 
 
 def test_the_costs_are_those_of_the_auction():
@@ -1144,6 +1187,28 @@ def test_the_costs_are_those_of_the_auction():
     assert k[t, 1] == pytest.approx(costs.K_IMPACT * sigma[t, 1] / math.sqrt(adv[t, 1] * share), rel=1e-4)
     dollars[t] = 1e12  # of the day itself: not known at the decision
     assert np.array_equal(trading.impact(p, dollars)[t], k[t])
+
+
+def test_the_spread_goes_by_the_time_of_the_trade():
+    """Wide in the morning, more so after a report, and narrow at the close."""
+    asked = []
+
+    class View:
+        def view(self, at):
+            asked.append(at)
+            return self
+
+        def events(self, path, columns):
+            return pl.DataFrame({"_t": [5, 5], "_i": [1, 1], "fiscal_period": ["Q1", "Q1"]})
+
+    day = np.full((10, 3), 8e-4, np.float32)
+    got = trading.half_spreads(View(), day)
+    assert asked == ["open"] and set(got) == set(trading.SPREAD)
+    assert got["close"] == pytest.approx(0.5 * 0.35 * day)
+    for k, part in (("open", 0.5 * 2.4), ("1000", 1.1)):
+        assert got[k][5, 1] == pytest.approx(1.5 * part * 8e-4)
+        got[k][5, 1] = part * 8e-4
+        assert got[k] == pytest.approx(part * day)
 
 
 def test_luck_bar_is_the_best_of_worthless_ideas():
@@ -1845,6 +1910,9 @@ def test_verdicts():
         ({"sharpe": 0.9, "nearest": [twin]}, "weak; copy of a (#3)"),
         ({"top_year": "2020", "top_year_share": 0.6, "top1_name": 0.4, "top_names": ["GME"]},
          "clear; mostly 2020; 40% of it GME"),
+        ({"lookahead": {"synthetic": "error: x", "real": "pass"}}, "clear; made-up check not possible"),
+        ({"lookahead": {"synthetic": few, "real": "pass"}, "nearest": [twin]},
+         "clear; made-up check not possible; copy of a (#3)"),
         ({"t": None}, "nothing: hardly a day with a P&L"),
         ({"t": -3.0, "sharpe": -1.0}, "nothing as sent, the opposite sign has t 3.0"),
     ):  # fmt: skip
@@ -1972,7 +2040,7 @@ def test_what_helpers_keep_stays_in_the_lab(tmp_path, monkeypatch):
     before = sorted(root.rglob("*"))
     with pytest.raises(PermissionError, match="write"), guard.fence():
         fl.cached(None, "new", lambda: np.ones(3))
-    monkeypatch.setattr(guard, "keep", tmp_path / "lab" / "cache")
+    monkeypatch.setattr(guard, "keep", str(tmp_path / "lab" / "cache"))
     table = pl.DataFrame({"x": [1]})
     with guard.fence():
         for _ in range(2):
@@ -1989,12 +2057,12 @@ def test_what_helpers_keep_stays_in_the_lab(tmp_path, monkeypatch):
             pass
     del fl.f
     assert sorted(root.rglob("*")) == before and not (root / "t.parquet").exists()
-    kept = {f.name for f in guard.keep.rglob("*") if f.is_file()}
+    kept = {f.name for f in Path(guard.keep).rglob("*") if f.is_file()}
     assert kept == {"new.npy", "t.parquet"}
     guard.sweep()
-    assert len(list(guard.keep.rglob("*.npy"))) == 1
+    assert len(list(Path(guard.keep).rglob("*.npy"))) == 1
     guard.sweep(days=-1)
-    assert not [f for f in guard.keep.rglob("*") if f.is_file()]
+    assert not [f for f in Path(guard.keep).rglob("*") if f.is_file()]
 
 
 def test_a_check_keeps_nothing_for_real_runs(tmp_path, monkeypatch):
@@ -2004,7 +2072,7 @@ def test_a_check_keeps_nothing_for_real_runs(tmp_path, monkeypatch):
     from veyra.research.alphas.dx import _fl_data as fl
 
     monkeypatch.setattr(config, "DATA_DIR", tmp_path / "data")
-    monkeypatch.setattr(guard, "keep", tmp_path / "lab" / "cache")
+    monkeypatch.setattr(guard, "keep", str(tmp_path / "lab" / "cache"))
     f = config.DATA_DIR / "research" / "fs88" / "t.parquet"
     f.parent.mkdir(parents=True)
     exec("def put(t, x): t.write_parquet(x)\ndef there(x): return x.exists()", vars(fl))
@@ -2024,7 +2092,21 @@ def test_a_check_keeps_nothing_for_real_runs(tmp_path, monkeypatch):
         with real_leak._outside():
             assert fl.there(f)
         monkeypatch.setitem(real_leak._ACTIVE, "world", None)
+        # the folder itself does not move into the world (as every ``Path`` of a module does)
+        monkeypatch.setattr(guard, "keep", str(config.DATA_DIR / "research" / "lab" / "cache"))
+        assert "keep" not in real_leak._cache_paths(guard)
     assert not f.exists()
+
+
+def test_the_sharpe_ratio_by_period():
+    days = np.arange("2012-01-01", "2024-01-01", dtype="datetime64[D]").astype(np.int64)
+    year = days.astype("datetime64[D]").astype("datetime64[Y]").astype(int) + 1970
+    g = np.random.default_rng(1).normal(0, 1e-3, len(days)) + 1e-4 * (year >= 2018)
+    got = answer.by_period(days.tobytes(), g.astype(np.float32).tobytes())
+    assert list(got) == ["2020-23", "2012-17", "2018-23"]
+    x = g[year >= 2020]
+    assert got["2020-23"] == pytest.approx(x.mean() / x.std(ddof=1) * math.sqrt(252), rel=1e-4)
+    assert got["2018-23"] > got["2012-17"] + 0.5
 
 
 def test_every_table_ends_with_the_open_years(tmp_path):

@@ -498,7 +498,8 @@ class Store:
         }
 
     def _judge(self, tests: list[dict], luck: dict | None = None) -> None:
-        """Decode the results and put the ``verdict`` of today beside them."""
+        """Decode the results and put the ``verdict`` of today and the Sharpe ratios of the
+        ``periods`` beside them."""
         luck = luck or self.luck()
         near = set()
         for t in tests:
@@ -507,6 +508,8 @@ class Store:
         ids = ", ".join(map(str, sorted(near)))
         bad = {r["id"] for r in self.rows(f"SELECT id FROM tests WHERE suspect AND id IN ({ids})")}
         for t in tests:
+            pnl = self.row("SELECT days, gross_h0 FROM pnl JOIN axes USING (axis) WHERE test = ?", t["id"])
+            t["periods"] = answer.by_period(pnl["days"], pnl["gross_h0"]) if pnl else {}
             for n in (t["result"] or {}).get("nearest", ()):
                 n["suspect"] = n["id"] in bad
             t["verdict"] = (answer.verdict(t["result"], luck["bar"]) if t["result"]

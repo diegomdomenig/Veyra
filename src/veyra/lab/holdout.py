@@ -81,7 +81,7 @@ class Looker:
 
         views.recording = False
         self.p, self.ctx, self.engines = ctx.p, ctx, {}
-        guard.keep = out / "cache"
+        guard.keep = str(out / "cache")
         guard.read_only_memos()
 
     def engine(self, at: str, window: str):
@@ -140,6 +140,8 @@ def table(t: dict, new: dict, again: dict, before: list[str]) -> str:
         ("gross a year", "ann", ".1%"), ("net of 5 bps, Sharpe", "net", ".2f"),
         ("best gross Sharpe, smoothed", "sharpe_best", ".2f"),
         ("net there", "net_best", ".2f"), ("gross, traded at 09:35", "sharpe_0935", ".2f"),
+        ("gross, 09:35-10:00 average", "sharpe_1000", ".2f"),
+        ("net there, modelled costs", "net_1000", ".2f"),
         ("rank IC", "ic", ".4f"),
         ("not neutral to styles" if was["neutral"].endswith("style") else "other neutralisation",
          "other_sharpe", ".2f"),
