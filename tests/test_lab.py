@@ -62,7 +62,7 @@ def no_auctions(p) -> pl.DataFrame:
 
 def made_up():
     """150 names whose return repeats, with the other sign and overnight, a fifth of the one two
-    sessions before: (panel, 15:30 snapshot, fundamentals)."""
+    sessions before: (panel, snapshots, fundamentals)."""
     from veyra.research import leak
 
     p, snap, fund = leak.synthetic(T=560, N=150)
@@ -653,6 +653,18 @@ return x"""
     for t in both(lab.ask(idea("lab_articles", body, "both"), leak=True)):
         assert t["status"] == "ok", t["error"]
         assert "found" not in t["result"]["lookahead"]["real"], t["result"]["lookahead"]
+        assert t["result"]["by_hand"] == [] and "Timing" not in answer.text(t)
+    # the same table by hand: the answer says so at the open, whatever the check had to compare
+    hand = """import polars as pl
+from veyra import config
+e = pl.read_parquet(config.DATA_DIR / "clean/benzinga/news_tickers.parquet")
+x = np.zeros(p.ret.shape, np.float32)
+x[np.searchsorted(p.dates, e["known"].to_numpy()), [p.ids.index(s) for s in e["security_id"]]] = 1
+return x"""
+    c, o = both(lab.ask(idea("lab_articles_hand", hand, "both")))
+    assert c["status"] == o["status"] == "ok", (c["error"], o["error"])
+    assert c["result"]["by_hand"] == [] and "Timing" not in answer.text(c)
+    assert "Timing       news_tickers.parquet: read by hand. At 09:25" in answer.text(o)
 
 
 # --------------------------------------------------------------------------- the holdout run
@@ -1713,7 +1725,7 @@ def test_the_readme_has_the_times_of_the_decisions():
     page = (config.PROJECT_ROOT / "docs" / "lab" / "README.md").read_text(encoding="utf-8")
     row = next(x for x in page.splitlines() if x.startswith("| decided |"))
     half = timing.clock(day=date(2023, 11, 24))
-    assert re.findall(r"\d\d:\d\d", row) == [timing.clock(), half, timing.clock("open")]
+    assert re.findall(r"\d\d:\d\d", row) == [timing.clock(), half, "15:50", timing.clock("open")]
 
 
 def test_the_readme_names_what_there_is():

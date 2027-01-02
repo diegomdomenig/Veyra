@@ -63,6 +63,7 @@ from veyra.research import (
     real_leak,
     snapshot,
     sources,
+    timing,
     views,
 )
 from veyra.research.alphas.base import KINDS, REGISTRY, Alpha, Ctx
@@ -217,8 +218,11 @@ def real_engine(threads: int) -> fast_eval.Engine:
     stamps = tuple({f: guard.stamp(f) for f in files} for files in tables())
     ctx = real_context()
     ctx.stamps = stamps
+    from veyra.research import opening
+
     fund_ontime.build(ctx.p)  # (a few minutes after a change of the filings, else nothing)
-    closing.snapshot_arrays(ctx.p)  # (half a minute after a change of the minute bars)
+    for hour in (closing, opening):  # the prices at 15:45 and 09:25, so that no idea has to write
+        hour.snapshot_arrays(ctx.p)
     return fast_eval.Engine(ctx.p, ctx, cost_model(ctx), WINDOW, threads)
 
 
@@ -412,6 +416,7 @@ class Worker:
         t0 = time.monotonic()
         self.store.stage(self.pid, "score", a.name)
         raw = self.score(a)
+        by_hand = set(guard.by_hand)  # (the look-ahead checks run the alpha again)
         t1 = time.monotonic()
         self.store.stage(self.pid, "evaluate", a.name)
         view = eng.lay_w.gather(raw[eng.rows])
@@ -438,6 +443,9 @@ class Worker:
         ready, helpers, auctions = self.ctx.stamps
         r["read"] = guard.reads | ready | (helpers if library or guard.uses_library(code) else {})
         r["read"] |= auctions if a.at == "open" else {}
+        # (what is out the evening before is right for both auctions, by hand too)
+        r["by_hand"] = sorted(x for x in by_hand if (rule := timing.table_of(x)) and not rule.evening
+                              ) if a.at == "open" else []  # fmt: skip
         r["seconds"] = {"score": round(t1 - t0, 2), "evaluate": round(t2 - t1, 2),
                         "compare": round(time.monotonic() - t2, 2)}  # fmt: skip
         # (tested again, an idea that was checked keeps having its answer)
@@ -462,6 +470,7 @@ class Worker:
         )
 
     def score(self, a: Alpha) -> np.ndarray:
+        guard.by_hand.clear()
         with guard.fence():
             raw = np.asarray(a.fn(self.p, self.ctx.view(a.at)))
         self.unchanged()

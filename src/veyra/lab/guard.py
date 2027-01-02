@@ -602,6 +602,7 @@ _scratch: tuple[str, ...] = ()
 _code: tuple[str, ...] = ()  # Python, its packages and ours: read by every import
 _through = False  # ``_readers`` is at work: polars may open what it asks for
 reads: dict[str, str] = {}  # the tables behind the running job: pattern -> ``stamp``
+by_hand: set[str] = set()  # those the alpha's own code opened, not ``ctx.events`` or a loader
 
 
 def _norm(path) -> str:
@@ -813,6 +814,7 @@ def _readers(scan, read):
             more = _and_later(sources)
             return _until(scan(source if more == sources else more, *a, **kw), first)
         mine = _allowed(_and_later(sources))
+        by_hand.update(filter(None, (_data(_norm(x)) for x in sources)))
         first = _data(_norm(_files(mine[0])[0])) if mine and _files(mine[0]) else ""
         through, _through = _through, True
         try:
