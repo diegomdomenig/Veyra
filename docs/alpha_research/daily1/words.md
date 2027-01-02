@@ -4,17 +4,18 @@ Gross Sharpe, unsmoothed, 2012-2023, neutral to industry, beta, volatility and s
 
 ## What I believe now
 
-(After round 2, in-sample 2012-2023 only. Strong = several independent looks agree; half = one look, or a check that did not fit.)
+(After round 3, in-sample 2012-2023 only. Strong = several independent looks agree; half = one look, or a check that did not fit.)
 
-1. **Strong: at the close only good words pay later; bad ones are taken in at once.** Seen with news tone, a lowered outlook, an outlook below the estimate, new bad words in reports and in the first lines of releases. The one exception is the friendly word for no news: "we repeat our outlook".
+1. **Strong: at the close only good words pay later; bad ones are taken in at once.** Seen with news tone, a lowered outlook, an outlook below the estimate, new bad words in reports and in the first lines of releases. I took "we repeat our outlook" for the one exception; **that is withdrawn** (cycle 19): in 2021-23, where its gain is, the same companies fell as much when they did not repeat.
 2. **Strong: a raised outlook is followed by about 60 to 85 bp over the next quarter**, late (days 22 and after), with or without a headline, whether the price rose or fell on it. It is not distrust; nobody draws the line on. Round 2: a second reading, by the numbers of the ranges themselves (about 2,200 releases a year), says the same. But since 2018 only raises that the company *states* as such pay; those one must find by comparing two releases pay nothing. The size of the raise hardly matters, and a repeat after a good quarter is no hidden cut.
 3. **Level or change of tone?** It depends on the yardstick. Plain tone: both dead at the close beyond day 1. Raised outlook: the change, by the words (first raise 85 bp, next 24); less sure since round 2, as by the numbers alone first and next raise are alike (58 and 56), though a first statement that is also a turn in the numbers gives 119. Good words in general: about equal, the change less tied to known factors. Outlook in numbers: the level against the market's estimate beats the change against the own past.
 4. **Half to strong: a report whose text was left alone does better** than a rewritten one; risk factors carry it; which words are new does not matter.
 5. **Half: a headline on a buyback** is followed by 36 bp in days 22-63, only programs of 5% and more; programs read from the release text without a headline did not repeat it, and over 10% it is weaker.
-6. **These stories hardly move together**, so their plain mean is much steadier than any. **Use #484 / #485 (three parts)**: 2.12 at the close, 1.54 net; #461 with good words is no better. I would count on about 1.5, as its parts were chosen on the same years.
+6. **These stories hardly move together**, so their plain mean is much steadier than any. **Use #666 / #668**: any stated raise or an outlook above the estimate, unchanged report, buyback; 1.98 at the close, 1.42 net. #484 (2.12) still holds "first" and "repeated", #461 good words as well. I would count on about 1.5 gross and 1.0 net, like the audit, as its parts were chosen on the same years.
 7. **Not worth more work at the close:** tone of news in any form, kinds of news other than buyback and outlook, analysts' changes, words that agree or disagree with the price, silence on the outlook, promotional headlines.
 8. The gain is smaller in the most liquid third (about half), larger at the open by the first night, which costs eat for most of them at $1M.
 9. **Round 2: a raise speaks for the one company only.** Peers that have not reported yet do not follow (0.01), and what peers say adds nothing to #395 or to the own word. Half: a raise pays more when few peers raise, a repeat costs more when many do.
+10. **Round 3: "a change the company states itself" is no general rule.** Spending plans, savings targets, new programs and price increases give nothing that holds; only a started dividend leaves a trace (28 a year). The outlook is special, perhaps because it speaks of the profit itself.
 
 ## Cycle 0: what is there, and does any kind of news say where a stock goes?
 
@@ -588,3 +589,26 @@ Books, to the next release: spending down less up -0.11, savings target 0.29, di
 ## Cycle 20: the mean without "first" and without "repeated"
 
 The audit does not confirm "first", and the control does not confirm "repeated". So the promise becomes: **any stated raise, until the next release, plus the headline above the estimate**; with unchanged report and buyback as before, equal weights. Nothing else is changed. **Expected:** 1.8 at the close, net 1.25; 2.2 at the open. It will look worse than #484 (2.12) in the sample, by about what the two doubtful parts added there, and less in 2021-23 above all.
+
+**Seen.**
+
+| Test | What | Sharpe (t) | 12-17 / 18-23 | 2020-23 | Turnover | Net $1M (half-life) | Liquid third |
+|---|---|---|---|---|---|---|---|
+| **#666** | plain mean: stated raise or outlook above the estimate, unchanged report, buyback; close | **1.98 (6.7)** | 2.37/1.80 | 1.77 | 5% | **1.42 (0)** | 0.95 |
+| **#668** | same, open | 2.38 (7.8), 09:35-10:00 2.23 | 2.76/2.21 | 2.12 | 5% | 0.49 (0); from 09:35 0.67 | 1.08 |
+| #670 | its first part alone, close | 1.60 (5.6) | 1.95/1.38 | 1.43 | 4% | 1.20 (0) | 0.99 |
+| #672 | same, open | 2.04 (6.7), 09:35-10:00 1.85 | 2.31/1.87 | 1.87 | 4% | 0.76 (0); from 09:35 0.82 | 1.12 |
+
+**Meaning.** Expected 1.8 and 2.2, got 1.98 and 2.38: dropping both doubtful parts costs 0.14 (#484: 2.12), most of it since 2020 (1.77 against 2.05), where "repeated" had its gain. Positive in all 12 years; 2.16 after styles; 0.96 like #484. **#666 / #668 are now my form of record.** Of what the audit or my own control has put in doubt it holds only the buyback, which I trust by half. I would still count on about 1.5 gross and 1.0 net.
+
+## Round 3: how often I looked
+
+About 230 more cells and books (146 in cycle 18, 84 in the one design of cycle 19) and 4 lab results: about 2,250 and 53 in all.
+
+**Look-ahead checks:** #666, #668, #670 and #672 are still waiting (about 11:25, behind 180 others). Their parts have passed in the same or nearly the same form: #444 (raised, longer hold), #454, #417, #409 at the close. They count only once their own check is a pass.
+
+## Next questions after round 3
+
+1. Dividends started or taken up again, from the table of dividends and not from words, with all companies and not only those that say it in a release of results: the one trace of cycle 18.
+2. Why did the companies that repeat their outlook fall by 1.7% a quarter in 2021-23? Something they have in common, which industry, size, volatility and half-year return do not show, was sold in those years. That would be a risk factor for the book more than an alpha.
+3. Nothing more from words at the close until new data come (transcripts of calls, texts of 8-Ks without results).

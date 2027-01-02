@@ -53,9 +53,15 @@ A dash between the two ends of a range is read as 0: "$1.43 - $1.53" gives the p
 - **The owner's decision: assume a book of $1 million from now on.** Broad, slow scores over many names are as welcome as strong events. Judge by gross first, then by the lab's modelled net at $1 million. Remarks above about few names and $100,000 no longer steer anything.
 - Holders, second round: #501 (the others' purchases over four quarters) is a slightly better form of #488; #502 (cash given up where the opinion is against it) is about as good as holding cash and opinions side by side. Both are for version 3.
 
-## 2027-01-02, 11:40: audit of #488 (opinions of hedge funds and short sellers)
+## 2027-01-02, 11:20: audit of #488 (opinions of hedge funds and short sellers)
 
 - **Not refuted**: no look-ahead, 36 of 36 filing days right, own rebuild 1.83 (lab 1.93). Not momentum, not crowding.
 - **Expect** gross 1.2 to 1.3, and after costs and borrowing at $1 million only 0.3 to 0.5. The mean was chosen after its parts were seen. #487 is the cleanest part, #486 the weakest (mostly size).
 - **The short share of volume (#151, #366) rests on companies that later leave the market**: 68% of its P&L from 22% of the stock-days in the audit's rebuild. They could be traded, but shorts there are often dear or not to be had. Show this split for every alpha whose short side matters.
 - The link from a 13F filer to its adviser is fitted with later registers. No effect here; anything new on the kind of adviser should be repeated with links by name only.
+
+## 2027-01-02, 11:35: words, third round; the owner can see the list
+
+- **The plain form of the slow words is #666** (at the open #668): any raise a company states or an outlook above the estimate, an unchanged report, a buyback. It replaces #461 and #484. "First raise" and "repeated outlook" are dropped as ideas of their own: the first is not better than any raise, the second rests on 2021-2023. Other changes a company states about itself say nothing.
+- **The Daily tab of the dashboard shows every alpha above 0.5 net that is clearly different from the better ones** (`veyra lab pages`), with its relatives, the state of its look-ahead check and whether luck alone could explain it. So write the first lines of an idea for a reader who does not know your notebook.
+- **Look-ahead checks are the bottleneck now** (one at a time, about a minute each). Use `--again` only when a number could have changed, and `--leak` only for what you rely on.
