@@ -264,6 +264,20 @@ def test_on_time_rows_pass_and_earlier_ones_are_found(data, item, at):
         assert O.was_found(_check(data, cheat, at, cuts))
 
 
+def test_a_stock_that_changed_companies_reads_the_same_reports_as_before():
+    """The span of a CIK is in days of the table's own ``avail`` (Praxair's last report came on the
+    last day before Linde's span and counted from the first day after its own)."""
+    d = date(2018, 11, 9)
+    rows = pl.DataFrame({"cik": ["0000000001", "0000000002"], "value": [1.0, 2.0],
+                         "avail": [d, d + timedelta(days=5)],
+                         "_was": [d + timedelta(days=1), d + timedelta(days=5)]})  # fmt: skip
+    who = [[("0000000001", None, d), ("0000000002", d, None)], [("0000000001", None, None)], []]
+    ciks, (got,) = fund_ontime._bounded(who, rows)
+    of = {k: got.filter(pl.col("cik").is_in([c for c, _, _ in bs]))["value"].to_list()
+          for k, bs in enumerate(ciks)}  # fmt: skip
+    assert of == {0: [2.0], 1: [1.0], 2: []}
+
+
 def test_each_kind_has_its_own_fundamentals():
     p, snap, fund = leak.synthetic(T=60, N=10)
     own = np.full(p.ret.shape, 7.0)
