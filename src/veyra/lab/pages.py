@@ -75,7 +75,8 @@ def candidates(st: Store) -> tuple[list[dict], dict[int, np.ndarray], dict]:
         f"WHERE t.status = 'ok' AND t.source = 'lab' AND t.result IS NOT NULL AND {NEWEST}")  # fmt: skip
     for t in rows:
         t["result"] = json.loads(t["result"]) if isinstance(t["result"], str) else t["result"]
-    good = [t for t in rows if (t["result"].get("net_model") or -9) > NET]
+    # (before the costs went by the time of the trade they were far too low at the open: such a test must be repeated first)
+    good = [t for t in rows if (t["result"].get("net_model") or -9) > NET and (t["at"] == "close" or t["result"].get("spread_part") is not None)]
     pnl = {t["id"]: np.frombuffer(st.row("SELECT gross_h0 FROM pnl WHERE test = ?", t["id"])["gross_h0"], np.float32).astype(float)
            for t in good}  # fmt: skip
     return good, pnl, {at: sum(t["at"] == at for t in rows) for at in ("close", "open")}

@@ -17,8 +17,8 @@ PASS = {"real": "pass", "synthetic": "pass"}
 WAIT = {"real": "not checked", "synthetic": "not checked", "pending": True}
 
 
-def add(st, name, pnl, net, at="close", look=PASS, config=None, sharpe=1.0):
-    result = {"net_model": net, "lookahead": dict(look), "net_halflife": 5, "neutral": "industry+style"}
+def add(st, name, pnl, net, at="close", look=PASS, config=None, sharpe=1.0, **more):
+    result = {"net_model": net, "lookahead": dict(look), "net_halflife": 5, "neutral": "industry+style", "spread_part": 1.2} | more
     row = {"job": 0, "idea": None, "author": "x", "name": name, "at": at, "source": "lab", "family": "", "data": "", "thesis": f"short {name}\nlong text",
            "status": "ok", "config": config or name + at, "panel": "p", "sharpe": sharpe, "t": 3.0, "sharpe_best": 1.0, "result": json.dumps(result)}  # fmt: skip
     return st.add_test(row, DAYS, pnl, pnl)
@@ -68,6 +68,12 @@ def test_the_choice(lab):
     assert [t["name"] for t in got] == ["best", "other", "at_open"]  # by net; the other auction is compared with its own kind only
     assert [x["name"] for x in got[0]["like"]] == ["close_to_best"] and got[0]["like"][0]["corr"] > 0.9
     assert {t["name"]: t["why"] for t in out} == {"faulty": "a known fault", "sees": "It may have seen the future"}
+
+
+def test_old_costs_at_the_open_do_not_count(lab):
+    st, _ = lab
+    add(st, "cheap", np.random.default_rng(9).normal(1e-4, 1e-3, len(DAYS)), 2.5, at="open", spread_part=None)
+    assert "cheap" not in [t["name"] for t in chosen(st, {})[0]]
 
 
 def test_a_simpler_form_goes_first(lab):
