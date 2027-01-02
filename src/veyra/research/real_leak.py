@@ -645,7 +645,8 @@ class World:
         return out
 
     def _keep_made(self) -> None:
-        """Write what was made, once the world is left: inside it nothing writes into the data."""
+        """Write what was made, once the world is left: inside it nothing writes into the data. What
+        older tables or code gave of the same name and cut goes (40-70 MB each)."""
         made, self.made = self.made, {}
         for name, a in made.items():
             f = SHARED / f"{name}_{self.shared_as}.npy"
@@ -654,6 +655,10 @@ class World:
                 f.parent.mkdir(parents=True, exist_ok=True)
                 np.save(tmp, a)
                 os.replace(tmp, f)
+            for old in f.parent.glob(f"{f.stem.rsplit('_', 1)[0]}_*.npy"):
+                if old != f and ".tmp" not in old.name:
+                    with suppress(OSError):  # (another process still has it open)
+                        old.unlink()
 
     def one_company(self, mcap: np.ndarray, own: bool = False) -> np.ndarray:
         """``mcap`` with row c of companies with several share classes set to the full data's

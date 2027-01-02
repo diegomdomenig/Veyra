@@ -655,8 +655,12 @@ def test_the_market_cap_of_a_cut_world_is_made_once(data, tmp_path, monkeypatch,
     def answers():
         return [L.check(f, p, c, cuts=cuts, same_day=True, at=at) for f in (good, bad) for at in ("close", "open")]
 
+    (tmp_path / "worlds").mkdir()
+    old = tmp_path / "worlds" / f"library_mcap_{p.dates[180]}_close_0123456789abcdef.npy"
+    old.write_bytes(b"of older tables")
     first = answers()
     worlds = len(made)
+    assert on_time or not old.exists()
     assert [bool(x) for x in first] == [False, False, True, True], first
     assert len(list((tmp_path / "worlds").glob("*mcap_*.npy"))) == 6
     assert answers() == first
