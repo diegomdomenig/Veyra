@@ -4,16 +4,17 @@ Gross Sharpe, unsmoothed, 2012-2023, neutral to industry, beta, volatility and s
 
 ## What I believe now
 
-(Round 1, in-sample 2012-2023 only. Strong = several independent looks agree; half = one look, or a check that did not fit.)
+(After round 2, in-sample 2012-2023 only. Strong = several independent looks agree; half = one look, or a check that did not fit.)
 
 1. **Strong: at the close only good words pay later; bad ones are taken in at once.** Seen with news tone, a lowered outlook, an outlook below the estimate, new bad words in reports and in the first lines of releases. The one exception is the friendly word for no news: "we repeat our outlook".
-2. **Strong: a raised outlook is followed by about 60 to 85 bp over the next quarter**, late (days 22 and after), with or without a headline, whether the price rose or fell on it. It is not distrust; nobody draws the line on.
-3. **Level or change of tone?** It depends on the yardstick. Plain tone: both dead at the close beyond day 1. Raised outlook: the change (first raise all, next raise little). Good words in general: about equal, the change less tied to known factors. Outlook in numbers: the level against the market's estimate beats the change against the own past.
+2. **Strong: a raised outlook is followed by about 60 to 85 bp over the next quarter**, late (days 22 and after), with or without a headline, whether the price rose or fell on it. It is not distrust; nobody draws the line on. Round 2: a second reading, by the numbers of the ranges themselves (about 2,200 releases a year), says the same. But since 2018 only raises that the company *states* as such pay; those one must find by comparing two releases pay nothing. The size of the raise hardly matters, and a repeat after a good quarter is no hidden cut.
+3. **Level or change of tone?** It depends on the yardstick. Plain tone: both dead at the close beyond day 1. Raised outlook: the change, by the words (first raise 85 bp, next 24); less sure since round 2, as by the numbers alone first and next raise are alike (58 and 56), though a first statement that is also a turn in the numbers gives 119. Good words in general: about equal, the change less tied to known factors. Outlook in numbers: the level against the market's estimate beats the change against the own past.
 4. **Half to strong: a report whose text was left alone does better** than a rewritten one; risk factors carry it; which words are new does not matter.
 5. **Half: a headline on a buyback** is followed by 36 bp in days 22-63, only programs of 5% and more; programs read from the release text without a headline did not repeat it, and over 10% it is weaker.
-6. **These stories hardly move together**, so their plain mean (#461) is much steadier than any: 2.11 at the close, 1.59 net. I would count on about 1.5, as its parts were chosen on the same years.
+6. **These stories hardly move together**, so their plain mean is much steadier than any. **Use #484 / #485 (three parts)**: 2.12 at the close, 1.54 net; #461 with good words is no better. I would count on about 1.5, as its parts were chosen on the same years.
 7. **Not worth more work at the close:** tone of news in any form, kinds of news other than buyback and outlook, analysts' changes, words that agree or disagree with the price, silence on the outlook, promotional headlines.
 8. The gain is smaller in the most liquid third (about half), larger at the open by the first night, which costs eat for most of them at $1M.
+9. **Round 2: a raise speaks for the one company only.** Peers that have not reported yet do not follow (0.01), and what peers say adds nothing to #395 or to the own word. Half: a raise pays more when few peers raise, a repeat costs more when many do.
 
 ## Cycle 0: what is there, and does any kind of news say where a stock goes?
 
@@ -491,3 +492,34 @@ Good words added nothing in my own copy, so the mean is registered with three pa
 
 **Question.** (1) "Said" in cycle 13 meant the first 1,500 characters. Is a raise that is said further down as good, and is one that is said nowhere worth nothing? If the silent ones are only other words for the same ("now expects"), the finding is about my list of verbs. (2) The own word weighted by the peers (a raise by how few raise, a repeat by how many), one form, linear in the rank, no tuning.
 **Expected.** (1) Said in characters 1,500-6,000: 55, since 2018 40; said nowhere in 30,000: 45, since 2018 0. (2) 1.75 against 1.66: inside the noise, so not worth the peers' table.
+
+**Seen** (own, close, 8 event rows, 3 books).
+
+| Year's range up, and ... (bp in days 22-63) | a year | | 12-17 / 18-23 / 20-23 |
+|---|---|---|---|
+| said in the first 1,500 characters | 293 | 69 (3.2) | 96/50/83 |
+| said in 1,500-6,000 | 68 | 81 (2.2) | 68/91/102 |
+| said after 6,000 | 28 | 54 (0.9) | 112/-10/40 |
+| **said nowhere** | 445 | 46 (2.4) | 104/**-5/-15** |
+| - but the earlier range is named beside it | 68 | 94 (2.2) | 165/24/122 |
+| - not even that | 377 | 37 (1.8) | 92/-10/-36 |
+
+Own word 1.66; weighted by the peers 1.68; raise and repeat anywhere in 6,000 characters 1.75 (1.77/1.77; 2020-23 1.90).
+
+**Meaning.** As expected. Since 2018 a raise pays only when the company *states that it is one*, and then also far down the page or by naming the old range beside the new. A reader who has to fetch the last release to see it gains nothing any more. So it is the statement and not its place, and not my list of verbs alone. The form with 6,000 characters is a neighbour of #452 on the flat part, and I do not switch to it. The peers' weight changes nothing: closed.
+
+## Cycle 17: new paragraphs in the risk factors: not done, and why
+
+The coordinator asked for it only if 1 and 2 leave me convinced. They don't. (1) Cycle 4 has most of the answer: which words are new does not matter (#421 0.51, with 0.18 since 2018), that something is new does (#423 0.91). Sorting new paragraphs into customer, debt, cash and court is the same question with finer bins and fewer events each. (2) The yardstick of last year's quarter matters for text with seasons, which is management's discussion and not the risk factors; most 10-Qs only refer to the 10-K there. (3) Twice now a finer reading (size of the raise, rest of the year, peers) was worse than the plain yes or no. If it is taken up later, then for the discussion section of the 10-Q only, as one test, expected 0.1 over #424.
+
+## Round 2: how often I looked
+
+About 360 more cells and books (205, 67, 42, 43 by cycle) and 2 lab results: about 2,020 and 49 in all. No lab alpha came from cycles 13 to 16.
+
+**Checks at the end:** #449, #454, #459, #484 and #485 have passed on real data; the lab now calls #445 weak (0.88, no longer over the luck bar).
+
+## Next questions after round 2
+
+1. **Other statements of change.** If what counts is that a company states a change itself, the same should hold for stated changes of other plans: capital spending, store openings, savings targets, dividend policy, each as first stated or repeated. A plain word list, one family, all reported.
+2. **Who repeats?** The short side rests on 385 events a year and nearly all of it on 2018-2023. Is it the repeat, or the kind of company that repeats (late in the year, covered by few, paying dividends)? A control by matched companies with an outlook and no repeat.
+3. **Trading it dearer or cheaper**: the gain comes after day 22, so the trades could be spread over two or three weeks and taken only in the closing auction; what does #484 keep at $10M?

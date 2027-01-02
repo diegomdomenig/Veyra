@@ -452,3 +452,29 @@ Two things to note: the strength lies in 2018-23 (0.38 before, without an issue)
 ## Cycle 16: then what do the other institutions buy that disappoints?
 
 **Question.** Which of them, and what makes them buy? **Expected.** (1) Advisers of mutual funds worst (0.6), other advisers 0.3, the unmatched (banks, insurers, index giants) 0.3; by size of the list no difference. (2) If they run after what went up, the part explained by the returns of the quarter and the year before should carry half (0.3), the part that is not explained 0.5. (3) Buying that lasts four quarters is worse than one quarter's (0.7 against 0.6), because a crowd takes time. (4) Many buyers, each little, are worse than one large one. **Wrong if** one-off purchases of a few large lists carry it: then it is pressure on the price that comes back, and it should come back on any day, not at releases.
+
+**Results** (own scorer, 21 scores; the issue of the same quarter held constant; sold where bought).
+
+| | 2012-23 | 12-17 / 18-23 | 2020-23 |
+|---|---|---|---|
+| all other institutions | 0.68 | 0.43 / 0.86 | 1.21 |
+| mutual fund advisers / other advisers / unmatched | 0.45 / -0.15 / 0.44 | 0.54 / -0.20 / 0.51 (18-23) | 0.89 / 0.05 / 0.87 |
+| lists of $100bn and more / 10-100 / 1-10 / below 1 | **0.50 / 0.41** / 0.17 / **-0.37** | 0.67 / 0.71 / 0.28 / -0.40 (18-23) | 1.04 / 0.87 / 0.50 / -0.41 |
+| new positions / raised / **cut** / closed | -0.61 / -0.14 / **0.83** / 0.08 | -0.46 / -0.14 / 1.09 / -0.16 (18-23) | -0.74 / -0.02 / 1.36 / 0.01 |
+| breadth (raisers less cutters) / with shares constant / shares, breadth constant | 0.21 / 0.04 / 0.73 | 0.94 in 18-23 (shares) | 1.33 (shares) |
+| explained by past returns / not explained | -0.05 / 0.78 | 0.54 / 0.96 (not explained) | 1.29 |
+| half or more by one list / nobody above 30% | **0.96** / -0.44 | 1.35 / -0.21 (18-23) | 1.58 / 0.23 |
+| **four quarters together** / the three before, last one constant / the quarter a year ago | **1.00** / 0.66 / 0.16 | **1.18 / 0.92** | 1.37 |
+
+**What it means.** Right: mutual fund advisers bad, and four quarters worse than one. **Wrong three times:** it is not running after returns (nothing in it); not the crowd but the **single large list**; and size matters very much: above $10 billion wrong, below $1 billion slightly *right*. And the strongest single part is not what they bought but what they **cut**: where large institutions reduce (not close) a position, the price rises afterwards. I named this as the sign against me: a few large lists push the price, and it comes back. Against pure pressure stands that the gain came on release days (cycle 10).
+
+## Cycle 17: large lists, a year of it: pressure or error?
+
+**Question.** If it is pressure, the price must have moved with their trades in the year they traded, and the way back must be larger where it did. If it is a wrong opinion, it pays at releases, wherever the price went.
+**Expected.** (1) The year's trades of lists of $10 billion and more, issue constant: 1.1; of smaller ones 0. (2) Price moved with them: 0.9; against them: 0.5. (3) Release days again 3 times or more the gain of other days. (4) In place of the quarter's line in the mean of five: 1.95 (1.88 now), by less turnover. **Wrong if** (1) is below 0.9: then the split by size was luck of one cut.
+**To the lab** whatever comes out, once: the year's line of large lists, and of all.
+
+## Cycle 18: a slow opinion as a filter on what is held after a release
+
+Written before any look. Opinion = the mean of five as in #488, its best and worst third. **(A) Cash** (#476, closing auction): from the second session on (age 1 and more) a long position in a stock of the worst third, or a short one in a stock of the best third, is given up. Control: the same number of positions given up where the opinion *agrees*. **(B) The move of the release**, held from the second close for 20 sessions, sign of the move; only where the opinion agrees. Control: the opinion alone in the same stocks and sessions.
+**Expected.** (A) Most of #476 is made on day 1, where the filter does nothing. So little: 2.97 to 3.05, net +0.05; control 2.85. (B) The plain move has been dead since 2018: 0.3; with agreement 0.9; the opinion alone in the same stocks 0.8. So the move adds next to nothing. **Worth it only if** (A) beats #476 by 0.15 and the control by 0.3 in both halves, and (B) beats the opinion alone by 0.3. Four tests, no variants.

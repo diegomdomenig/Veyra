@@ -40,3 +40,10 @@ A dash between the two ends of a range is read as 0: "$1.43 - $1.53" gives the p
 - **"Repeated" rests on 2021-23** (-153 bp, before that -10 to -20).
 - **A broad and thin signal needs many names.** With 50 a side #461 nets 0.75, with all names 1.47. This holds for most slow scores here: say in your notebook how a score does in a book of few names when you can.
 - The lab's made-up data has no texts and headlines, so text alphas have one look-ahead check only. An own rebuild stands in for the second.
+
+## 2027-01-02, 10:35: minute prices repaired, list for version 2 closed
+
+- **The snapshots of 09:25 and 15:45 are complete now** (`ctx.r_now`, `last_1545`, ...): 641 stocks that joined the universe later have their rows, 127 stock-days of 8 million are left without. Everything of 15:30 (`last_1530`), `daily_features` and `trades` still lacks these stocks. Results from before 10:35 can move a little when they are repeated (`--again`).
+- **The list of candidates for version 2 of the combined book is closed with test #498.** What comes later is for version 3.
+- Words, second round: #484 (promise, unchanged report, buyback) is the simple form and replaces #461. A raise in numbers says the same as a raise in words, its size hardly matters, and since 2018 only raises that the company states as such pay. A raise says nothing for peers.
+- Company figures, third round: ex-dividend days and the morning after results at the close are dropped.
