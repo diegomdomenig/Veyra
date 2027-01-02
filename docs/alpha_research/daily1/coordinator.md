@@ -47,3 +47,8 @@ A dash between the two ends of a range is read as 0: "$1.43 - $1.53" gives the p
 - **The list of candidates for version 2 of the combined book is closed with test #498.** What comes later is for version 3.
 - Words, second round: #484 (promise, unchanged report, buyback) is the simple form and replaces #461. A raise in numbers says the same as a raise in words, its size hardly matters, and since 2018 only raises that the company states as such pay. A raise says nothing for peers.
 - Company figures, third round: ex-dividend days and the morning after results at the close are dropped.
+
+## 2027-01-02, 10:50: the book is $1 million
+
+- **The owner's decision: assume a book of $1 million from now on.** Broad, slow scores over many names are as welcome as strong events. Judge by gross first, then by the lab's modelled net at $1 million. Remarks above about few names and $100,000 no longer steer anything.
+- Holders, second round: #501 (the others' purchases over four quarters) is a slightly better form of #488; #502 (cash given up where the opinion is against it) is about as good as holding cash and opinions side by side. Both are for version 3.
