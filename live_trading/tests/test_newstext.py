@@ -321,7 +321,7 @@ def test_a_disk_that_is_full_in_the_middle_of_a_write(w, monkeypatch):
     with monkeypatch.context() as monkeypatch:
         monkeypatch.setattr(w.k._store, "_open", small)
         full = go(w, *(raw(i, 0.5, body="long " * 3000) for i in range(3, 9)), minutes=1, settle=False)
-        until(lambda: w.k.failures)
+        until(lambda: w.k._why)  # set a moment after the failure is counted
     assert full and "full" in w.k._why
     go(w, minutes=1)  # the connection made after it has no such limit
     assert all(seen(w, i) == [(1, 0, True)] for i in range(3, 9))
@@ -390,7 +390,7 @@ def test_too_many_wait_for_the_disk(w, monkeypatch):
     monkeypatch.setattr(T, "MOST", 3)
     monkeypatch.setattr(w.k._store, "add", lambda *a: 1 / 0)
     go(w, *(raw(i, -1) for i in range(3, 9)), settle=False)
-    until(lambda: w.k.failures)
+    until(lambda: w.k._why)  # set a moment after the failure is counted
     assert len(w.k._waiting) == 3 and len(w.k.lost) == 5
 
 
@@ -498,7 +498,7 @@ def test_the_end_writes_what_waits(w, monkeypatch):
     with monkeypatch.context() as m:
         m.setattr(w.k._store, "add", lambda *a: 1 / 0)
         go(w, raw(3, 0.5), minutes=1, settle=False)
-        until(lambda: w.k.failures)
+        until(lambda: w.k._why)  # set a moment after the failure is counted
     go(w, raw(4, 1.5), minutes=1, settle=False)
     until(lambda: len(w.k._waiting) >= 2)
     assert not seen(w, 3)  # the next try would be much later

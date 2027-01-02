@@ -21,12 +21,13 @@ So far the platform has:
 
 **Reset (2026-12-16).** That holdout result was judged not good enough, so the research restarts on a wider base: the **top 2,000** stocks (same rules), an in-sample window of **2012-2023** checked by walk-forward validation inside it, and a new pure holdout of **2024-2026**. The 2020-21 pseudo-holdout is retired. Note that 2024-26 was already seen at strategy level in the 2022-26 test above, so the new holdout is not untouched; this is logged. Everything in §6-7 is the earlier top-1,000 work and stays as the record (git tag `u1000-final`).
 
-## 2. Status at a glance (2027-01-01)
+## 2. Status at a glance (2027-01-02)
 
 | Area | Status |
 |---|---|
 | Data platform (prices, universe, SEC, news, intraday) | Built and validated |
 | Daily alpha library | Closed on 2026-12-31: the daily research starts afresh with a new method. The code, scores and reports of the old alphas were deleted that day; the code and most reports stay in the git history (tag `daily-alphas-final`) |
+| New daily research (from 2027-01-02) | The test service ("lab") is ready for two kinds of daily alphas: decided at 15:45 and traded in the closing auction, or decided at 09:25 and traded in the opening auction. In-sample 2012-2023, out-of-sample 2024-2026. First round running: factor models, earnings releases, company figures. No results are published yet |
 | Intraday (minute-level) research | Two agent research rounds done (in-sample); round 3: 177 of 185 rule families tested on 2012-2021; 13 chosen trades checked once on 2022-2023, nine held; the nine combined into one backtested book; two of five more trades from the second batch held as well; rounds 5 and 6 tested about 75 more ideas on held-back years 2018-2021, and their best were checked on 2022-2023: eight of thirteen held; a new backtested book of 22 trades, run once on the 2024-2026 holdout (see §6.2). Fifteen of them are tracked in paper since 2026-12-24; a paper account trades them since 2026-12-31. A sixteenth, on analysts' calls, is tracked from 2027-01-04 on without being traded. The local dashboard shows each one's record since then apart from its backtest |
 | Daily strategies (equal weight, composites, strategy 1) | Closed and deleted on 2026-12-31 with the alphas they were made of; their results stay in §7 as history |
 | 2022-2026 holdout test | **Done 2026-12-14** for three frozen strategies: net Sharpe 0.34-0.43 (see §7) |
@@ -82,6 +83,16 @@ These are documented in `README.md` ("limitations") and `reports/data_quality.md
 ## 5. Research protocol (how we avoid fooling ourselves)
 
 - **Windows since the reset (2026-12-16).** In-sample is 2012-2023: ideas are explored on 2012-2021 and the chosen version is checked once on 2022-2023. 2024-2026 is the sealed holdout, for frozen strategies only.
+- **Daily alphas since 2027-01-01.** In-sample is all of 2012-2023; 2024-2026 is the out-of-sample test, opened only for chosen alphas and logged. There are two kinds:
+
+  | | Closing kind | Opening kind |
+  |---|---|---|
+  | Decided | 15:45 (12:45 on half days) | 09:25 |
+  | Traded | closing auction | opening auction |
+  | News, filings and other events used | everything public by 15:45 | everything public by 09:25 |
+  | Earns | close to next close | open to next open |
+
+  Agents send ideas as small files to one service that holds all the data. It tests them in seconds, remembers every result and failure, raises the luck bar with every test, and looks for look-ahead by cutting the real data at chosen days. Opening alphas are also priced at 09:35, to show how much of the edge lives only in the opening print. How it works: `docs/lab/README.md`.
 - **Three windows before the reset** (sections 6.1 to 7 use these unless they say otherwise).
   - **In-sample 2012-2019**: all exploration and tuning.
   - **Pseudo-holdout 2020-2021**: opened only for finalists, once each, every run logged.
@@ -91,7 +102,7 @@ These are documented in `README.md` ("limitations") and `reports/data_quality.md
 - **Every trial counts.** The registry records every alpha configuration tested. It was emptied with the old daily alphas on 2026-12-31 and starts again at zero; until then it held 103,408 evaluations on the top 2,000 stocks and 13,971 on the top 1,000, all windows and smoothing settings together. New daily alphas are found on the same years, so those earlier tries should be kept in mind beside the new count. The count feeds a deflated Sharpe ratio, which asks whether the best result beats what luck alone would give after that many tries.
 - **Robustness grids instead of best cells.** Each idea is tested on a small pre-declared grid: 3 parameter values × 2 transforms. It is judged on the **median** cell, with verdicts promising / robust / spiky / weak / dead. One lucky setting doesn't make an idea.
 - **Realistic trading.**
-  - Signals are computed at **15:30** and traded into the close (15:30-16:00 VWAP plus the closing auction), so there is no same-close look-ahead.
+  - Signals are computed at **15:30** and traded into the close (15:30-16:00 VWAP plus the closing auction), so there is no same-close look-ahead. (The new daily alphas: 15:45 or 09:25, see above.)
   - Costs come from a model of spread and market impact at $100M, plus a 50 bps a year borrow fee for shorts.
   - Every result is also reported with a one-day delay.
 - **Neutrality.** Portfolios are dollar-neutral and neutralised to industry, beta, volatility and size, so results are not a disguised market or factor bet.
@@ -377,7 +388,7 @@ What this says:
 
 ## 8. What's next
 
-1. **Daily research: a fresh start.** The old daily alphas were deleted on 2026-12-31; new ones will be found with a new method, on the data and the engine that are there.
+1. **Daily research: a fresh start.** The old daily alphas were deleted on 2026-12-31; new ones are looked for since 2027-01-02 with a new method: several agents work in loops (ask, test, look closely, learn) on one shared test service, for the closing and the opening auction (§5).
 2. **Data for the top 2,000: done.** Minute bars, trade features (per day and per 5 minutes) and measured spreads cover the wider universe, and the research caches are rebuilt for 2012-2023.
 3. **Alpha quality**: better general alphas from the data already held, judged by walk-forward validation.
 4. **Daily strategies** come again once there are new alphas, judged against a simple equal-weight mix, which nothing beat last time (§7).
@@ -420,6 +431,7 @@ Overstating the numbers would undercut that. Don't describe the strategies as pr
 | What the audit of 23 December 2026 left to do | `docs/audit_2026-12-23.md` |
 | The research plan and idea catalogue | `docs/research_ideas.md`, `docs/daily_ideas/README.md` |
 | How an alpha is defined (none is registered now) | `src/veyra/research/alphas/base.py`; the old daily alphas: git tag `daily-alphas-final` |
+| The test service for new daily alphas, its timing rules and factor tools | `docs/lab/README.md`, `docs/lab/open_close.md`, `src/veyra/lab/`, `src/veyra/research/factors.py`, `timing.py`, `opening.py` |
 | How an alpha is evaluated | `src/veyra/research/evaluate.py`, `backtest.py`, `costs.py`, `risk.py` |
 | How the intraday strategy is put together | `src/veyra/research/intraday/strategy.py`, `strategy_mvo.py` |
 | Holdout sealing | `src/veyra/research/ph.py`, `panel.py` |
