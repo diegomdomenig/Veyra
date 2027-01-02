@@ -147,7 +147,7 @@ def test_risk_and_covariance_end_yesterday(made):
     m = factors.model(c, ["beta", "size"], industry="none")
     r, v = m.specific_risk(21), m.covariance(63)
     e, a = m.day_resid[factors.START : 400].astype(float), 0.5 ** (1 / 21)
-    w = a ** np.arange(len(e))[::-1]
+    w = a ** np.arange(len(e))[::-1]  # (older than 8 half-lives: nothing)
     i = 9
     assert r[400, i] == pytest.approx(np.sqrt((w * e[:, i] ** 2).sum() / w.sum()), rel=1e-4)
     f = m.day_returns[factors.START : 400]

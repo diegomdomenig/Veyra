@@ -334,7 +334,7 @@ def _rows(y, X, est, group, w, clip, market, B, G, R, r2):
             if count[c] < SMALL:
                 count[c] = 0
         count[C] = n - count[:C].sum()
-        few = n < 3 * (K + 1) + used
+        few = n < 2 * (K + 1) + used
         if few:  # the market alone
             g[:] = C
             count[:] = 0
@@ -581,23 +581,29 @@ class Model:
 
     def specific_risk(self, halflife: float = 63) -> np.ndarray:
         """(T, N) daily volatility of the residual known at the decision, recent days counting more;
-        NaN with less than 20 sessions."""
+        NaN with less than 20 sessions of the last 63."""
+
         def make():
-            x = ops.ewm(np.square(self.day_resid), halflife, 20, 21)
-            return np.sqrt(ops.delay(x, 1)).astype(np.float32)
+            x = np.square(self.day_resid, dtype=np.float64)
+            there = np.isfinite(x)
+            num, n = _recent(np.where(there, x, 0), halflife), _recent(there.astype(np.float64), halflife)
+            last = ops.ts_sum(there.astype(np.float32), 63, 1) >= 20
+            with np.errstate(invalid="ignore", divide="ignore"):
+                v = np.where(last & (num > 0), np.sqrt(num / n), np.nan)
+            return ops.delay(v, 1).astype(np.float32)
 
         return self._keep(f"risk{halflife:g}", make)
 
     def covariance(self, halflife: float = 126) -> np.ndarray:
         """(T, K, K) daily covariance of the factor returns known at the decision (industries apart)."""
-        f = np.nan_to_num(self.day_returns)
-        a, K = 0.5 ** (1 / halflife), f.shape[1]
-        out, s, n = np.full((len(f), K, K), np.nan, np.float32), np.zeros((K, K)), 0.0
-        for t in range(START, len(f)):
-            if t - START >= 2 * K:
-                out[t] = s / n
-            s, n = a * s + np.outer(f[t], f[t]), a * n + 1
-        return _read_only(out)
+        f = self.day_returns
+        there = np.isfinite(f).all(axis=1)
+        f = np.where(there[:, None], f, 0)
+        K = f.shape[1]
+        x = _recent((f[:, :, None] * f[:, None, :]).reshape(len(f), -1), halflife)
+        n = _recent(there[:, None].astype(np.float64), halflife)
+        x = np.where(np.cumsum(there)[:, None] >= 2 * K, x / np.maximum(n, 1e-9), np.nan)
+        return _read_only(ops.delay(x, 1).reshape(len(f), K, K).astype(np.float32))
 
     def predict(self, g: np.ndarray, industry: np.ndarray | None = None) -> np.ndarray:
         """(T, N) exposures of row t times ``g[t]`` (T, K), expected returns of the factors in ``names``
@@ -623,6 +629,19 @@ class Model:
         """The same regression of any other array on the exposures of its row: ``fit(score).resid`` is a
         score without the factors. Row t of the result is known when row t of ``x`` is."""
         return self._fitted(x, self.ctx.p.primary, np.inf)
+
+
+def _recent(x: np.ndarray, halflife: float) -> np.ndarray:
+    """Running sum down the rows, each day back counting less, over 8 half-lives or 3 years: what is
+    older has no weight at all (an idea looks back 4 years at most)."""
+    a, w = 0.5 ** (1 / halflife), min(int(8 * halflife), 756)
+    out, s = np.empty(x.shape), np.zeros(x.shape[1])
+    for t in range(len(x)):
+        s = a * s + x[t]
+        if t >= w:
+            s = s - a**w * x[t - w]
+        out[t] = s
+    return out
 
 
 def _weights(ctx, weights: str):
@@ -702,7 +721,7 @@ def pca(ctx, k: int = 15, window: int = 252, every: int = 21, day: np.ndarray | 
             x[bad] = np.nan
             n = (~bad).sum(axis=0)
             full = n >= 0.8 * window
-            if (full & p.primary[t]).sum() < 5 * k:
+            if (full & p.primary[t]).sum() < 2 * k:
                 continue
             x = x[:, full]
             x -= np.nanmean(x, axis=0)

@@ -2,8 +2,9 @@
 quarters ago.
 
 ``ctx.fund`` gives the latest value of 27 items. Growth, acceleration and steadiness need the values of
-earlier quarters as well, and ``clean/sec/fundamentals_ext.parquet`` has 68 further items (buybacks,
-deferred revenue, stock compensation, interest, goodwill ...). Here both tables are read one way::
+earlier quarters as well, and there are 80 more items: 68 in ``clean/sec/fundamentals_ext.parquet``
+(buybacks, deferred revenue, stock compensation, interest, goodwill ...) and single quarters in
+``fundamentals.parquet``. Here both tables are read one way::
 
     now = figures.figure(ctx, "deferred_rev_cur")
     year = figures.figure(ctx, "deferred_rev_cur", ago=4)   # the same quarter a year earlier
@@ -34,7 +35,7 @@ import polars as pl
 
 from veyra import config
 from veyra.research import fund as F
-from veyra.research import fund_ontime, ops, sources
+from veyra.research import fund_ontime, ops, sources, timing
 from veyra.research.fast_ops import _run  # (it also names numba's folder)
 from veyra.research.panel import research_dir
 from veyra.sec.fundamentals import STALE_DAYS
@@ -46,7 +47,7 @@ log = logging.getLogger(__name__)
 EXT = "clean/sec/fundamentals_ext.parquet"
 QUARTER = 365.25 / 4
 NEAR = 25  # days: fiscal quarters end on a weekday of their own, and some have 12 or 16 weeks
-KEEP = 2  # folders of older tables or code that stay (another process may read them)
+KEEP = 1  # folders of older tables or code that stay (another process may read them)
 
 VALUE, STD, STD_CHANGE, AGE, END = range(5)
 
@@ -54,14 +55,28 @@ VALUE, STD, STD_CHANGE, AGE, END = range(5)
 # --------------------------------------------------------------------------- the observations
 
 
-def _table(item: str) -> str:
-    return fund_ontime.timing.FUND if item in F.ITEMS else EXT
+def _names() -> dict[str, str]:
+    """{item: its table}, by the rules that make the tables."""
+    from veyra.sec import fundamentals as U
+    from veyra.sec import fundamentals_ext as X
+
+    out = {}
+    for items, table in ((X.ITEMS, EXT), (U.ITEMS, timing.FUND)):
+        for name, (kind, _) in items.items():
+            out |= dict.fromkeys([f"{name}_q", f"{name}_ttm"] if kind == "flow" else [name], table)
+    return out | dict.fromkeys(("gross_profit_q", "gross_profit_ttm", "earnings_ann", *U.ANNOUNCED_ITEMS), timing.FUND)
 
 
 def items() -> list[str]:
-    """Every item ``figure`` knows (without ``"mcap"``: take ``ctx.mcap_now``)."""
-    ext = pl.scan_parquet(config.DATA_DIR / EXT).select(pl.col("item").unique()).collect()
-    return sorted({*F.ITEMS, *ext["item"]} - {"mcap"})
+    """Every item ``figure`` knows."""
+    return sorted(_names())
+
+
+def _table(item: str) -> str:
+    if item not in _names():
+        also = ": take ctx.mcap_now" if item == "mcap" else ""
+        raise KeyError(f"no report has an item {item!r}{also}; known: {', '.join(items())}")
+    return _names()[item]
 
 
 def _rows(p, table: str, names: list[str], at: str) -> dict[str, np.ndarray]:
@@ -114,9 +129,9 @@ def build(p) -> None:
             if not (d / f"{name}_{at}.npy").exists():
                 todo.setdefault((_table(name), at), []).append(name)
     for (table, at), names in todo.items():
-        for k in range(0, len(names), 12):
+        for k in range(0, len(names), 6):
             log.info("figures: %s, %s ...", at, names[k])
-            for name, x in _rows(p, table, names[k : k + 12], at).items():
+            for name, x in _rows(p, table, names[k : k + 6], at).items():
                 save(d / f"{name}_{at}.npy", x)
     if todo:
         prune(d)
@@ -206,18 +221,17 @@ def _lay(first, row, end, value, days, kind, ago, n, stale, out):
 
 def _laid(ctx, item: str, kind: int, ago: int = 0, n: int = 1) -> np.ndarray:
     p = ctx.p
-    if item == "mcap":
-        raise KeyError('"mcap" is no figure of a report: take ctx.mcap_now')
     if ctx._fund is not None:  # arrays given by hand (tests, made-up data): a quarter is 63 sessions
         if kind in (AGE, END):
             return np.zeros(p.ret.shape, np.float32)
+        if item not in ctx._fund and ctx._fund:  # one of those given stands in for it
+            given = sorted(k for k in ctx._fund if "__" not in k and k != "mcap")
+            item = given[sum(map(ord, item)) % len(given)] if given else item
         q = [ops.delay(ctx._fund_of(item, True), 63 * (ago + a)) for a in range(n + 4)]
         if kind == STD_CHANGE:
             q = [a - b for a, b in zip(q, q[4:], strict=False)]
         return (q[0] if kind == VALUE else np.std(q[:n], axis=0, ddof=1)).astype(np.float32)
     x = observations(p, item, ctx.at)
-    if not len(x) and item not in items():
-        raise KeyError(f"unknown item {item!r}; known: {', '.join(items())}")
     out = np.empty((p.N, p.T), dtype=np.float32)
     first = np.searchsorted(x[:, 0], np.arange(p.N + 1))
     days = p.dates.astype("datetime64[D]").astype(np.int64)
