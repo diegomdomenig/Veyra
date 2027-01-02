@@ -341,7 +341,7 @@ class Worker:
                 code = self.store.row("SELECT code FROM ideas WHERE id = ?", job["idea"])["code"]
                 with guard.private(code) as alphas:
                     self._alphas(job, alphas, code)
-        except (Exception, SystemExit) as e:  # noqa: BLE001 - the file's fault, not the worker's
+        except BaseException as e:  # noqa: BLE001 - the file's fault (Ctrl-C does not get here)
             why = guard.where(e, code)
             if isinstance(e, Rebuilt):  # (and what this worker holds in memory is as old)
                 self.ending = why
@@ -372,7 +372,7 @@ class Worker:
                 continue
             try:
                 i, result = self.test(job, a, code)
-            except (Exception, SystemExit) as e:  # noqa: BLE001 - its variants still run
+            except BaseException as e:  # noqa: BLE001 - its variants still run
                 if self.innocent(e):
                     raise
                 log.info("%s failed", a.name, exc_info=True)

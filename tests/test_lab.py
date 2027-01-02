@@ -225,6 +225,7 @@ def good(p, ctx):
     for code, why in (("def f(:", "not valid Python"), ("x = 1", "no thesis"),
                       (idea("rev", "return ctx.lr"), "use lab_"),
                       (idea("lab_shape", "return ctx.lr[1:]"), "shape"),
+                      (idea("lab_interrupt", "raise KeyboardInterrupt('stop')"), "KeyboardInterrupt: stop (line"),
                       (idea("lab_empty", "return ctx.lr * np.nan"), "empty")):  # fmt: skip
         t = lab.ask(code)["tests"][0]
         assert t["status"] == "failed" and why in t["error"], t["error"]
