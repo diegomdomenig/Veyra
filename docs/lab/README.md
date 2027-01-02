@@ -18,7 +18,7 @@ An idea trades once a day, always at the same time of day. There are **two kinds
 
 ```text
 veyra lab search momentum volume                  was it tested before, and what came out?
-veyra lab test my_idea.py --wait --author NAME    test every alpha of the file, print the answers
+veyra lab test my_idea.py --wait --author NAME    test every alpha of the file, print the numbers
 veyra lab show 123                                the answer again (show j45: of a job)
 veyra lab top --at open                           the best so far, of one kind
 veyra lab note 123 "only small names" --author NAME
@@ -363,7 +363,7 @@ Never use a later row, and no fact that was known only later (today's sector, a 
 - **Clinical trials**: status, stop and completion dates, enrollment, start date and collaborators are today's, not those of the day. Use only the first-posting date, the phase and the date the results were posted.
 - **Texts of filings** once covered only companies of the old top 1,000. Check that yours exist for the smaller half, and for companies that are gone, before you trust a difference between them.
 
-The lab tests this in two ways when the t of the gross P&L is 2 or more in either direction, or when you add `--leak`: on made-up data (with splits, dividends, first and last days), and on the real data cut off at a few chosen days, at the time of the decision. An alpha on events also runs without those of every third session: if its score changes before an event counts, it is run again without what came after that day.
+The lab tests this in two ways when the gross Sharpe is above the luck bar, or when you add `--leak`: on made-up data (with splits, dividends, first and last days), and on the real data cut off at a few chosen days, at the time of the decision. An alpha on events also runs without those of every third session: if its score changes before an event counts, it is run again without what came after that day.
 
 **A passed check is no proof.** The real data are cut at a few days only, and scores near these days are compared. Look-ahead that shows only on other days (in one month, on certain weekdays, from one year on, around rare events) can pass, and so can a table whose dates are wrong. If your score follows a calendar rule or a rare event, check your shifts by hand and say so in a note.
 
@@ -391,8 +391,9 @@ When one alpha of a file hangs, it fails and the others are still tested; after 
 
 | Command | What it does |
 |---|---|
-| `test FILE [--wait] [--json] [--author NAME]` | sends a file; with `--wait` prints the answer, otherwise the job number |
-| `test ... --leak` | also runs the look-ahead checks on a weak result |
+| `test FILE [--wait] [--json] [--author NAME]` | sends a file; with `--wait` prints the numbers as soon as they are there, otherwise the job number |
+| `test ... --wait-check` | waits for the look-ahead checks too, which can take long: they come after the numbers of everybody's jobs |
+| `test ... --leak` | also runs the look-ahead checks on a result below the luck bar |
 | `test ... --again` | tests again although the same code was tested before. An idea that was checked for look-ahead is checked again too. **After an error in the look-ahead check send it with `--again`**: without it you get the stored answer back |
 | `test-name ALPHA` | tests an alpha registered in the code, same options (there is none at present) |
 | `show 123`, `show j45` | the answer of a test, or of all tests of a job; `--code` prints the file |
@@ -404,6 +405,8 @@ When one alpha of a file hangs, it fails and the others are still tested; after 
 
 `test ... --wait` ends with exit code 0 when at least one alpha of the file has a result, 1 when none has, and 2 when the job is queued but no service is running (its answer comes later, `show j45`). `show j45 --json` on a job that waits gives `{"job": 45, "state": "queued"}`.
 
+**Numbers first, checks later.** All waiting jobs get their numbers before any look-ahead check begins. The checks then run one alpha at a time, the best of a file first; one that has waited five minutes goes ahead when there is a second worker to go on with the numbers. Meanwhile the verdict says `look-ahead check pending`: go on with your next idea, look again with `show`, and call nothing good before the check is done. It is not forgotten when the service stops or a worker dies.
+
 The same code gives the same answer without a new test. Other comments, docstrings or a new name of the function don't make a new idea. A change of the code does, also outside your alpha functions (constants, helpers, imports), and so does a table that was built again: one the idea reads, the fundamentals and the snapshots of 15:45, 15:30 and 09:25 (every answer depends on them), and, with helpers of the library, the tables behind these. When a table is replaced while your idea is being checked, the check gives no verdict and the idea is tested again by itself: the job then has a newer number.
 
 A lambda, a closure, a class, a `partial` or a function made in a loop hides its values. Such an alpha counts as the whole file: any change of the file makes it a new idea, a new variant too. Plain functions under `@alpha`, with the numbers written inside or at the top of the file, are better.
@@ -414,7 +417,7 @@ The closing and the opening alpha of one idea have the same fingerprint but for 
 
 `serve [--workers 3]` starts the service (one at a time; it runs until stopped), `stop` ends it after the running tests. Jobs sent while it is down wait for it. Restart it after a change of the library's code. Data built again it notices by itself: the workers start anew once the files have stopped changing. A worker with nothing to do ends after a minute when memory is too short for a job, except the last one. `worker.log` in the lab's folder says why a worker failed.
 
-**Live trading goes first.** On trading days the lab rests from 05:15 to 16:15 New York (13:15 on half days), and every day from 20:30 to 20:45 and from 22:15 to 22:50: no worker runs, their memory is free. What is being tested at the beginning gets a minute to finish, or goes back to the queue and on from there later. `status`, and a client that waits, say until when. Send ideas all the same: they wait. `serve --always` works through. The lab runs below the normal priority, and leaves 3 GB of the PC's memory free. `VEYRA_LAB_DIR` names another folder for a trial run.
+**Live trading goes first.** On trading days the lab rests from 05:15 to 16:15 New York (13:15 on half days), and every day from 20:30 to 20:45 and from 22:15 to 22:50: no worker runs, their memory is free. What is being tested at the beginning gets a minute to finish, or goes back to the queue and on from there later. `status`, and a client that waits, say until when. Send ideas all the same: they wait. `serve --always` works through. The lab runs below the normal priority, and leaves 2 GB of the PC's memory free. A look-ahead check begins only when the memory is there that one of the same file, or of the same author, took before. `VEYRA_LAB_DIR` names another folder for a trial run.
 
 `holdout 123 [124 ...] --yes --approved "who, when"` (both are required) looks at chosen tests on **2024-2026**, in a process of its own, beside 2012-2023 computed again. It is for the owner's decisions only, never for an agent looking for ideas: every look makes the next one worth less. Each run is written into `docs/alpha_research/holdout_log.md` before it computes anything, and its results before a number is shown. Of an idea that fails there only the kind of error and the line are told, never its text. The results lie in `lab_holdout/` of the holdout's own data folder, where no search of the lab finds them. Without the two it says what it would open and stops. A test with look-ahead suspected is refused.
 
@@ -428,7 +431,7 @@ The first line to read is the verdict. It is information, not a decision: nothin
 |---|---|
 | `clear` | the gross Sharpe is above the luck bar and the look-ahead check on the real data passed (or, with too few events near the days it compares, the one on made-up data). It does not rule out look-ahead that shows only on days far from those compared: see [The time rule](#the-time-rule) |
 | `clear on the numbers, look-ahead not ruled out` | above the bar, but the check on the real data could not judge it: it reads a table without a date of knowledge, stored arrays are out of date, or it did not finish |
-| `look-ahead check pending` | the numbers are there, the checks still run. What follows is the verdict on the numbers only: ask again with `show` |
+| `look-ahead check pending` | the numbers are there, the checks wait or run. What follows is the verdict on the numbers only: ask again with `show` |
 | `weak` | t of the P&L of 2 or more, below the luck bar |
 | `nothing` | t below 2. "The opposite sign has t 3" says what it says; sending the reverse needs a story of its own |
 | `look-ahead suspected` | the score changed when later data were changed. Find out why before anything else |
@@ -454,7 +457,7 @@ The first line to read is the verdict. It is information, not a decision: nothin
 - **What is left**: the Sharpe after removing momentum and reversal, or all style factors.
 - **Nearest**: the five most similar earlier alphas, of the lab (with number) and of the library, and what remains of yours after them. Variants from your own file are marked and don't count in this, whenever they were tested, nor do alphas with suspected look-ahead. A small Sharpe that remains is worth more than a large copy.
 - **A stock that does not trade on a day keeps its place in the book** until it trades again, whatever you score it: nobody gets out of a halt at the price before it.
-- **Look-ahead**: only `pass` is a pass. `untestable` means the check had nothing to compare, `error` that it broke (send it again with `--again`), `not ruled out` that arrays the library stores are older than their tables (tell whoever runs the PC), `not checked` that it did not run.
+- **Look-ahead**: only `pass` is a pass. `untestable` means the check had nothing to compare, `error` that it broke (send it again with `--again`), `not ruled out` that arrays the library stores are older than their tables (tell whoever runs the PC), `not checked` that it did not run: the Sharpe is not above the luck bar (`--leak` runs it all the same), or the check is pending.
 
 ## The tables
 

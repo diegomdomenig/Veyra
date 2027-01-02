@@ -753,11 +753,17 @@ class World:
         return self._keys[table]
 
     def times(self) -> tuple[pl.DataFrame, pl.DataFrame]:
-        """When each report and earnings release was accepted (``fund_ontime.on_time``), read once
-        from the full table."""
+        """When each report and earnings release was accepted (``fund_ontime.on_time``), from the full
+        table: read once for all worlds (3 s each time), and again when the table was written anew."""
+        from veyra.sec import filings
+
         if self._times is None:
             with _outside():
-                self._times = _TIMES[0](), _TIMES[1]()
+                files = filings.FILINGS_PATH, filings.FILING_CIKS_PATH
+                at = tuple((str(f), f.stat().st_mtime_ns, f.stat().st_size) for f in files if f.exists())
+                if _FILED.get("at") != at:
+                    _FILED.update(at=at, times=(_TIMES[0](), _TIMES[1]()))
+                self._times = _FILED["times"]
         return self._times
 
     def _out_by_0925(self, lf: pl.LazyFrame, rel: str, k: str) -> pl.LazyFrame:
@@ -1136,6 +1142,7 @@ _ACTIVE: dict[str, object] = {"world": None, "own": 0, "guard": 0, "late": None}
 _SCRATCH: dict[str, object] = {}
 _SNAPSHOTS: dict[object, tuple] = {}
 _MCAPS: dict[int, tuple] = {}
+_FILED: dict[str, tuple] = {}  # ``World.times`` and the files they came from
 _DEAD: set[Path] = set()  # folders of closed worlds that are not deleted yet
 
 
@@ -2073,6 +2080,8 @@ def check(
         uncovered |= w.uncovered
         x = x[: c + 1]
         d = compare(raw, x, p.primary, rtol=rtol)
+        if d is None:
+            del x  # (before the next world needs the room)
         tested += 1
         info["compared"] += int(np.count_nonzero(np.isfinite(raw[: c + 1]) & p.primary[: c + 1]))
         if d is None:
