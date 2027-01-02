@@ -76,6 +76,10 @@ def _git() -> str:
         return ""
 
 
+# Off in the alpha lab, whose window is 2012-2023 and whose own database records every test
+recording = True
+
+
 def log_view(source: str, name: str, window: str, start=None, end=None, **extra) -> bool:
     """Append a view record when the result covers 2022-2023 (``start``..``end``, default the
     bounds of ``window``); return whether one was written. Safe from several processes at
@@ -86,7 +90,7 @@ def log_view(source: str, name: str, window: str, start=None, end=None, **extra)
             start, end = P.WINDOWS[window]
     else:
         years = cf_years(start, end)
-    if not years:
+    if not years or not recording:
         return False
     rec = {
         "created": datetime.now(UTC).isoformat(timespec="seconds"),

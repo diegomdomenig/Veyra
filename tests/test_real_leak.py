@@ -616,6 +616,57 @@ def test_share_classes_of_one_company_move_with_their_own_close(data, monkeypatc
     w.close()
 
 
+@pytest.mark.parametrize("on_time", [False, True])
+def test_the_market_cap_of_a_cut_world_is_made_once(data, tmp_path, monkeypatch, on_time):
+    """Ideas for both auctions have six worlds and none is made twice; another process finds the
+    market caps in the shared folder, and the check says the same with them."""
+    from veyra.research import fund, fund_ontime
+
+    _, p, ctx = data
+    made = []
+
+    def load(q, items):
+        if items:
+            made.append(len(q.dates))
+        return {i: np.nan_to_num(np.asarray(q.close) * 1e6).astype(np.float32) for i in items}
+
+    def own(q, item, at):
+        made.append(len(q.dates))
+        x = np.nan_to_num(np.asarray(q.close) * 1e6).astype(np.float32)
+        return ops.delay(x, 1) if at == "open" else x
+
+    class Of(Ctx):
+        pass
+
+    Of.on_time = on_time
+    monkeypatch.setattr(fund, "load", load)
+    monkeypatch.setattr(fund_ontime, "load", own)
+    monkeypatch.setattr(L, "SHARED", tmp_path / "worlds")
+    L.close_worlds()
+    c = Of(p, snapshot=ctx()._snapshot)
+    cuts = [180, 230, 260]
+
+    def good(q, x):
+        return ops.delay(ops.ts_mean(q.ret, 5, 3), 1) * np.log(x.mcap_now)
+
+    def bad(q, x):
+        return np.log(x.fund("mcap")) if x.at == "close" else q.open / x.mcap_now
+
+    def answers():
+        return [L.check(f, p, c, cuts=cuts, same_day=True, at=at) for f in (good, bad) for at in ("close", "open")]
+
+    first = answers()
+    worlds = len(made)
+    assert [bool(x) for x in first] == [False, False, True, True], first
+    assert len(list((tmp_path / "worlds").glob("*mcap_*.npy"))) == 6
+    assert answers() == first
+    L.close_worlds()
+    del made[:]
+    assert answers() == first
+    assert sum(n < p.T for n in made) == 0 < worlds
+    L.close_worlds()
+
+
 def test_default_cuts_are_in_the_research_years(data):
     _, p, _ = data
     dates = leak.sessions("2010-01-04", 3500)
@@ -623,7 +674,7 @@ def test_default_cuts_are_in_the_research_years(data):
         np.searchsorted(dates, np.datetime64(d), side="right")) - 1)  # fmt: skip
     for seed in range(5):
         a, b = (dates[c] for c in L.default_cuts(q, seed))
-        assert np.datetime64("2012-01-03") <= a < b <= np.datetime64("2021-12-31")
+        assert np.datetime64("2012-01-03") <= a < b <= np.datetime64("2023-12-31")
         assert dates[L.default_cuts(q, seed)[0] + 1].astype("datetime64[M]") != a.astype(
             "datetime64[M]"
         )
@@ -847,13 +898,13 @@ def test_a_leak_inside_wide_groups_shows_by_the_order():
 
 
 def test_a_rule_for_january_alone_is_seen():
-    """Tomorrow's return in January, on Mondays or from 2020 on: only the third cut lies there."""
+    """Tomorrow's return in January, on Mondays or from 2023 on: only the third cut lies there."""
     dates = leak.sessions("2010-01-04", 3500)
     q = types.SimpleNamespace(dates=dates, T=len(dates), index=lambda d: int(
         np.searchsorted(dates, np.datetime64(d), side="right")) - 1)  # fmt: skip
     (k,) = L.january(q)
     d = dates[k].astype("datetime64[D]").astype(object)
-    assert (d.month, d.weekday()) == (1, 0) and d.year > 2019
+    assert (d.month, d.weekday()) == (1, 0) and d.year == 2023  # the years opened last
     q.primary = np.ones((q.T, 30), dtype=bool)
     x = np.random.default_rng(0).normal(0, 1, q.primary.shape)
     assert L.by_calendar(lambda p, c: p.dates.astype("datetime64[M]"))

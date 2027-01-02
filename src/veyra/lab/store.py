@@ -28,6 +28,7 @@ import contextlib
 import hashlib
 import json
 import logging
+import os
 import re
 import sqlite3
 import time
@@ -42,7 +43,7 @@ from veyra.research import slots
 log = logging.getLogger("veyra.lab.store")
 
 BUSY = 60.0  # seconds a write waits for its turn
-VERSION = 2
+VERSION = 3  # of the tables below: a database of another layout is refused
 MAX_ATTEMPTS = 3  # tries of a job that may have brought down its worker or the memory
 MAX_RETURNS = 10  # times a job may come back that did nothing wrong
 WAIT = 60.0  # seconds before a job that ran short of memory is tried again; then four times that
@@ -51,8 +52,8 @@ LOCK = "lab_service.lock"  # held by the service as long as it lives
 WAL_LIMIT = 64 << 20  # bytes the write-ahead log keeps on disk once it is empty again
 
 # what a list of tests shows of each
-LINE = "t.id, t.source, t.name, t.author, t.created, t.verdict, t.sharpe, t.t, t.error, t.thesis"
-_LIBRARY = "CREATE VIRTUAL TABLE library USING fts5 (name, family, thesis, sharpe UNINDEXED)"
+LINE = ("t.id, t.source, t.name, t.author, t.created, t.at, t.verdict, t.sharpe, t.t, t.error, "
+        "t.thesis")  # fmt: skip
 
 SCHEMA = """
 CREATE TABLE ideas (
@@ -61,11 +62,11 @@ CREATE TABLE jobs (
   id INTEGER PRIMARY KEY, created TEXT, author TEXT, idea INTEGER, alpha TEXT,
   leak INTEGER, again INTEGER, state TEXT DEFAULT 'queued', worker INTEGER,
   started REAL, finished REAL, attempts INTEGER DEFAULT 0, tests TEXT DEFAULT '[]', error TEXT,
-  left TEXT, after REAL DEFAULT 0, returns INTEGER DEFAULT 0);
+  left TEXT, kinds TEXT, after REAL DEFAULT 0, returns INTEGER DEFAULT 0);
 CREATE INDEX jobs_state ON jobs (state, id);
 CREATE TABLE tests (
   id INTEGER PRIMARY KEY, job INTEGER, idea INTEGER, source TEXT, created TEXT, author TEXT,
-  name TEXT, family TEXT DEFAULT '', thesis TEXT DEFAULT '', data TEXT DEFAULT '', status TEXT,
+  name TEXT, at TEXT, family TEXT DEFAULT '', thesis TEXT DEFAULT '', data TEXT DEFAULT '', status TEXT,
   error TEXT,
   config TEXT, panel TEXT, verdict TEXT, sharpe REAL, t REAL, sharpe_best REAL, result TEXT);
 CREATE INDEX tests_config ON tests (config, status);
@@ -80,18 +81,15 @@ CREATE TABLE service (
   id INTEGER PRIMARY KEY CHECK (id = 1), pid INTEGER, started REAL, seen REAL, target INTEGER,
   state TEXT, stop INTEGER DEFAULT 0, hold INTEGER DEFAULT 0);
 CREATE VIRTUAL TABLE words USING fts5 (name, thesis, data, notes, verdict);
-""" + _LIBRARY  # fmt: skip
-UPGRADE = {  # layout -> what makes the next one of it
-    1: "ALTER TABLE jobs ADD COLUMN left TEXT;\n"
-    "ALTER TABLE jobs ADD COLUMN after REAL DEFAULT 0;\n"
-    "ALTER TABLE jobs ADD COLUMN returns INTEGER DEFAULT 0;\n"
-    f"ALTER TABLE service ADD COLUMN hold INTEGER DEFAULT 0;\n{_LIBRARY}",
-}
+CREATE VIRTUAL TABLE library USING fts5 (name, family, thesis, at UNINDEXED, sharpe UNINDEXED);
+"""
 
 
 def lab_dir() -> Path:
     """``lab/`` under ``panel.research_dir()``, computed here because importing the panel
-    module takes longer than a client may take."""
+    module takes longer than a client may take; ``VEYRA_LAB_DIR`` names another folder."""
+    if other := os.environ.get("VEYRA_LAB_DIR"):
+        return Path(other)
     base = config.DATA_DIR / "research"
     size = config.UNIVERSE_SIZE
     return (base if size == 1000 else base / f"u{size}") / "lab"
@@ -135,12 +133,11 @@ class Store:
         with self.write():
             if (v := self._version()) == VERSION:
                 return  # another process made it meanwhile
-            if v > VERSION:
+            if v:
                 raise RuntimeError(f"{self.path} has layout {v}, this code expects {VERSION}")
-            for script in [UPGRADE[k] for k in range(v, VERSION)] if v else [SCHEMA]:
-                for statement in script.split(";\n"):
-                    if statement.strip():
-                        self.db.execute(statement)
+            for statement in SCHEMA.split(";\n"):
+                if statement.strip():
+                    self.db.execute(statement)
             # which database this is: files derived from it carry the number in their name
             self.db.execute("INSERT OR IGNORE INTO counters VALUES ('born', ?)", (time.time_ns(),))
             self.db.execute(f"PRAGMA user_version = {VERSION}")
@@ -211,14 +208,15 @@ class Store:
             )
         return job
 
-    def loaded(self, job: int, names: list[str]) -> dict[str, int | None]:
-        """The alphas of the job's file still to do, as said at the top; all of ``names`` when
-        the job is new."""
+    def loaded(self, job: int, kinds: dict[str, str]) -> dict[str, int | None]:
+        """The alphas of the job's file still to do, as said at the top; all of ``kinds`` (name:
+        auction) when the job is new."""
         with self.write():
             left = self.row("SELECT left FROM jobs WHERE id = ?", job)["left"]
             if left is None:
-                left = json.dumps(dict.fromkeys(names))
-                self.db.execute("UPDATE jobs SET left = ? WHERE id = ?", (left, job))
+                left = json.dumps(dict.fromkeys(kinds))
+                self.db.execute("UPDATE jobs SET left = ?, kinds = ? WHERE id = ?",
+                                (left, json.dumps(kinds), job))  # fmt: skip
         return json.loads(left)
 
     def tested(self, job: int, name: str, test: int, check: bool = False) -> None:
@@ -366,8 +364,9 @@ class Store:
             thesis, data = guard.describe(idea["code"])
         except Exception:  # whatever is wrong with the file: its failure must be recorded
             thesis = data = ""
+        kinds = json.loads(self.row("SELECT kinds FROM jobs WHERE id = ?", job["id"])["kinds"] or "{}")
         i = self._insert(
-            {"job": job["id"], "idea": job["idea"], "author": job["author"],
+            {"job": job["id"], "idea": job["idea"], "author": job["author"], "at": kinds.get(alpha),
              "name": alpha or job["alpha"] or idea["file"] or f"job {job['id']}",
              "source": "library" if job["alpha"] else "lab", "thesis": thesis, "data": data,
              "status": "failed", "error": error, "verdict": "failed"}
@@ -416,28 +415,35 @@ class Store:
                         (json.dumps(result), v, test))  # fmt: skip
         self.db.execute("UPDATE words SET verdict = ? WHERE rowid = ?", (v, test))
 
-    def pnl(self, days, after: int = 0, limit: int = 1000) -> tuple[list[int], object]:
+    def pnl(self, days, at: str = "close", after: int = 0, limit: int = 1000
+            ) -> tuple[list[int], object]:  # fmt: skip
         """(tests, matrix): the daily gross P&L (float32, one row per test, no smoothing) of
-        the lab's own ideas numbered above ``after``, on the sessions ``days``; the first
-        ``limit`` of them."""
+        the lab's own ideas traded at the auction ``at`` and numbered above ``after``, on the
+        sessions ``days``; the first ``limit`` of them."""
         import numpy as np
 
         d = days.astype("datetime64[D]").astype("int64").tobytes()
         axis = hashlib.sha1(d).hexdigest()[:12]
         got = self.rows(
             "SELECT t.id, p.gross_h0 FROM pnl p JOIN tests t ON t.id = p.test WHERE p.test > ? "
-            "AND p.axis = ? AND t.source = 'lab' ORDER BY p.test LIMIT ?", after, axis, limit,
+            "AND p.axis = ? AND t.at = ? AND t.source = 'lab' ORDER BY p.test LIMIT ?",
+            after, axis, at, limit,
         )  # fmt: skip
         x = np.frombuffer(b"".join(r["gross_h0"] for r in got), dtype=np.float32)
         return [r["id"] for r in got], x.reshape(len(got), len(days))
 
     def test(self, i: int) -> dict | None:
-        """A test with its code and notes; ``result`` decoded."""
+        """A test with its code, its notes and its ``twin``, the last test of the same idea at the
+        other auction (None without one); ``result`` decoded."""
         t = self.row("SELECT t.*, i.code, i.file FROM tests t LEFT JOIN ideas i "
                      "ON i.id = t.idea WHERE t.id = ?", i)  # fmt: skip
         if t is not None:
             t["result"] = json.loads(t["result"]) if t["result"] else None
             t["notes"] = self.rows("SELECT created, author, text FROM notes WHERE test = ?", i)
+            t["twin"] = t["config"] and self.row(
+                f"SELECT {LINE} FROM tests t WHERE t.config = ? AND t.status = 'ok' "
+                "ORDER BY t.id DESC LIMIT 1", guard.twin(t["config"]),
+            )  # fmt: skip
         return t
 
     def job(self, i: int) -> dict | None:
@@ -458,60 +464,64 @@ class Store:
                 "UPDATE words SET notes = notes || ' ' || ? WHERE rowid = ?", (clean(text), test)
             )
 
-    def search(self, text: str, limit: int = 20) -> list[dict]:
+    def search(self, text: str, limit: int = 20, at: str = "") -> list[dict]:
         """Tests whose name, thesis, data, notes or verdict hold all the words (word beginnings
-        count), best match first; when none holds them all, those that hold some."""
+        count), best match first; when none holds them all, those that hold some. ``at``: only
+        those traded at this auction (so below)."""
         return self._match(
             f"SELECT {LINE} FROM words w JOIN tests t ON t.id = w.rowid WHERE words MATCH ? "
-            "ORDER BY bm25(words, 4, 2, 2, 2, 1), t.id DESC LIMIT ?", text, limit,
+            "AND ? IN ('', t.at) ORDER BY bm25(words, 4, 2, 2, 2, 1), t.id DESC LIMIT ?",
+            text, limit, at,
         )  # fmt: skip
 
-    def search_library(self, text: str, limit: int = 20) -> list[dict]:
-        """The same among the alphas of the library: their Sharpe is that of 2012-2021."""
+    def search_library(self, text: str, limit: int = 20, at: str = "") -> list[dict]:
+        """The same among the alphas of the library: their Sharpe is that of the lab's window."""
         return self._match(
-            "SELECT NULL id, 'library' source, name, 'library' author, '' created, '' verdict, "
+            "SELECT NULL id, 'library' source, name, 'library' author, '' created, at, '' verdict, "
             "sharpe, NULL t, NULL error, thesis FROM library WHERE library MATCH ? "
-            "ORDER BY bm25(library, 4, 1, 2), name LIMIT ?", text, limit,
+            "AND ? IN ('', at) ORDER BY bm25(library, 4, 1, 2), name LIMIT ?", text, limit, at,
         )  # fmt: skip
 
-    def _match(self, sql: str, text: str, limit: int) -> list[dict]:
+    def _match(self, sql: str, text: str, limit: int, at: str) -> list[dict]:
         words = re.findall(r"\w+", clean(text))
         for how in (" ", " OR ") if words else ():
-            if hit := self.rows(sql, how.join(f'"{x}"*' for x in words), limit):
+            if hit := self.rows(sql, how.join(f'"{x}"*' for x in words), at, limit):
                 return hit
         return []
 
-    def set_library(self, alphas: list[tuple[str, str, str, float | None]]) -> None:
-        """(name, family, description, Sharpe) of every alpha of the library."""
+    def set_library(self, alphas: list[tuple[str, str, str, str, float | None]]) -> None:
+        """(name, family, description, auction, Sharpe) of every alpha of the library."""
         state = int(hashlib.sha1(json.dumps(alphas).encode()).hexdigest()[:12], 16)
         if self.counter("library_text") != state:
             with self.write():
                 self.db.execute("DELETE FROM library")
                 self.db.executemany(
-                    "INSERT INTO library (name, family, thesis, sharpe) VALUES (?,?,?,?)",
+                    "INSERT INTO library (name, family, thesis, at, sharpe) VALUES (?,?,?,?,?)",
                     [tuple(map(clean, x)) for x in alphas],
                 )
             self.set_counter("library_text", state)
 
-    def top(self, family: str = "", data: str = "", limit: int = 20) -> list[dict]:
+    def top(self, family: str = "", data: str = "", limit: int = 20, at: str = "") -> list[dict]:
         """The best tests by gross Sharpe without smoothing, the latest of each
         configuration, without those whose look-ahead check found something."""
         return self.rows(
             f"SELECT {LINE} FROM tests t WHERE t.id IN (SELECT MAX(id) FROM tests "
             "WHERE status = 'ok' GROUP BY config) AND t.verdict NOT LIKE 'look-ahead suspected%' "
             "AND (? = '' OR t.family = ? COLLATE NOCASE) AND instr(lower(t.data), lower(?)) > 0 "
-            "ORDER BY t.sharpe DESC LIMIT ?", family, family, data, limit,
+            "AND ? IN ('', t.at) ORDER BY t.sharpe DESC LIMIT ?", family, family, data, at, limit,
         )  # fmt: skip
 
     def count(self) -> dict:
         """How many tests so far. ``ideas``: distinct configurations of the lab that gave a
-        result; ``library``: those of the library in its trial registry."""
-        one = lambda sql: self.db.execute(sql).fetchone()[0]  # noqa: E731
+        result, of which ``close`` and ``open`` at each auction; ``library``: those of the
+        library in its trial registry."""
+        one = lambda sql, *args: self.db.execute(sql, args).fetchone()[0]  # noqa: E731
+        ideas = {at: one("SELECT COUNT(DISTINCT config) FROM tests WHERE status = 'ok' "
+                         "AND source = 'lab' AND at = ?", at) for at in ("close", "open")}  # fmt: skip
         return {
             "tests": one("SELECT COUNT(*) FROM tests"),
             "failed": one("SELECT COUNT(*) FROM tests WHERE status = 'failed'"),
-            "ideas": one("SELECT COUNT(DISTINCT config) FROM tests "
-                         "WHERE status = 'ok' AND source = 'lab'"),
+            "ideas": sum(ideas.values()), **ideas,
             "library": self.counter("library"),
             "sessions": self.counter("sessions"),
             "queued": one("SELECT COUNT(*) FROM jobs WHERE state = 'queued'"),

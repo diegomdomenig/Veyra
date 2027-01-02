@@ -1139,6 +1139,8 @@ def config_hash(a: Alpha, halflives) -> str:
         cfg["winsor"] = "nonzero"
     if getattr(a, "gated", False):
         cfg["gated"] = True
+    if a.at != "close":
+        cfg["at"] = a.at
     blob = json.dumps(cfg).encode() + src
     return hashlib.sha1(blob).hexdigest()[:12]
 

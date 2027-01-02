@@ -82,6 +82,7 @@ import atexit
 import fnmatch
 import functools
 import gc
+import hashlib
 import importlib
 import os
 import re
@@ -115,7 +116,12 @@ PAD = 25  # empty sessions kept after c: "the next session", "the last session o
 RTOL = 1e-5  # differences below RTOL x the row's spread are rounding
 FEW_CHANGES = 20  # a cut on whose session fewer scores change is replaced by a busier one
 NO_BAR = 0.05  # share of names without a bar on row c, in a world of 09:25
-KEEP_WORLDS = 4  # worlds kept between calls (their caches are files in the scratch folder)
+# Worlds kept between calls (their caches are files in the scratch folder). An idea for both auctions
+# has six: with fewer, each would be thrown away before the next idea needs it
+KEEP_WORLDS = 8
+# A folder where the fundamentals of a cut world are kept for other processes (the market cap takes 20
+# to 30 s to make, and many ideas use it). None: every process makes its own. The lab sets it
+SHARED: Path | None = None
 
 
 # --------------------------------------------------------------------------- the tables' rules
@@ -460,6 +466,8 @@ class World:
         self._via: dict[tuple[str, str], pl.Series] = {}
         self._keys: dict[str, tuple[pl.Series, pl.Series]] = {}
         self._times: tuple[pl.DataFrame, pl.DataFrame] | None = None
+        self.shared_as: str | None = None  # this world in the names of the files in ``SHARED``
+        self.made: dict[str, np.ndarray] = {}  # to be written there
         self.gone: np.ndarray | None = None
         if cut and future_members:
             here = np.asarray(p.member[: self.T]).any(axis=0)
@@ -608,6 +616,44 @@ class World:
                         else fund.load(self.base, ["mcap"])["mcap"])  # fmt: skip
                 _MCAPS[k] = (self.base, _NP_LOAD(f, mmap_mode="r"))
         return _MCAPS[k][1]
+
+    def _shared_as(self) -> str | None:
+        """This world in ``SHARED``: all that its fundamentals come from, the panel, the tables, the
+        cut and the code. None for a world that is not the usual one."""
+        odd = (not self.cut or self.gone is not None or self.uncut or self.drop_edited
+               or self.base_ctx._fund is not None)  # fmt: skip
+        if SHARED is None or odd:
+            return None
+        from veyra.research import fund, sources
+        from veyra.sec import filings, fundamentals
+
+        code = ("veyra.research.real_leak", "veyra.research.timing", "veyra.research.fund_ontime",
+                "veyra.research.panel", "veyra.sec.ciks", "veyra.sec.filings")  # fmt: skip
+        with _outside():
+            tables = [fundamentals.FACTS_PATH, filings.FILINGS_PATH, filings.FILING_CIKS_PATH]
+            key = (fund._dir(self.base).name, fund._stamp(), fund._stamp(tables), sources.own_code(code),
+                   self.c, self.T, self.at, self.same_day, self.seed)  # fmt: skip
+        return f"{self.day}_{self.at}_{hashlib.blake2b(repr(key).encode(), digest_size=8).hexdigest()}"
+
+    def shared(self, name: str, make: Callable[[], np.ndarray]) -> np.ndarray:
+        """``make()``, read-only, or what another process wrote of the same world."""
+        if self.shared_as is None:
+            return make()
+        with _outside(), suppress(OSError, ValueError):
+            return _NP_LOAD(SHARED / f"{name}_{self.shared_as}.npy", mmap_mode="r")
+        self.made[name] = out = make()
+        return out
+
+    def _keep_made(self) -> None:
+        """Write what was made, once the world is left: inside it nothing writes into the data."""
+        made, self.made = self.made, {}
+        for name, a in made.items():
+            f = SHARED / f"{name}_{self.shared_as}.npy"
+            tmp = f.with_name(f"{f.stem}.{os.getpid()}.tmp.npy")
+            with suppress(OSError):  # (another process was first, or the disk is full)
+                f.parent.mkdir(parents=True, exist_ok=True)
+                np.save(tmp, a)
+                os.replace(tmp, f)
 
     def one_company(self, mcap: np.ndarray, own: bool = False) -> np.ndarray:
         """``mcap`` with row c of companies with several share classes set to the full data's
@@ -1006,6 +1052,7 @@ class World:
             self.base_mcap()
             if self.ctx.on_time:
                 self.base_mcap(own=True)
+        self.shared_as = self._shared_as()
         for _ in range(2):
             known = set(sys.modules)
             try:
@@ -1014,6 +1061,7 @@ class World:
                     out = np.asarray(fn(self.p, self.ctx))
             finally:
                 self.ctx._cache.clear()  # the shared arrays are files in the scratch folder
+                self._keep_made()
                 new = _import_again(known)
             if not any(_cache_paths(m) for m in new):
                 break  # else once more: such a module kept no cache of this world's own
@@ -1414,15 +1462,17 @@ def _inside(w: World):
         return f
 
     def load(p, items):
-        out = load_fund(p, items)
-        if p is w.p and "mcap" in out:
-            out["mcap"] = w.one_company(out["mcap"])
-        return out
+        if p is not w.p or "mcap" not in items:
+            return load_fund(p, items)
+        out = load_fund(p, [x for x in items if x != "mcap"])
+        mcap = w.shared("library_mcap", lambda: load_fund(p, ["mcap"])["mcap"])
+        return out | {"mcap": w.one_company(np.array(mcap, dtype=p.ret.dtype))}
 
     def load_on_time(p, item, at, *a):
-        out = load_own(p, item, at, *a)
-        return w.one_company(np.array(out), own=True) if (
-            p is w.p and item == "mcap" and at == "close") else out  # fmt: skip
+        if p is not w.p:
+            return load_own(p, item, at, *a)
+        out = w.shared(f"{item}_{at}", lambda: load_own(p, item, at, *a)).astype(p.ret.dtype, copy=False)
+        return w.one_company(np.array(out), own=True) if item == "mcap" and at == "close" else out
 
     def whole_spans(ids):  # (who a stock was is no secret of the day; its end is cut in the tables)
         with _outside():
@@ -1480,7 +1530,7 @@ def _stored(orig, p: Panel, name: str) -> np.ndarray | None:
 
 
 def default_cuts(p: Panel, seed: int = 0) -> list[int]:
-    """Two sessions of 2012-2021 on which much becomes known: the last session of a January,
+    """Two sessions of 2012-2023 on which much becomes known: the last session of a January,
     April, July or October (a month end, a universe formation and the earnings season) of the
     first half, and a random session inside a calendar week, month, quarter and year
     (:func:`_mid_week`; the second or third week of a February, May, August or November: 10-Q and
@@ -1488,7 +1538,7 @@ def default_cuts(p: Panel, seed: int = 0) -> list[int]:
     day of the period shows only when the period goes on after the cut. The later one costs
     more: the alpha runs on every session before it."""
     rng = np.random.default_rng(seed)
-    lo, hi = P.IS_START, P.EX_END
+    lo, hi = P.IS_START, P.IS_END
     d = p.dates.astype("datetime64[D]")
     mid = np.datetime64(date(lo.year + (hi.year - lo.year + 1) // 2, 1, 1))
     ok = (d >= np.datetime64(lo)) & (d <= np.datetime64(hi))
@@ -1511,11 +1561,11 @@ def default_cuts(p: Panel, seed: int = 0) -> list[int]:
 
 
 def january(p: Panel) -> list[int]:
-    """The second Monday of January 2021, a third cut (none when it is not one of the panel's
+    """The second Monday of January 2023, a third cut (none when it is not one of the panel's
     sessions): a rule that looks ahead in some months, on some days of the week or in late
-    years only passes on all other days. What works in December or before a holiday alone
-    still passes."""
-    k = np.flatnonzero(p.dates.astype("datetime64[D]") == np.datetime64("2021-01-11"))
+    years only (2022 and 2023 come from files of their own) passes on all other days. What works
+    in December or before a holiday alone still passes."""
+    k = np.flatnonzero(p.dates.astype("datetime64[D]") == np.datetime64("2023-01-09"))
     return [int(x) for x in k if 0 < x < p.T - 1]
 
 
@@ -1562,7 +1612,7 @@ def _changes(x: np.ndarray, univ: np.ndarray, lo: int = 1, hi: int | None = None
 
 def choose_cuts(p: Panel, x: np.ndarray, seed: int = 0, new_year: bool = False) -> list[int]:
     """``default_cuts``, except that a session on which fewer than ``FEW_CHANGES`` scores move
-    gives way to the busiest session of 2012-2021 (an alpha on rare events shows a look-ahead of
+    gives way to the busiest session of 2012-2023 (an alpha on rare events shows a look-ahead of
     a day or two only near an event); one inside a week and a month to another such one. With ``new_year`` also
     :func:`january`."""
     more = january(p) if new_year else []
@@ -1570,7 +1620,7 @@ def choose_cuts(p: Panel, x: np.ndarray, seed: int = 0, new_year: bool = False) 
     quiet = [c for c in cuts if _changes(x, p.primary, c, c + 1)[c] < FEW_CHANGES]
     if not quiet:
         return sorted({*cuts, *more})
-    lo, hi = max(p.index(P.IS_START), 1), p.index(P.EX_END)
+    lo, hi = max(p.index(P.IS_START), 1), p.index(P.IS_END)
     if hi - lo < 20:
         lo, hi = p.T // 2, p.T - 2
     n = _changes(x, p.primary, lo, hi + 1)

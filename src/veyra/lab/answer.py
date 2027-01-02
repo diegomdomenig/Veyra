@@ -1,12 +1,14 @@
 """A test's result: numbers (``result``), verdict in words, and the short text an agent reads.
 
-Everything is about gross P&L on 2012-2021, judged without smoothing (``h0``), as in the
+Everything is about gross P&L on 2012-2023, judged without smoothing (``h0``), as in the
 library (decisions 14 and 16 of docs/alpha_research/decisions.md); costs are shown beside it.
 The verdict informs, it removes nothing: first how strong the result is, then what to know
 about it (a copy, one year, one name).
 
-``Known`` holds the daily gross P&L of everything tested before, the library's and the lab's,
-and finds the nearest ones by correlation. ``luck_bar`` is what the best of N worthless ideas
+``Known`` holds the daily gross P&L of everything tested before at one auction, the library's and
+the lab's, and finds the nearest ones by correlation: a day from open to open is another one than
+from close to close, so the two kinds are not compared. What the same idea gives at the other
+auction stands beside the answer (``Store.test``). ``luck_bar`` is what the best of N worthless ideas
 would show. ``text`` runs in the client: nothing heavy is imported at the top.
 """
 
@@ -26,6 +28,7 @@ if TYPE_CHECKING:
     from veyra.lab.store import Store
 
 ANN = 252
+NOTHING_LEFT = 0.99  # R2 on the nearest alphas above which the rest is rounding, whatever its Sharpe
 COPY = 0.85  # correlation of daily P&L from which two alphas are the same bet
 SAME = 0.8  # a twin with less than this part of the Sharpe is weaker, and what is new no copy
 WEAK_T = 2.0  # t of the gross P&L below which there is nothing to see
@@ -46,24 +49,28 @@ def luck_bar(n: int, sessions: int) -> float:
 # --------------------------------------------------------------------------- everything before
 
 
-def library_matrix(source: Path, folder: Path, days: np.ndarray) -> tuple[list[str], np.ndarray]:
-    """(names, matrix) of the library's stored gross P&L without smoothing: thousands of small
+def library_matrix(source: Path, folder: Path, days: np.ndarray, at: str = "close"
+                   ) -> tuple[list[str], np.ndarray]:  # fmt: skip
+    """(names, matrix) of the library's stored gross P&L without smoothing at one auction: thousands of small
     files read once into one float32 matrix in ``folder``, which the workers map and which is
     made again when a file changed. Alphas stored over other sessions are left out."""
     import numpy as np
     import polars as pl
 
     from veyra.research import slots
+    from veyra.research.alphas.base import REGISTRY
 
+    kind = {name: a.at for name, a in REGISTRY.items()}
     h = hashlib.sha1(np.asarray(days).tobytes())
     files = []
     if source.is_dir():
         with os.scandir(source) as it:
             files = sorted(
                 (e.name, e.stat().st_mtime_ns) for e in it if e.name.endswith(".parquet")
+                and kind.get(e.name.removesuffix(".parquet"), "close") == at
             )
     h.update(repr(files).encode())
-    path = folder / f"library_{h.hexdigest()[:12]}.npy"
+    path = folder / f"library_{at}_{h.hexdigest()[:12]}.npy"
     with slots.registry_lock(name="lab_library"):
         if not path.exists():
             names, rows = [], []
@@ -75,7 +82,7 @@ def library_matrix(source: Path, folder: Path, days: np.ndarray) -> tuple[list[s
                 if np.array_equal(d["date"].to_numpy().astype("datetime64[D]"), days):
                     names.append(f.removesuffix(".parquet"))
                     rows.append(d["gross_h0"].to_numpy().astype(np.float32))
-            for old in folder.glob("library_*"):
+            for old in folder.glob(f"library_{at}_*"):
                 try:
                     old.unlink()
                 except OSError:  # another worker still maps it
@@ -88,8 +95,8 @@ def library_matrix(source: Path, folder: Path, days: np.ndarray) -> tuple[list[s
         return names, np.asarray(np.load(path, mmap_mode="r"))
 
 
-def lab_matrix(store: Store, days: np.ndarray) -> np.ndarray:
-    """The lab's own stored P&L, one record (``id`` of the test, ``pnl``) each: a file beside
+def lab_matrix(store: Store, days: np.ndarray, at: str = "close") -> np.ndarray:
+    """The lab's own stored P&L at one auction, one record (``id`` of the test, ``pnl``) each: a file beside
     the database that the workers map together, since 100,000 of them take 1 GB. Whoever looks
     first after a test appends it."""
     import numpy as np
@@ -98,10 +105,10 @@ def lab_matrix(store: Store, days: np.ndarray) -> np.ndarray:
 
     record = np.dtype([("id", "<i8"), ("pnl", "<f4", (len(days),))])
     axis = hashlib.sha1(np.asarray(days).tobytes()).hexdigest()[:8]
-    path = store.path.parent / f"lab_{store.counter('born')}_{axis}.f32"
+    path = store.path.parent / f"lab_{at}_{store.counter('born')}_{axis}.f32"
     with slots.registry_lock(poll=0.01, name="lab_pnl"):
         if not path.exists():
-            for old in path.parent.glob("lab_*.f32"):  # of other sessions or another database
+            for old in path.parent.glob(f"lab_{at}_*.f32"):  # of other sessions or another database
                 with contextlib.suppress(OSError):  # another worker still maps it
                     old.unlink()
             path.touch()
@@ -112,7 +119,7 @@ def lab_matrix(store: Store, days: np.ndarray) -> np.ndarray:
                 f.seek((n - 1) * record.itemsize)
                 last = int.from_bytes(f.read(8), "little")
             f.seek(n * record.itemsize)
-            while (part := store.pnl(days, last))[0]:
+            while (part := store.pnl(days, at, last))[0]:
                 new = np.empty(len(part[0]), dtype=record)
                 new["id"], new["pnl"] = part
                 f.write(new.tobytes())
@@ -123,24 +130,25 @@ def lab_matrix(store: Store, days: np.ndarray) -> np.ndarray:
 
 
 class Known:
-    """Daily gross P&L of every alpha tested before, one row each."""
+    """Daily gross P&L of every alpha tested before at the auction ``at``, one row each."""
 
-    def __init__(self, source: Path, store: Store, days: np.ndarray):
+    def __init__(self, source: Path, store: Store, days: np.ndarray, at: str = "close"):
         import numpy as np
 
-        self.source, self.store, self.days = source, store, days
-        self.lab = lab_matrix(store, days)
+        self.source, self.store, self.days, self.at = source, store, days, at
+        self.lab = lab_matrix(store, days, at)
         self.lab_sd = np.empty(0)
         self.refresh_library()
 
     def refresh_library(self) -> None:
-        self.names, self.pnl = library_matrix(self.source, self.store.path.parent, self.days)
+        folder = self.store.path.parent
+        self.names, self.pnl = library_matrix(self.source, folder, self.days, self.at)
         self.sd = _spread(self.pnl)
 
     def refresh_lab(self) -> None:
         import numpy as np
 
-        self.lab = lab_matrix(self.store, self.days)
+        self.lab = lab_matrix(self.store, self.days, self.at)
         while len(self.lab_sd) < len(self.lab):  # in parts: the first look may see 1 GB
             x = self.lab["pnl"][len(self.lab_sd) :][:1000]
             self.lab_sd = np.concatenate([self.lab_sd, _spread(x)])
@@ -233,7 +241,7 @@ def result(ev, near: dict, count: dict, factors, names_a_day: float) -> dict:
     corr = {k[5:]: v for k, v in style.items() if k.startswith("corr_") and v == v}
     other = ev.other.summary if ev.other else {}
     n = {
-        "window": f"{ev.start} to {ev.end}", "neutral": a.neutral, "transform": a.transform,
+        "window": f"{ev.start} to {ev.end}", "at": a.at, "neutral": a.neutral, "transform": a.transform,
         "scale": a.scale, "gated": a.gated,
         "sharpe": h0["sharpe_gross"], "t": s["pnl_t_h0"], "ann": h0["ann_ret_gross"],
         "sharpe_best": s["sharpe_gross_best"], "halflife": s["halflife_gross"],
@@ -355,6 +363,15 @@ def _f(x, how: str = ".2f") -> str:
     return "-" if x is None else format(x, how)
 
 
+AUCTION = {  # kind -> when it decides, trades, and what a day of its P&L is
+    "close": "decided at 15:30, traded in the closing auction, held from close to close",
+    "open": "decided at 09:25, traded in the opening auction, held from open to open",
+}
+# measured by ``opening.auction_dollars``: how little can be traded there
+SMALL_OPEN = ("Capacity     the opening auction is about 0.75% of a median stock's daily volume, about"
+              " $60k a day in the least liquid third (2023): P&L from there can hardly be traded")
+
+
 def text(t: dict) -> str:
     """A stored test (``Store.test``) as the answer an agent reads: under 40 lines."""
     head = f"#{t['id']} {t['name']}  by {t['author']}, {t['created'][:16].replace('T', ' ')}"
@@ -370,18 +387,20 @@ def text(t: dict) -> str:
     out = [
         head,
         f"VERDICT: {t['verdict']}",
+        f"auction {r['at']}: {AUCTION[r['at']]}",
         f"window {r['window']}, neutral to {r['neutral']}{extra}; Sharpe ratios are gross unless said",
         f"Sharpe       {_f(r['sharpe'])} unsmoothed (t {_f(r['t'])}, {_f(r['ann'], '.1%')} a year);"
         f" best {_f(r['sharpe_best'])} at half-life {_f(r['halflife'], 'g')};"
         f" {r['other_neutral']}: {_f(r['other_sharpe'])}",
         f"Luck bar     {_f(r['bar'])} = best of {c['ideas'] + c['library']:,} worthless ideas"
-        f" ({c['ideas']:,} of the lab, alone {_f(r['bar_lab'])})",
+        + (f" ({c['ideas']:,} of the lab, alone {_f(r['bar_lab'])})" if c["library"] else ""),
         f"Rank IC      {_f(r['ic'], '.4f')} (t {_f(r['ic_t'], '.1f')}) next day; 5th day"
         f" {_f(r['ic_5'], '.4f')}, 20th {_f(r['ic_20'], '.4f')}",
         "By year      " + "  ".join(f"{y[2:]}: {_f(v, '.1f')}" for y, v in r["years"].items()),
         f"Sides        long {_f(r['long_sharpe'])} ({_f(r['long_ann'], '.1%')} a year over the market),"
         f" short {_f(r['short_sharpe'])} ({_f(r['short_ann'], '.1%')})",
         f"By liquidity {size}",
+        *([SMALL_OPEN] if r["at"] == "open" else []),
         f"Turnover     {_f(r['turnover'], '.0%')} a day unsmoothed, {_f(r['turnover_best'], '.0%')}"
         " at the best half-life",
         f"Net of 5 bps {_f(r['net'])} unsmoothed; best {_f(r['net_best'])} at half-life"
@@ -399,14 +418,19 @@ def text(t: dict) -> str:
     if (r["zeros"] or 0) > 0.5:
         out.append(f"Sparse       {_f(r['zeros'], '.0%')} of names score 0; IC of the others"
                    f" {_f(r['ic_event'], '.4f')} (t {_f(r['ic_event_t'], '.1f')})")  # fmt: skip
-    out.append("Nearest      by correlation of daily P&L" + ("" if r["nearest"] else ": none yet"))
+    if w := t.get("twin"):
+        out.append(f"The same idea at the {w['at']}: Sharpe {_f(w['sharpe'])} (t {_f(w['t'], '.1f')}), "
+                   f"{w['verdict']} (#{w['id']} {w['name']})")  # fmt: skip
+    out.append(f"Nearest      by correlation of daily P&L, among those at the {r['at']}"
+               + ("" if r["nearest"] else ": none yet"))  # fmt: skip
     for n in r["nearest"]:
         out.append(f"  {n['corr']:+.2f}  {n['name']}" + (f" (#{n['id']})" if n["id"] else " (library)")
                    + f"  Sharpe {_f(n['sharpe'])}" + ("  (same file)" if n.get("sibling") else ""))  # fmt: skip
     if r["rest_r2"] is not None:
         others = sum(not n.get("sibling") for n in r["nearest"])
-        out.append(f"  after a regression on the {others} not of this file: Sharpe {_f(r['rest_sharpe'])}"
-                   f" (t {_f(r['rest_t'], '.1f')}, R2 {_f(r['rest_r2'], '.0%')})")  # fmt: skip
+        out.append(f"  after a regression on the {others} not of this file: " + (
+            f"Sharpe {_f(r['rest_sharpe'])} (t {_f(r['rest_t'], '.1f')}, R2 {_f(r['rest_r2'], '.0%')})"
+            if r["rest_r2"] < NOTHING_LEFT else "nothing of its own is left (R2 over 99%)"))  # fmt: skip
     out.append(f"Look-ahead   synthetic data: {look['synthetic'][:300]}")
     out.append(f"             real data: {look['real'][:300]}")
     out += [f"             {look[k][:300]}" for k in ("note", "stopped") if look.get(k)]
