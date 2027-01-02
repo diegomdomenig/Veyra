@@ -410,3 +410,45 @@ Daily gain of #488 against #240 (company), #314 (peers), #305 (resid), #348 (fac
 ## The whole family, for the luck bar
 
 26 entries in the lab: 5 stopped on my mistake (#432-436), 10 void for look-ahead or rounding and repaired (#437-441, #463, #464, #466, #468, #469), 11 valid (#465, #467, #470-475, #486-488; all that I rely on pass the look-ahead check). Besides: about 160 scores with my own scorer and about 15 event tables, all in this notebook. The years 2009-11 were new when I began, but I saw them beside every result from the first cycle on.
+
+# Second round (from 2 January 2027, 10:05)
+
+Task from the coordinator: who are the sellers that report to nobody; then slow opinions as a filter on the slower cash and release books. Rising short interest is left alone. #488 is not touched.
+
+**What is on disk.** Form 4 with every kind of act and the 10% holders (1.4 million sales 2009-23); first listings (1,564 IPOs) and ends of lock-ups; resale prospectuses (120 to 450 a year); 13D and 13G; retail trades by their print. **Form 144 is no use before 2023:** it was filed on paper (100 to 150 a year on EDGAR, then 20,796 in 2023), so there is nothing to fetch either. Names of sellers in resale prospectuses are not in a table; I ask before fetching any.
+
+## Cycle 15: the account of a quarter
+
+**Question.** Shares that other institutions added = shares the company issued + sold by hedge funds + sold by officers and directors + sold by 10% holders (founders, private equity) + sold by private investors through brokers (retail prints) + lent and sold short + a rest. Cycle 12 set the issue of the last 63 sessions against lists of an earlier quarter; here everything is from the same quarter, known 50 days after its end, and held until the next. After whose sales do prices fall?
+**Expected.** (1) Of the differences between stocks the issue explains most (20 to 30%), hedge funds 10%, all the others together below 10%; the rest stays above half. (2) Sold by 10% holders, no issue: falls, Sharpe 0.5; by officers and directors 0.2 (they sell always); private investors selling: zero, they know nothing. (3) The rest, those who report nothing at all: 0.5. (4) Companies listed less than three years ago, where founders and early investors hand over to institutions: twice as much as in old ones.
+**Wrong if** the line is as good where no seller can be named and in old companies with no insider left: then it is not "who sold" but "what institutions like" (they are late buyers of a story).
+
+**Results** (48 quarters 2012-23, one line a quarter, known 50 days after its end; 6 seller regressions, 14 scores, 12 groups by 2 sides).
+
+| Who sold to them | Share of the differences explained, alone | Sold after this seller sold: 2012-23 | 12-17 / 18-23 | 2020-23 |
+|---|---|---|---|---|
+| company (issue) | 9% | 0.21 | 0.30 / 0.16 | 0.08 |
+| hedge funds | 7% | 0.82 (their purchases, bought) | 1.02 / 0.69 | 0.79 |
+| officers and directors | 2% | -0.21 | -0.46 / -0.04 | 0.09 |
+| 10% holders | 2% (only 7% of stocks have any) | -0.12 | 0.11 / -0.30 | -0.21 |
+| private investors through brokers | 0% | -0.05 | -0.18 / 0.05 | 0.05 |
+| short sellers (23 quarters) | 11% | left alone | | |
+| all five / with short sales | 21% / 37% | | | |
+| **gifts of insiders (only looked at)** | | **-0.77** | -0.54 / -0.95 | -0.97 |
+| the rest, nobody reports | 63% | 0.32 | 0.24 / 0.39 | 0.50 |
+
+| What the others added, sold | 2012-23 | 12-17 / 18-23 | 2020-23 |
+|---|---|---|---|
+| as it is / issue constant / all known sellers constant | 0.59 / 0.68 / 0.55 | 0.72 in 18-23 (all constant) | 0.99 / 1.21 / 1.08 |
+| only stocks without an issue | 0.94 | 0.38 / 1.36 | 1.76 |
+| IPO less than 3 years ago | **-0.25** | 0.03 / -0.51 | -0.58 |
+| listed less than 5 years / longer | -0.34 / **0.82** | 0.62 / 0.97 (longer) | -0.25 / 1.28 |
+
+Own return in the quarter held, stocks without an issue, 2018-23, where the others added most: -72 bp (t -3.0); with 10% holders selling -98 (t -1.2), with officers selling -1, **with no insider trading at all -73** (t -2.2). Where they sold most: +50 (t 2.5).
+
+**What it means. My story is refuted by its own test.** I had written: wrong if the line is as good where no seller can be named and in old companies. It is exactly so: as good without any insider, good only in companies listed for more than five years, and no group of sellers is right except hedge funds. Founders and private equity who sell are not followed by falls, private investors know nothing in either direction. So point 4 of my first report ("the sellers who are right probably report to nobody") must be taken back: **it is not who sold, it is the buyer who is late or too fond.** And there is nothing to fetch from EDGAR for this question: more names of sellers would not help.
+Two things to note: the strength lies in 2018-23 (0.38 before, without an issue), and the line reads the lists of other institutions, so it is a statement about them. Gifts of shares (founders' families) go before gains, not falls, the opposite of what is usually written; seen by chance, one of 14, not followed.
+
+## Cycle 16: then what do the other institutions buy that disappoints?
+
+**Question.** Which of them, and what makes them buy? **Expected.** (1) Advisers of mutual funds worst (0.6), other advisers 0.3, the unmatched (banks, insurers, index giants) 0.3; by size of the list no difference. (2) If they run after what went up, the part explained by the returns of the quarter and the year before should carry half (0.3), the part that is not explained 0.5. (3) Buying that lasts four quarters is worse than one quarter's (0.7 against 0.6), because a crowd takes time. (4) Many buyers, each little, are worse than one large one. **Wrong if** one-off purchases of a few large lists carry it: then it is pressure on the price that comes back, and it should come back on any day, not at releases.

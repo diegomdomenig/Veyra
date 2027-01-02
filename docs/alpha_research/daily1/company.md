@@ -17,6 +17,9 @@ Researcher "company". Simple English, newest cycle last. All numbers are gross, 
 
 11. **It is cash, not the page** (round 2): six other lines of the late pages together have 0.63 at the close, less than gross profit and operating income from the front page (0.91). None of them is read slowly the way cash is.
 12. Read from the table of release lines the cash alphas are a little better and pass both look-ahead checks: #476 takes the place of #207 (closing auction, 2.97, net 1.45 at $1M, 1.58 before costs in 2020-23).
+13. The morning after results without any cash (round 3) pays at the open only. At the closing auction it is 1.0 before costs and -0.5 after them, and the tone of the release adds nothing there.
+14. Second exhibits hold next to no cash flow statements (2.6% more readings).
+15. The calendar of dividends is dead in 2012-23: nothing before the ex-day, nothing after it.
 
 ## Cycle 1: level, change, surprise or freshness?
 
@@ -364,3 +367,67 @@ The luck bar stands at 0.88. My line was "below 0.5 or no better than the contro
 **What the test can't say.** My strict check finds 90 backlogs, about 400 banks' and 700 adjustments' events a year; for these an effect of 10 bps would not have been seen for certain, one like that of cash at the open (58) would, but for backlog. The table of texts has only the first exhibit, and many banks put their tables in the second.
 
 Looks of this round: 9 lines at 2 auctions (18), 6 for the adjustments, 2 lab tests, and 8 tests of cash that repeat old ones.
+
+# Round 3
+
+## Cycle 9: the morning after a report without cash, at the closing auction
+
+**First a fault of #277.** I called it "without the cash", but it holds 3% of the cash score at all times and takes its days from the cash number. So part of it was cash after all. Here the cash is left out altogether.
+
+**What it is.** On the session on which a results release or a report makes the quarter's cash flow public: the change of the release's tone (+), the return of months 2 to 12 (-) and of the last 21 days (-), equal weights. The signs come from my regression over all years of round 1, so the gross will look too good. In that regression the closing auction had 13 bps for tone (t 3), -12 for the year, -6 for the month, against 30, -45, -40 at the open.
+
+**Forms, three at most.** (1) on results releases and reports, fading as before (1, 0.3, 0.09); (2) the same held at full size for three sessions, to trade less; (3) control: the two runs without the tone, on the same days.
+
+**Expected.** (1) 0.8 before costs, (2) 0.7 with less turnover, (3) 0.4. After costs at $1M about zero. **Wrong if** (1) is below 0.5: then what #277 had lives in the morning and can't be had at the close. Kept only if it is above the luck bar and above 0.5 net.
+
+**Result** (job 111, 2027-01-02, 10:10; net is the auction at $1M).
+
+| Test | Form | Sharpe | t | 2012-17 | 2018-23 | 2020-23 | Turnover | Net, at its best smoothing |
+|---|---|---|---|---|---|---|---|---|
+| 491 | tone and both runs, fading | 1.03 | 3.5 | 0.74 | 1.26 | 0.68 | 103% | -0.54 |
+| 492 | the same, three sessions at full size | 1.04 | 3.6 | 0.65 | 1.34 | 0.80 | 93% | -0.58 |
+| 493 | control: the runs alone | 1.04 | 3.5 | 0.74 | 1.28 | 0.76 | 102% | -0.34 |
+
+**Dropped by the rule above**: over the luck bar, but far below 0.5 after costs. Two of my expectations were wrong. Holding longer hardly trades less (the names change with the day's reports, 89 a day). And the control is as good as the whole: at the close the tone adds nothing, all there is is that stocks which ran up before a report give back after it. The middle third of liquidity has 0.12 to 0.19, the liquid one 0.67 to 0.74. So what #277 had belongs to the morning.
+
+## The second exhibit: how much is in it (sizes only)
+
+**Nothing has to be fetched: 0 requests, 0 MB.** The raw files on the disk hold every exhibit 99 of a filing; only our parser takes the first. I read the others from the disk into scratch (13 years in 8 minutes) and did not touch the shared tables.
+
+About one results release in five has more than one exhibit 99 (1,800 in 2011, 2,440 in 2023, of 10,800 a year, all companies). But the later ones seldom hold the statements. An operating cash flow line stands only in a later exhibit in 89 to 156 releases a year, against 5,000 to 6,100 in the first: 2% more. A balance sheet: about 200 a year, against 8,400.
+
+Read by the same rule and with the same check as `released`, for members only: **53 more cash readings a year** (37 to 74; 686 in 13 years on top of 26,863, 2.6%), 17 more of inventory, 13 more of gross profit. No reading is lost. **Not worth a rebuild of the shared table**: 2.6% more events would lift a Sharpe by about 1%. It is a small job should the parser ever be run again for another reason.
+
+## Cycle 10: three candidates that have nothing to do with cash at the release
+
+Before choosing I counted events, without looking at any price (`count.py`, `count2.py`, scratch).
+
+1. **The calendar of dividends.** A company names the amount and the ex-day weeks ahead. People who want the dividend buy before the ex-day, and nobody needs the stock for it after. On the other side: holders who wait with selling until they have the dividend. Known from the literature on the "dividend month" (years up to 2011). **Size:** 4,000 ex-days a year among the members, 40% of them in the most liquid third; half are declared 20 days ahead or more. **Expected:** gross 1.0, as good in the liquid third, turnover about 20% a day, net 0.4 at $1M.
+2. **Last year's number, quietly changed.** A release prints last year's quarter beside this year's. In about one of eight it is not the number printed a year ago; revenue is changed down in 79% of the cases of 1 to 30%, probably mostly because a business was sold (not checked), and growth then looks better than it was. Story: readers take the printed growth. **Size:** 150 to 350 a year with a change of 1 to 30%, all companies. **Expected:** 0.4, too few to tell.
+3. **Results told early.** A first 8-K with results 5 to 60 days before the real release: 370 to 630 a year among members, some of them monthly sales. Story: a warning is not the whole truth, the price goes on until the release. Moves much on few days. **Expected:** 0.5, and the short side is known to be taken in at once ("words").
+
+Bad loans and margins of banks I left out: looked at in round 2 (t 1.4). The season of results, notices of delay and raised dividends are dead in others' notebooks.
+
+**Choice: the first.** It has ten times as many events, they are in liquid stocks, both sides come from the same companies (so no bet on dividend payers), and it is cheap to trade at the close.
+
+**Forms, written before any price.** Only companies with a declared dividend in the last half year. (1) +1 in the 10 sessions up to and over the ex-day, once it is declared, -1 in the 10 after. (2) only before, (3) only after. (4) as (1), sized by the dividend over the price. (5) control: the pattern of (1) 25 sessions late. I won't change the 10.
+
+**Expected:** (1) 1.0; (2) 0.7, (3) 0.6; (4) a little better than (1), for a large dividend is wanted more; (5) 0. **Wrong if** (1) is below 0.6, or the control has more than half of it, or (4) is clearly below (1). **Kept** only above the luck bar (0.88), with more than 0.5 net at $1M and above zero in 2020-23.
+
+**Before the test:** the calendar was checked without returns. On 99.97% of the last days "before" the next session is the ex-day in the panel's own prices; 120 to 140 companies a day stand before it, 140 to 165 after it, 920 to 1,040 pay. 2012 is thin, most declaration days of that year are missing.
+
+**Result** (2027-01-02, 10:27; net is the auction at $1M, best smoothing).
+
+| Test | Form | Sharpe | t | 2012-17 | 2018-23 | 2020-23 | Liquid third | Net |
+|---|---|---|---|---|---|---|---|---|
+| 494 | before and after | -0.42 | -1.5 | -0.52 | -0.34 | -0.30 | -0.32 | -0.62 |
+| 495 | only before | -0.08 | -0.3 | 0.05 | -0.22 | 0.02 | -0.17 | -0.23 |
+| 496 | only after | -0.42 | -1.6 | -0.46 | -0.39 | -0.52 | -0.22 | -0.69 |
+| 497 | sized by the dividend | -0.04 | -0.2 | -0.17 | 0.07 | 0.15 | -0.27 | -0.38 |
+| 498 | control, 25 sessions late | 0.25 | 0.9 | -0.02 | 0.63 | 0.82 | 0.57 | -0.82 |
+
+**Wrong, and plainly so.** I expected 1.0. The control is better than the idea. With 4,000 ex-days a year this is not for want of events: whatever buyers of dividends did to prices before 2011, nothing of it is left at the close of 2012-23. A missing dividend in the returns is not the reason: that would cost about 50 bp at each ex-day and show as a large loss in #495. Smoothing by 40 days gives 0.5 to 0.7, but that is a bet on another thing (who pays when), found by looking; I don't follow it. No look-ahead check ran, as nothing is kept.
+
+**Stopped here, as agreed.** Candidates 2 and 3 are untested. My honest guess for them stays at 0.4 and 0.5, with a few hundred events a year each.
+
+**Looks of round 3:** 8 lab tests (3 + 5), and four counts without any price. No own event study.

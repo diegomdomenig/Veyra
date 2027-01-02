@@ -468,3 +468,26 @@ Good words added nothing in my own copy, so the mean is registered with three pa
 **Question.** A company turns because its customers do, and its peers sell to the same ones. Peers: the 20 nearest 10-K texts, and the form of the researcher of peers (#395: nearness times how much larger the peer is). What the peers' *prices* did is his; I ask what their *words* add to it.
 **Expected, before the look.** He found that everything else a group says is in the peers' prices already, so I start sceptical. Mean of the peers' states (first raise less repeated, to their next release): 0.7 gross, 0.4 after #395 and #232. Only fresh words (21 sessions) for followers that have not reported for 42 sessions: 0.6; for followers that just did: 0. Random companies of the same two-digit industry: 0.2. **Wrong if** random does as well, or nothing is left after #395.
 **And for the own word:** a repeat while many peers raise -90 in days 22-63, while few do -40; a raise among raising peers 60, alone 100 (nobody else says it).
+
+**Seen** (own, close, 6 event rows, 12 books; then each book after the stored P&L of #395, #232 and #452). Peers' raises are rare: in a typical case 5 to 10% of a stock's 20 peers stand at a first raise.
+
+| bp in days 22-63 (t), 12-17 / 18-23 / 2020-23 | few peers raise | middle | many |
+|---|---|---|---|
+| own first raise | 109 (3.7), 82/130/164 | 119 (3.2), 165/78/157 | **37 (1.2)**, 80/6/48 |
+| own repeat | **-14 (-0.5)**, 33/-72/-126 | -79 (-2.9), -44/-121/-126 | -67 (-2.0), -20/-109/-160 |
+
+| Book | Gross | 12-17 / 18-23 / 20-23 | After #395 | After #395, #232, #452 |
+|---|---|---|---|---|
+| peers' words, state, 20 nearest texts | 0.24 | -0.24/0.62/0.40 | 0.20 | -0.08 |
+| the same, weighted to larger peers | 0.15 | -0.23/0.49/0.25 | 0.25 | 0.05 |
+| random companies of the industry (control) | -0.48 | -0.34/-0.59/-0.70 | -0.47 | -0.30 |
+| only raises / only repeats | 0.20 / 0.12 | 0.16/0.24; -0.28/0.40 | 0.41 / -0.15 | 0.23 / -0.32 |
+| fresh words, follower due / just reported / all | 0.01 / 0.13 / 0.47 | | -0.06/0.05/0.38 | -0.14/-0.03/0.24 |
+| own word less the peers' | 0.69 | 0.98/0.48/0.70 | 0.65 | 0.25 |
+
+**Meaning.** **No: a first raise says nothing for the peers that have not reported** (0.01 where I expected 0.6; the state 0.2 where I expected 0.7). It is not that the peers' prices have it already, as the series has no correlation with #395 (0.02) and there was nothing before taking it out. So it adds nothing to the work on peers. The turn belongs to the one company, which fits that its raise pays when few peers raise and not when many do. The second half of the question went the way I wrote down: a repeat is worse when peers raise (-67 against -14), a lone raise better (109 against 37). But each difference is only 1 to 2 standard errors.
+
+## Cycle 16: two loose ends
+
+**Question.** (1) "Said" in cycle 13 meant the first 1,500 characters. Is a raise that is said further down as good, and is one that is said nowhere worth nothing? If the silent ones are only other words for the same ("now expects"), the finding is about my list of verbs. (2) The own word weighted by the peers (a raise by how few raise, a repeat by how many), one form, linear in the rank, no tuning.
+**Expected.** (1) Said in characters 1,500-6,000: 55, since 2018 40; said nowhere in 30,000: 45, since 2018 0. (2) 1.75 against 1.66: inside the noise, so not worth the peers' table.
