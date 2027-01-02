@@ -15,6 +15,9 @@ Researcher "company". Simple English, newest cycle last. All numbers are gross, 
 9. **Away from the report date the figures say little** in 2012-23. Value is nothing, asset growth nothing. Four slow ones together have 1.3, in a few good years.
 10. Foreseeing the next cash flow from the accounts works for the accounts, not for the price.
 
+11. **It is cash, not the page** (round 2): six other lines of the late pages together have 0.63 at the close, less than gross profit and operating income from the front page (0.91). None of them is read slowly the way cash is.
+12. Read from the table of release lines the cash alphas are a little better and pass both look-ahead checks: #476 takes the place of #207 (closing auction, 2.97, net 1.45 at $1M, 1.58 before costs in 2020-23).
+
 ## Cycle 1: level, change, surprise or freshness?
 
 **Question.** The same four profit lines (gross profit, operating income, net income, operating cash flow) in four forms. Which one forecasts?
@@ -326,3 +329,38 @@ Gross Sharpe, in brackets net at $1M in the auction. All eight passed both look-
 | fresh only from a release | open | #361 | 3.57 (1.15) | #483 | 3.84 (1.27) | 2.78, 3.00 | 2.20, 2.35 |
 
 One reading in seven more, and every number a little better before costs over all years. #476 takes the place of #207.
+
+### Cycle 8, the look (own study, before any lab test)
+
+Bps on the first session per unit of position, t by days; nothing in the plan was changed after it. For comparison, cash in the same measure: 22 at the close, 58 at the open.
+
+| | Line | Events a year | Close | 2018-23 | 2020-23 | Open | 2018-23 | 2020-23 |
+|---|---|---|---|---|---|---|---|---|
+| a | deferred revenue | 2,621 | 1.4 (0.7) | 1.1 | 3.3 | 3.9 (1.2) | 4.1 | 2.8 |
+| b | backlog | 90 | 11.2 (1.1) | 28.2 (1.9) | 19.4 | 5.4 (0.3) | 6.7 | 10.4 |
+| c | segments that grew | 1,774 | 1.4 (0.7) | 1.4 | 3.0 | -0.9 (-0.3) | -1.6 | 2.8 |
+| d | fewer shares | 2,180 | 1.0 (0.5) | 1.5 | 2.3 | 1.2 (0.4) | 1.3 | 3.8 |
+| e | smaller adjustments | 683 | 2.0 (0.6) | -0.7 | -3.7 | **19.0 (3.0)** | 21.2 (2.6) | 19.2 (2.0) |
+| f | fewer bad loans (banks) | 393 | 4.6 (1.4) | 4.3 | 8.1 | 2.1 (0.3) | 6.0 | 1.6 |
+| g | acquisitions, stock pay, buybacks | 7,987 | 3.8 (3.8) | 2.4 | 1.0 | 6.5 (4.2) | 7.8 (3.4) | 4.4 |
+| | control: gross profit | 4,783 | 5.0 (2.9) | 4.2 | 3.6 | 2.2 (0.9) | -1.1 | -3.3 |
+| | control: operating income | 6,066 | 5.5 (3.4) | -1.4 | -6.4 | 15.5 (6.8) | 12.7 (3.6) | 3.5 |
+
+**It is cash, not the page.** At the close no late line is better than the front-page controls. None is near cash. Backlog can't be judged: 90 events a year.
+
+One line stands out at the open, the adjustments (e). It is one of 18 numbers, and I had planned for the close, so t 3.0 is about what the best of 18 may be by luck once in twenty times. A fair test: the same number in releases that my strict check left out (it wants last year's release to have the same line), now checked by the net income on file. Those events I have not seen. Expected if real: about 20 bps at the open; if luck: 0.
+
+**The lab** (closing auction):
+
+| Test | What | Sharpe | t | 2012-17 | 2018-23 | 2020-23 | Turnover | $1M, best half-life |
+|---|---|---|---|---|---|---|---|---|
+| 489 | a to f together | 0.63 | 2.1 | 0.37 | 0.85 | 0.83 | 16% | 0.21 |
+| 490 | control: gross profit and operating income | 0.91 | 3.1 | 1.30 | 0.69 | 0.92 | 16% | 0.29 |
+
+The luck bar stands at 0.88. My line was "below 0.5 or no better than the control": it is above 0.5, but below the control and below the bar, so **the family has failed**. In 2018-23 alone it is a little ahead of the control (0.85 against 0.69), which is no difference with these errors. (#489 had no look-ahead check, being below the bar.)
+
+**The adjustments on events I had not seen** (285 a year): 11.3 bps at the open (t 1.1), 32 in 2012-17 and -1.8 in 2018-23. Expected were 20 if real. All events with the second check: 11.0 (t 1.6). Not confirmed: dropped.
+
+**What the test can't say.** My strict check finds 90 backlogs, about 400 banks' and 700 adjustments' events a year; for these an effect of 10 bps would not have been seen for certain, one like that of cash at the open (58) would, but for backlog. The table of texts has only the first exhibit, and many banks put their tables in the second.
+
+Looks of this round: 9 lines at 2 auctions (18), 6 for the adjustments, 2 lab tests, and 8 tests of cash that repeat old ones.
