@@ -223,6 +223,12 @@ def test_what_a_panel_file_gives_is_kept_and_equal(made, tmp_path, monkeypatch):
     again = factors.model(Ctx(q, fund=c._fund, snapshot=c._snapshot), "core")
     np.testing.assert_array_equal(again.day_resid, first.day_resid)
     assert isinstance(again.day_resid.base, np.memmap) and not again.day_resid.flags.writeable
+    monkeypatch.undo()
+    monkeypatch.setattr(figures, "research_dir", lambda: tmp_path)
+    files = {f.name for f in tmp_path.rglob("*.npy")}  # a variant writes nothing
+    factors.model(again.ctx, ["beta", "size"]).residual(5), again.specific_risk(20)
+    factors.pca(again.ctx, k=3, window=100).residual(5)
+    assert {f.name for f in tmp_path.rglob("*.npy")} == files
 
 
 # --------------------------------------------------------------------------- figures

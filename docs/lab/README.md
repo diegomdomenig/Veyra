@@ -254,7 +254,7 @@ def distance(p, ctx):
 - **Time.** Exposures and everything without `day_` in its name are for the decision of row *t*, in both kinds: no shift. They use whole days through *t*-1. Names with `day_` need `ops.delay(x, 1)`. An exposure of your own must be known at the decision, too: the usual rules.
 - Before 09:25 only some stocks have traded. They say what the factors did; a stock without a trade has 0 for today's part.
 - Exposures from filings count by the close of *t*-1. For an idea about a report itself take `ctx.fund` or `figures`.
-- Named sets, named exposures and `pca` are on the disk: no waiting. A model with an exposure of your own takes about 3 seconds and 0.2 GB: when several alphas of a file use it, keep it with `ctx.get("model", lambda: factors.model(...))`, without `at` in mind: each auction has its own.
+- The named sets, the named exposures and `factors.pca(ctx)` as they stand are on the disk: no waiting. Any other model takes about 3 seconds (`pca` 8) and 0.2 to 0.4 GB: when several alphas of a file use it, keep it with `ctx.get("model", lambda: factors.model(...))`, without `at` in mind: each auction has its own.
 - Residuals also exist for stocks outside the universe on that day, so a stock that joins has a past. Models start with the panel's second year (2009).
 
 ### Company figures: `figures`

@@ -35,15 +35,14 @@ industry and one per exposure. Small and unknown industries (under ``SMALL`` sto
 Stocks outside the universe that day take no part in it, but get a residual from the same factor
 returns: one that joins the universe has a past.
 
-**On disk.** Named exposures, named sets and PCA on returns are computed once per panel and kept under
-``research/.../factors``, in files all workers map. Whatever has an exposure of its own stays in
-memory with the caller: keep the model with ``ctx.get("name", lambda: factors.model(...))`` when several
+**On disk.** The named exposures, the sets of ``SETS`` and ``pca(ctx)`` as they stand are computed once
+per panel and kept under ``research/.../factors``, in files all workers map. Any other model stays in
+memory with the caller (hundreds of variants of half a GB each would fill the disk): keep the model with ``ctx.get("name", lambda: factors.model(...))`` when several
 alphas of a file use it.
 """
 
 from __future__ import annotations
 
-import hashlib
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from functools import partial
@@ -63,6 +62,7 @@ CLIP = 3.0  # exposures end at this many standard deviations
 FEW = 0.05  # share of the universe that must have a value of an exposure
 SMALL = 5  # stocks an industry needs on a day for a factor of its own
 START = 252  # first session of a model: nothing has a history before
+KEPT = ("loadings", "day", "now_close", "now_open", "risk63")  # parts of a named model on the disk
 BLOCK = 128  # sessions handled at a time, to bound memory
 GROUPS = 1000  # codes of industries are below this
 LIMIT = 0.5  # returns beyond it count as this much when factor returns are estimated
@@ -511,7 +511,7 @@ class Model:
     def _keep(self, name: str, make: Callable, parts: int = 0, at: bool = False):
         """Arrays of this model: on disk for a named one, else held by this object."""
         name = f"{name}_{self.ctx.at}" if at else name
-        if self.key:
+        if self.key and name in KEPT:
             return _kept(self.ctx, f"{self.key}_{name}", make, parts)
         held = self.__dict__.setdefault("_held", {})
         if name not in held:
@@ -697,14 +697,12 @@ def model(ctx, exposures: str | Sequence[str] = "barra", own: Mapping[str, np.nd
     X = [exposure(ctx, n) for n in names] + [_read_only(_in_universe(ctx, x)) for x in own.values()]
     if isinstance(industry, str):
         group = _industry(ctx, industry)
-        plain = f"{'-'.join(names) or 'only'}_{industry}_{weights}"
     else:
-        group, plain = np.asarray(industry).astype(np.int16), ""
+        group = np.asarray(industry).astype(np.int16)
         if group.max() >= GROUPS:
             raise ValueError(f"codes of industries must be below {GROUPS}")
-    key = None
-    if plain and not own and day is None:
-        key = "m_" + (plain if len(plain) < 60 else hashlib.blake2b(plain.encode(), digest_size=8).hexdigest())
+    named = next((k for k, s in SETS.items() if isinstance(industry, str) and s == (tuple(names), industry)), None)
+    key = f"m_{named}" if named and not own and day is None and weights == "sqrtcap" else None
     return Model(ctx, key, (*names, *own), X, group, _weights(ctx, weights), day=day, now=now)
 
 
@@ -721,7 +719,7 @@ def pca(ctx, k: int = 15, window: int = 252, every: int = 21, day: np.ndarray | 
     ``day``, ``now``: another daily series instead of the return (see ``model``), for example the
     residuals of another model: ``pca(ctx, 5, day=m.day_resid, now=m.resid_now)``."""
     p = ctx.p
-    key = None if day is not None else f"pca{k}_{window}_{every}"
+    key = "pca" if day is None and (k, window, every) == (15, 252, 21) else None
     y = p.ret if day is None else day
 
     def find():
@@ -966,7 +964,7 @@ def build(ctx) -> None:
     for name in SETS:
         for at in ("close", "open"):
             m = model(ctx.view(at), name)
-            m._day(), m._now()
+            m._day(), m._now(), m.specific_risk()
     for at in ("close", "open"):
         m = pca(ctx.view(at))
-        m._day(), m._now()
+        m._day(), m._now(), m.specific_risk()
