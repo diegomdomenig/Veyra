@@ -389,3 +389,82 @@ About 1,660 cells of event tables and own books over all cycles (376 in cycle 0 
 1. Read the outlook as numbers from the release itself (range now against the range of the last release, for the same year). It gives the size of the raise, needs no news vendor, and says whether "repeated" after a beaten quarter is a hidden cut. Expected: size adds to the first raise; repeated after a beat is the worst.
 2. Does the raise of one company speak for its peers that have not reported, and does a repeat count more when the peers raise? Peers by words or industry, first raises of the last 21 sessions.
 3. What is rewritten in the risk factors: new paragraphs found one by one (customer, debt, cash, court), and the same quarter of last year as the yardstick instead of the last report.
+
+---
+
+# Round 2
+
+**Disclosure.** In round 1 I printed the first 9 KB or so of `docs/alpha_research/daily1/book.md` by mistake, a file on the closed list (content 2012-2023 only). The coordinator knows; I do not build towards that book. A search over `docs/` also showed me one line each of `PROJECT_CONTEXT.md` and `audit_2026-12-23.md`; nothing about 2024 or later.
+
+## Cycle 12: the simple version of the mean
+
+Good words added nothing in my own copy, so the mean is registered with three parts: promise, unchanged report, buyback headline, equal weights as before. **Expected:** 2.1 at the close (net 1.6), 2.6 at the open. This is a simplification after the fact, not a new test.
+
+**Seen.** #484 close 2.12 (t 7.1; 2.42/2.02; 2020-23 2.05; turnover 5%; net 1.54 at half-life 0; 2.35 after styles; liquid third 1.02; every year positive), #485 open 2.51 (t 8.3; 2.82/2.40; 2020-23 2.39; net 0.53, from 09:35-10:00 0.73). As expected, and as good as #461 with one part less. **Use #484 instead of #461.**
+
+## Cycle 13: the outlook as numbers, read from the release
+
+**What can be read (no returns looked at).** The table of release lines is no help: of about 60,000 "guidance" lines a year most are phone numbers, people and results of the quarter; 1,000 to 1,500 releases a year have a line on profit per share there and the headings settle under a tenth. The running text is better: a pattern for ranges ("$a to $b", with unit, loss, brackets), the metric named last before it, the period named last before it (quarter or year), adjusted or GAAP, and whether the text calls it the earlier range (`words/gn.py`, 20 seconds a year). 4,400 to 5,100 of about 10,800 releases a year have a range; 1,100 to 2,100 one for the year's profit per share, 1,200 to 2,200 for the year's sales.
+- **By hand**, 54 windows in three years: numbers right in all but two or three, metric in about nine of ten, period wrong in eight of the first 40 (mostly "third quarter of 2018" read as the year; repaired, then one or two of 14).
+- **By machine**, the better check: where a release itself names the earlier range (5,753 cases), it is exactly the one I read in the release before in 87% for profit, 86% for sales, 94% for EBITDA. A mistake in either reading breaks this.
+- Matched with the last release (same metric, same kind, same fiscal year, within 35%): about 2,200 releases a year, 46% up, 32% the same to the cent, 22% down. Median raise 4 to 5% of the year's profit, 2% of its sales. 34% of those up say "raised" in the first lines and 7% of the same; of those that say "repeated" nearly all are the same. So numbers find about twice as many raises as words, and quiet ones above all.
+
+**Expected, before the look** (bp in days 22-63, close).
+1. Up 45, same -25, down 0. Raised in numbers but not in words 30 (a quiet raise is a smaller one); raised in both 70.
+2. **Size**: up by less than 2% / 2 to 6% / more than 6% of the year's profit: 25 / 45 / 80. Wrong if flat.
+3. **Hidden cut**: the year's range is the same though the quarter beat the estimate, so the rest of the year was cut by as much: -50; the same without a beat -10. And in general, the change of the year less the beat of the quarter ("the rest of the year") orders the returns better than the change of the year alone.
+4. First raise in numbers against a raise again: 65 against 20, as for the words.
+
+**Seen** (own, close, 41 event rows x 5; bp in days 22-63 (t), then 12-17 / 18-23 / 2020-23):
+
+| Event | a year | 22-63 | halves | expected |
+|---|---|---|---|---|
+| numbers up / same / down | 834 / 558 / 401 | 57 (4.0) / -39 (-2.5) / -29 (-1.4) | 99/23/34; -40/-37/-76; -29/-28/-36 | 45 / -25 / 0 |
+| up and raised in words | 293 | 69 (3.2) | 96/50/83 | 70 |
+| up, **not in words** | 541 | 51 (2.9) | 101/**8/4** | 30 |
+| raised in words, no numbers read | 202 | 46 (2.1) | 75/25/51 | |
+| same and repeated in words / silent about it | 178 / 338 | -70 (-2.4) / -30 (-1.5) | -21/-120/-213; -63/6/5 | |
+| profit up under 2% / 2-6% / over 6% | 183/180/252 | 26 / 42 / 57 (1.2, 1.8, 2.6) | 18-23: 2/0/30 | 25/45/80 |
+| sales up under 1% / 1-3% / over 3% | 114/132/121 | 83 / 122 / 44 | | |
+| same range, **quarter beat** / no beat | 214 / 114 | -29 (-1.8) / **-84 (-2.9)** | | -50 / -10 |
+| rest of the year over price, fifths 1 to 5 | 230 each | 7 / 8 / -9 / 5 / 19 | | in order |
+| change of the year over price, fifths 1, 3, 4, 5 | 250 each | -2 / -23 / 46 / 46 | | |
+| up after an up / after none or other | 392 / 443 | 56 (2.8) / 58 (3.2) | 107/19; 93/28 | 20 / 65 |
+
+**Meaning.** (1) Numbers confirm the raise and the repeat by a second, independent reading, so the finding is about outlooks and not about a turn of phrase. (2) **Size**: the order is as expected for profit but flat within its error, and there is none for sales. A raise is a yes or no. (3) **The hidden cut is wrong**: the same range after a beat is no worse, if anything better than after none, and what the change implies for the rest of the year orders nothing. (4) The surprise: since 2018 a raise that the company does not put into its first lines gives 8 bp, and one that it does 50; and a repeat that is not said gives 6, a said one -120. **It is what the company chooses to say, more than what the numbers do.** (5) "First against again" does not hold in numbers (58 and 56). So either the first *mention* is the news, or the first-raise result of cycle 8 was partly luck. This must be cut open.
+
+## Cycle 14: is it the first raise or the first time it is said?
+
+**Expected, before the look.** Raised in words for the first time, though the numbers had gone up last time already: 70. Raised in words again, numbers up again: 25. If instead the first one is weak (under 40) where the numbers were up before, the turn is what counts and numbers are too noisy. Books: numbers up less same, to the next release 1.1 (1.5/0.8), worse than words (1.64); numbers only where words say nothing 0.6; mean of words and numbers 1.7, no real gain. If so numbers are closed as an alpha and stay as a proof.
+
+**Seen** (own, close, 11 event rows, 12 books).
+
+| Event, bp in days 22-63 | a year | | 12-17 / 18-23 / 20-23 |
+|---|---|---|---|
+| first raise in words | 343 | 85 (4.3) | 99/74/117 |
+| - numbers had gone up last time already | 61 | 64 (1.5) | 104/32/102 |
+| - numbers had not | 84 | **119 (3.3)** | 110/126/170 |
+| again in words, numbers up | 124 | 46 (1.8) | 94/16/12 |
+| numbers up, words silent, last time said | 64 | 14 (0.3) | 159/-79/-26 |
+| numbers up, words silent, last time not said | 477 | 55 (3.2) | 94/21/9 |
+| repeated in words, numbers up last / not | 60 / 112 | -56 / -65 | 25/-146; -34/-103 |
+
+| Book, until the next release | Gross | 12-17 / 18-23 / 20-23 | After the words: all, 18-23 |
+|---|---|---|---|
+| words (#452) | 1.66 | 1.65/1.70/2.02 | |
+| numbers: up less same | 1.43 | **2.14/0.95**/1.06 | 0.84, 0.30 |
+| numbers: first up less same | 1.35 | 1.97/0.92/1.04 | 0.81, 0.33 |
+| numbers only where words are silent | 1.09 | 1.83/0.55/0.42 | 0.85, 0.30 |
+| words + numbers | 1.80 | 2.39/1.42/1.56 | 0.93, 0.41 |
+| words with which the numbers agree | 1.57 | 1.66/1.54/1.91 | 0.01 |
+| change of profit / of sales outlook, by size | 0.83 / 0.75 | 1.04/0.67; 1.17/0.43 | 0.46 / 0.39 |
+
+**Meaning.** The turn is real where both readings can be had: a first raise in words that is also a turn in the numbers pays 119 bp, in both halves, with t 3.3 on 84 a year. Said again or up again pays less, above all since 2018. Where the words are silent, the numbers were worth 1.83 until 2017 and 0.55 since: programs that read numbers came, and what is left sits in what the company puts in front. My expected 1.1 for numbers was too low, 1.7 for both about right (1.80), but since 2018 both together are worse than the words alone (1.42 against 1.70). Size makes it worse, not better. **Numbers are closed as an alpha: they prove the words and add nothing lately.** Not sent to the lab (reading the ranges takes 4 to 5 minutes, over its limit of 180 seconds).
+
+# Peers' words
+
+## Cycle 15: does one company's first raise speak for those that have not reported yet?
+
+**Question.** A company turns because its customers do, and its peers sell to the same ones. Peers: the 20 nearest 10-K texts, and the form of the researcher of peers (#395: nearness times how much larger the peer is). What the peers' *prices* did is his; I ask what their *words* add to it.
+**Expected, before the look.** He found that everything else a group says is in the peers' prices already, so I start sceptical. Mean of the peers' states (first raise less repeated, to their next release): 0.7 gross, 0.4 after #395 and #232. Only fresh words (21 sessions) for followers that have not reported for 42 sessions: 0.6; for followers that just did: 0. Random companies of the same two-digit industry: 0.2. **Wrong if** random does as well, or nothing is left after #395.
+**And for the own word:** a repeat while many peers raise -90 in days 22-63, while few do -40; a raise among raising peers 60, alone 100 (nobody else says it).

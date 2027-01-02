@@ -4,7 +4,19 @@ Newest cycle last. Gross, neutral to industry, beta, volatility and size, close 
 
 ## What I believe now
 
-(filled in at the end of each cycle)
+**1. Hedge funds know something, other institutions don't.** The same arithmetic on every list, each from the day it is public: net change of weight 1.13 for hedge funds, 0.15 for all others together (own scorer). Three ways to count it in the lab: shares added #473 1.18, weight of what was bought #486 1.15, net change of weight #487 1.22. About 5% turnover.
+
+**2. It is knowledge about the company's numbers.** 3% of the days (releases) give 31% of the gain, ten times as much per day as the others. On the release day 31 bp lie between the best and the worst third of the opinions, 36 since 2020. Nothing creeps in before the day. Against it speaks cycle 1: the trades hedge funds were forced to do by money coming in were as good as the chosen ones in 2018-23 (1.10), so part of it may be the kind of company they own.
+
+**3. Opinions of different people add up.** Hedge funds, the short share of the volume (126 days) and, with a minus, what all other institutions took up: each works with the others held constant. Mean of five slow lines **#488: 1.93** (2.02 / 1.96; 2020-23 2.15; after styles 1.83; both sides; no losing year; net at $1M 1.28). It is 2.5% a year on a gross of 1, chosen after seeing its parts: an upper limit.
+
+**4. What the other institutions take up is worth less than they think**, above all where the company itself issued nothing (1.08). A part of the sellers, those who are right, report to nobody.
+
+**5. News does not overturn an opinion** (weak evidence): after good news stocks that hedge funds left fall again; after bad news only they go on falling.
+
+**6. Reports of single people are taken up in one day, mostly in the opening price**: insider purchases +103 bp on the day, 70-80% of it before one can trade. Real, and not payable (#470: 3.35 at the open, 146% turnover, far below zero at $1M).
+
+**7. Nothing in:** forced trades of funds (they are not undone), skill of single filers (does not last), private investors over half a year, insider trades as a slow score, the level of short interest, timing the opinions to the expected release day, activists (too few).
 
 ## Cycle 1: do they trade because they want to, or because they must?
 
@@ -247,3 +259,154 @@ One file to the lab for the record, at the open, day of the news only: buys, fir
 
 And two event books left over from cycle 7, by own scorer only: first 13D of a **known activist**, held 21 and 63 sessions (bought, expected 0.5 to 0.7); other first 13Ds as the control. (Most rows of cycle 7 that fall for three months, 13D of others, proxy fights, offers for own shares, 13G after 13D, are stocks under a takeover: their price stands still while the market rises. That is no signal.)
 
+**Results** (own scorer, 10 scores and 4 event books; then 5 means of ranks).
+
+| | 2012-23 | 12-17 / 18-23 | 2020-23 | 09-11 | Low / mid / high liquidity | Net, all / 2020-23 |
+|---|---|---|---|---|---|---|
+| number of new positions of 1% | 1.08 | 0.57 / 1.47 | 1.66 | 0.15 | 0.02 / 0.37 / 0.92 | 0.54 / 1.17 |
+| **weight of new positions** | **1.18** | 0.74 / 1.52 | 1.77 | 0.46 | -0.16 / **1.02** / 0.89 | 0.66 / 1.30 |
+| weight of new and raised ("bought") | 1.15 | 0.71 / 1.50 | 1.73 | 0.34 | -0.16 / 1.13 / 0.92 | 0.71 / 1.33 |
+| raised only | 1.17 | 0.91 / 1.38 | 1.53 | 0.21 | 0.07 / 0.78 / 0.90 | 0.71 / 1.12 |
+| sold | 0.36 | 0.32 / 0.40 | 0.53 | -0.16 | | |
+| **bought less sold ("net")** | 1.13 | 0.49 / **1.63** | **2.05** | 0.56 | | 0.29 / 1.28 |
+| control: others, weight of new | 0.58 | 0.59 / 0.58 | 0.93 | 0.53 | | |
+| bought + net | 1.53 | 0.79 / 2.15 | 2.57 | 0.63 | 0.18 / 1.13 / 0.99 | 0.83 / 1.89 |
+| bought + net + short share + others, sold | 1.75 | 1.69 / 1.87 | 2.16 | 1.59 | 1.45 / 0.54 / 1.10 | 1.07 / 1.60 |
+| **the same + shares HF added** | **1.88** | 1.91 / 1.94 | **2.19** | 1.63 | 1.38 / 0.68 / 1.13 | 1.16 / 1.58 |
+| 13D by a known activist, held 21 / 63 | 0.67 / 0.37 | 0.58 / 0.77 (21) | 0.57 / 0.02 | -0.10 | | 0.43 (21) |
+| control: 13D by others, held 21 / 63 | -0.39 / -0.85 | | | | | |
+
+**What it means.** (1) is right, and the middle third of liquidity is repaired (0.37 to 1.02): there the number was simply too coarse. The smallest third gives nothing by hedge funds' weights; there the short share and the others work. (2) no gain. (3) is **wrong, and it is the surprise**: the net of all changes of weight is as good, 2.05 since 2020, and hardly related to what was bought (correlation 0.17). Two different things are in it: *bought* says "hedge funds are busy here" together with "they want more"; *net* says only "more or less". (5) The control is at half. I can't explain why the sum of weights bought is more than attention when the sum sold, which is as much attention, gives a third of it.
+
+Activists: some truth in it (the month after), too few events for a book of its own.
+
+**To the lab:** bought, net and the mean of five. The five parts overlap on purpose (three of them read the same lists), each was good alone, and the mean is chosen after seeing them: an upper limit.
+
+| Test (close) | Gross | 12-17 / 18-23 | 2020-23 | After styles | Long / short | Low / mid / high | Turnover | Net 5 bps / $1M |
+|---|---|---|---|---|---|---|---|---|
+| #486 bought | 1.15 | 0.72 / 1.48 | 1.71 | 1.03 | 0.97 / 1.23 | -0.14 / 1.06 / 0.93 | 5% | 0.69 / 0.76 |
+| **#487 net** | **1.22** | 0.71 / 1.62 | 1.89 | **1.40** | 0.90 / 0.59 | 0.74 / 0.65 / 0.58 | 5% | 0.81 / 0.95 (half-life 60) |
+| **#488 mean of five** | **1.93** | 2.02 / 1.96 | **2.15** | **1.83** | 1.84 / 1.65 | 1.40 / 0.70 / 1.18 | 6% | **1.19 / 1.28** |
+
+No losing year (2013 0.3, 2015 0.5, 2018 0.4, 2020 0.6).
+
+## Cycle 10: is it knowledge, and is it hedge funds?
+
+**Question 1, whose.** The net of all changes of weight was never computed for the other kinds of advisers. If it works for them too, it is something about changing holdings (a slow momentum), not about hedge funds. **Expected** 0.3 or less for each.
+**Question 2, why.** Two reasons for a price to follow: they *know* something about the company, then the gain must come when the company speaks, on the days of its next releases; or they and their followers *go on buying*, then it comes evenly over all days. **Expected:** knowledge: per day 3 times as much or more on release days; the same for the short share. For what the others add (money that came in): evenly.
+**Question 3, how long is it good.** One, five, 21 and 42 sessions later. Expected: slow decay, 80% left after 21.
+**Wrong if** the gain on release days is no larger than on others: then the word "opinion" in this notebook is a story only.
+
+**Results** (own scorer; 12 scores, 12 splits by day).
+
+| Net change of weight, by whom | 2012-23 | 12-17 / 18-23 | 2020-23 | 09-11 |
+|---|---|---|---|---|
+| hedge funds | **1.13** | 0.49 / 1.63 | 2.05 | 0.56 |
+| of them lists of up to 50 stocks / longer | 0.93 / 0.96 | 0.12 / 1.55, 1.21 / 0.77 | 1.90 / 1.01 | -0.21 / 0.51 |
+| advisers of mutual funds | 0.16 | 0.01 / 0.27 | 0.02 | -1.49 |
+| other advisers | -0.25 | -0.23 / -0.26 | -0.23 | -0.95 |
+| no adviser matched (banks, insurers) | 0.35 | 0.28 / 0.41 | 0.51 | -0.61 |
+| all but hedge funds | 0.15 | 0.16 / 0.15 | 0.30 | -1.10 |
+| all but hedge funds, lists of up to 50 stocks | 0.34 | 0.04 / 0.58 | 0.75 | -0.40 |
+
+| Gain per day on 100% of the position, bp | Release days (that row and the next) | Other days | Share of time / of P&L |
+|---|---|---|---|
+| mean of five, 2012-23 | 8.9 (t 5.3) | 0.70 (t 5.0) | 3% / 31% |
+| mean of five, 2018-23 | 9.9 (t 3.7) | 0.90 (t 3.8) | 3% / 28% |
+| bought by hedge funds | 7.8 | 0.63 | 3% / 30% |
+| net of hedge funds | 3.3 | 0.35 | 3% / 25% |
+| added by hedge funds | ratio 11 | | 28% |
+| short share of 126 days, sold | ratio 21 (2018-23: 11) | | 43% (28%) |
+| added by the others, sold | ratio 16 | | 37% |
+
+Mean of five used later: 1 session 1.79, 5 sessions 1.51, 21 sessions 1.42, 42 sessions 1.04 (2020-23: 2.13, 1.91, 2.03, 1.51).
+
+**What it means.** *Whose:* as expected, it is hedge funds; the same arithmetic on everybody else gives 0.15. *Why:* the gain per day is ten times as large when the company speaks, where I had asked for three. A price moves more on such days, two to four times by size, so a mere premium for risk would not give ten. But two thirds of the gain still come on the other days. **Wrong about the others' side:** I expected an even gain (money that came in) and it also comes on release days. So what the others took up was worth less than they thought; it is not only their buying that stops. *How long:* as expected from day 5 to 21 (a loss of 6%), faster than expected in the first week (the two sessions of cycle 2), and after two months a good half is left: no hurry to trade, good for the cost.
+
+## Cycle 11: the day on which it is paid
+
+**Question.** A third of the gain is made on 3% of the days. (a) Can one hold more of it just then? The day is known roughly: last year's release plus 364 days. (b) What when the company *contradicts* the opinion: good numbers for a stock that hedge funds left and short sellers sold? Those who were wrong must act, and slowly. (c) Is the release move only ours, or is it the eve trade of the notebook "release" (#223, short share) once more?
+**Expected.** (a) In the release move, 30 bp between best and worst third of the opinions; the book held only around the expected day 0.9 at the close and below its costs; the steady book with four times the position around the expected day: gross +0.2, net no better. (b) After a move against the opinion it goes on, 20 bp more in 20 sessions than after a move with it; stronger for hated stocks with good news (buying back) than for loved ones with bad. (c) The hedge funds' part by itself gives 15 bp and more in the release, short share held constant.
+**Wrong if** (b) moves with the opinion go on more: then the opinion still holds and it is the plain drift.
+
+**Results** (own scorer and own study: 98,689 releases 2012-23, own move = without market, industry, beta, volatility, size; 3 ways to time the book, 3 tilts, 4 opinions by 3 reactions).
+
+| Own move on the release day, bp, by third of the opinion the evening before | Worst | Middle | Best | Best - worst 2012-23 / 18-23 / 20-23 |
+|---|---|---|---|---|
+| mean of five | -17 (t -3.9) | -3 | +14 (t 3.2) | **31 / 34 / 36** |
+| hedge funds' three parts | -13 | -2 | +9 | 22 / 28 / **31** |
+| short share of 126 days, sold | -21 | -1 | +17 | 38 / 22 / 13 |
+| what the others added | +5 | +1 | -11 | 15 / 19 / 24 |
+| hedge funds' parts within the worst / middle / best third of the short share | | | | 23 / 20 / 13 |
+
+| Book (close) | Gross | 12-17 / 18-23 | 2020-23 | Turnover | Net, flat costs |
+|---|---|---|---|---|---|
+| mean of five, held steadily | 1.88 | 1.91 / 1.94 | 2.19 | 6% | 1.16 |
+| held only 3 sessions before to 1 after the expected day | 0.47 | 1.14 / -0.07 | 0.72 | 68% | -0.55 |
+| held only 1 before to 1 after | 0.33 | 0.78 / -0.01 | 0.84 | 100% | -0.70 |
+| control: 35 sessions before | 0.07 | -0.32 / 0.41 | 0.67 | 71% | -0.66 |
+| steady, 2 / 4 / 8 times as much in the window | 1.94 / 1.90 / 1.69 | | 2.28 / 2.32 / 2.23 | 9 / 15 / 23% | 1.07 / 0.82 / 0.52 |
+
+**What it means.** (a) The 31 bp are there, as expected, but the book timed by the calendar of last year is **half of what I expected** and nothing since 2018: only 56% of the releases fall into the five sessions. Holding steadily is the cheap way to own the release day. (c) As expected, hedge funds know something of their own; and it changed hands: since 2020 the release pays for their opinion, hardly any more for that of the short sellers.
+(b) **Wrong, the other way round.** Good news do not beat an opinion. After good news, stocks with a good opinion go on by +7 in days 6 to 20 and those with a bad one fall by 5 (since 2020: -2 and -40, t -3.2); after bad news those with a bad opinion go on falling (-22, t -2.9; since 2020 -33, t -2.2) and the others stop (-1). So the opinion outlasts the news: a good number of a stock that hedge funds left is a chance to sell, and the drift after bad news is a matter of the worst third only. 81 cells were looked at for each period, two or three with t of 3 are not proof; but it is the same sign in days 6 to 20 for all three reactions. **For the notebooks company and release: slow opinions as a filter for what is held after the first day.**
+
+## Cycle 12: what the others took up, did the company or other holders sell it?
+
+(Question written while the last part of cycle 11 was running.) The others' added shares over shares outstanding (sold, 0.69) can come from two sellers: the company (an issue, stock pay, an acquisition) or a holder outside the lists (founders, private investors) and hedge funds. **Expected:** companies that issued shares in the last quarter, sold: 0.5; half a year and a year 0.5; what the others added with the issue held constant: 0.4; only among stocks without an issue: 0.3; the mean of five no better with the issue in it. **Wrong if** the issue explains all: then the line belongs to the company's own acts and not to holders.
+
+**End of cycle 11: why the calendar fails** (gain of the steady mean of five per day on 100% held, bp, 2012-17 / 2018-23): release inside the expected window 13 / 16, release outside it **19 / 21**, window day without a release -0.4 / 0.8, all the rest 0.55 / 0.94. Around the true day: day 0 gives 16 (t 3.9) / 18 (t 3.6), the day after 0 / 3 (t 1.7), no other day from -5 to +5 more than 3. So nothing creeps in before, and a release on an unexpected day pays at least as much. The window holds five empty days for each full one.
+
+**Results of cycle 12** (own scorer, 8 scores and 2 mixes).
+
+| | 2012-23 | 12-17 / 18-23 | 2020-23 |
+|---|---|---|---|
+| what the others added, sold | 0.69 | 0.62 / 0.77 | 1.07 |
+| shares the company issued in 63 / 126 / 252 sessions, sold | 0.24 / 0.31 / 0.38 | 0.37 in 18-23 (252) | 0.13 / 0.34 / 0.47 |
+| **others, issue held constant** | **0.82** | 0.64 / 0.96 | 1.31 |
+| issue, others held constant | 0.12 | 0.38 / -0.03 | -0.09 |
+| **others, only stocks without an issue (below 0.5%)** | **1.08** | 0.68 / 1.39 | **1.79** |
+| others, only stocks with an issue or buyback above 1% | 0.06 | 0.11 / 0.02 | 0.17 |
+| mean of five / issue in place of the others / issue as sixth | 1.88 / 1.81 / 1.69 | | 2.19 / 1.97 / 1.95 |
+
+**What it means.** The issue explains nothing, it hides it: **the other way round from what I feared, and stronger than I expected** (0.82 and 1.08 against 0.4 and 0.3). Companies that issue or buy back are weaker than I thought (0.24 to 0.38). What counts is that shares pass from one holder to another: where the company itself does nothing, those who sell to the reporting institutions are right.
+
+## Cycle 13: then who sold to them?
+
+With no issue, what the other institutions add has three possible sellers: hedge funds, **short sellers** (each share sold short is held by a second buyer, who reports it: the lists then add up to more than the company has), or holders who report nothing (founders, private investors). **Expected:** with the issue *and* hedge funds' shares held constant 0.6; with the change of short interest (known since 2018) as well: half of what it is in 2018-23 without; the change of short interest alone, sold: 0.3. In the mean of five the cleaned line: +0.05, no more. **Wrong if** hedge funds' shares explain it all: then it is one thing counted twice, and belongs in the mean once.
+
+**Results** (own scorer, 8 scores, 2 mixes).
+
+| | 2012-23 | 12-17 / 18-23 | 2020-23 |
+|---|---|---|---|
+| others added, sold; issue constant | 0.82 | 0.64 / 0.96 | 1.31 |
+| the same, hedge funds' shares constant too | 0.53 | 0.32 / 0.69 | 1.08 |
+| hedge funds added; others and issue constant | 0.97 | 1.15 / 0.82 | 0.65 |
+| from April 2018: issue constant / and hedge funds / and change of short interest / issue and short interest only | 1.03 / 0.78 / 0.85 / 1.12 | | 1.31 / 1.08 / 1.19 / 1.42 |
+| **rise of short interest over 63 sessions, sold** (from April 2018) | **-0.93** | | **-1.37** |
+| mean of five with the cleaned line / cleaned of hedge funds too | 1.88 / 1.86 | | 2.19 / 2.19 |
+
+**What it means.** Hedge funds explain a third, about as expected; the two lines are two things, each good with the other held constant. **Short sellers explain nothing (wrong):** the two hardly move together (rank correlation 0.08). So the sellers who are right are in good part people who report nothing in these lists: founders, private investors, companies' own people. The mean of five does not care which version it gets, so nothing is sent to the lab for it.
+**The surprise is the last line:** where short interest *rose* over a quarter, prices rose. It is against the textbook, against the level (0.08 in cycle 4) and against the short share of the volume (which is right). Two dull reasons are possible: short sellers sell into rises and the rise goes on (momentum), or the numbers are late.
+
+## Cycle 14 (short): rising short interest, and prices rise?
+
+**Expected:** with the return of the last quarter and year held constant a half is left (0.5); the change over one month weaker; nothing at all where no convertible bond or merger is likely (can't be tested cleanly here). If more than 0.8 is left after momentum it is a question for the next round. Only 5.7 years, t about 2.2, and found by chance: no candidate whatever comes out.
+
+**Results** (own scorer, 8 scores, April 2018 to 2023; here bought where short interest rose).
+
+| | 2018-23 | 2020-23 | Without shorts dear to borrow |
+|---|---|---|---|
+| rise over 21 / 63 / 126 sessions | 1.13 / 0.93 / 0.51 | 1.65 / 1.37 / 0.52 | 0.72 / 0.56 / 0.14 |
+| 63, returns of 63 and 252 sessions constant / issue too / level too | 0.74 / 0.74 / 0.81 | 1.10 / 1.07 / 1.13 | 0.39 / 0.38 / 0.46 |
+| 63, used 21 sessions later | 0.26 | 0.42 | 0.04 |
+| level of short interest, rise constant | -0.18 | -0.09 | |
+
+**What it means.** More is left than I expected (0.74), and the change over a month is stronger, not weaker; it is gone after a month. But 2019 loses, the two best years are 2021 and 2022, a third to a half hangs on stocks that are dear to borrow, and net of flat costs it is about zero. An open question, no candidate. Likeliest reading: the crowd of short sellers is late and sells into a rise, while the daily share of short sales (right, slow) is mostly something else, the sales of market makers to buyers.
+
+## With the slow alphas of other areas
+
+Daily gain of #488 against #240 (company), #314 (peers), #305 (resid), #348 (factor): correlation -0.06, 0.06, 0.23, -0.11. Equal-risk mix of the four 3.33 gross (18-23 3.11), with #488 3.75 (3.52); largest loss from 1.03 to 0.73 years of volatility. All five were picked as the best of their areas on these same years, so the level is too high; that they are unrelated is the part to believe.
+
+## The whole family, for the luck bar
+
+26 entries in the lab: 5 stopped on my mistake (#432-436), 10 void for look-ahead or rounding and repaired (#437-441, #463, #464, #466, #468, #469), 11 valid (#465, #467, #470-475, #486-488; all that I rely on pass the look-ahead check). Besides: about 160 scores with my own scorer and about 15 event tables, all in this notebook. The years 2009-11 were new when I began, but I saw them beside every result from the first cycle on.

@@ -309,3 +309,20 @@ So #207 with the table will not give exactly the same numbers: one in six readin
 **Wrong if** the mean of a to f is below 0.5 or no better than the front-page controls: then it is cash, not the page.
 
 **Luck.** Seven lines and two controls, each in one form; I will look at each first with my own event table, which counts as nine looks.
+
+## Step 3: the cash alphas again with the table
+
+Gross Sharpe, in brackets net at $1M in the auction. All eight passed both look-ahead checks, on real and on made-up data (the made-up companies have no releases, so that one says little about the reader; the real one does).
+
+| Alpha | Auction | Old test | Old | New test | New | 2018-23 old, new | 2020-23 old, new |
+|---|---|---|---|---|---|---|---|
+| three readings | close | #355 (=#207) | 2.86 (1.35) | **#476** | 2.97 (1.45) | 2.09, 2.18 | 1.53, 1.58 |
+| three readings | open | #357 | 5.32 (0.60) | #477 | 5.47 (0.78) | 4.44, 4.58 | 3.42, 3.56 |
+| sharp | close | #360 | 3.46 (1.07) | #478 | 3.61 (1.21) | 2.56, 2.69 | 1.81, 1.90 |
+| sharp | open | #363 | 5.85 (-0.82) | #479 | 6.00 (-0.63) | 5.00, 5.16 | 3.95, 4.12 |
+| surprise alone | close | #356 | 2.50 (1.07) | #480 | 2.57 (1.14) | 1.58, 1.60 | 1.31, 1.30 |
+| surprise alone | open | #358 | 5.01 (0.55) | #481 | 5.18 (0.76) | 3.96, 4.11 | 2.99, 3.10 |
+| fresh only from a release | close | #359 | 1.48 (0.82) | #482 | 1.56 (0.86) | 1.08, 1.11 | 1.04, 1.00 |
+| fresh only from a release | open | #361 | 3.57 (1.15) | #483 | 3.84 (1.27) | 2.78, 3.00 | 2.20, 2.35 |
+
+One reading in seven more, and every number a little better before costs over all years. #476 takes the place of #207.

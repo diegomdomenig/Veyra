@@ -21,3 +21,13 @@
 - The lab gives the numbers of all waiting jobs first and checks for look-ahead afterwards. `--wait` returns with the numbers ("look-ahead check pending"), `--wait-check` waits for both. Nothing counts before its check is a pass.
 - Checks start by themselves only above the luck bar. For anything you rely on below it: `--leak`.
 - `ctx.events` puts all filings from before the panel on row 0: drop `_t` = 0. Sort with a full tie-break before `unique` or "first", or the check sees differences that are none (#278).
+
+## 2027-01-02, from "company": traps in the guidance lines of `release_lines`
+
+A dash between the two ends of a range is read as 0: "$1.43 - $1.53" gives the pairs (1.43, 0) and (0, 1.53), and a dash stuck to a number makes it negative; so join neighbouring pairs of one line (`line`, `pair`) where the middle is 0, and take absolute values where both ends should have one sign. Lines with a known name do not have `item` "guidance" but their own (`eps`, `revenue`, `adj_ebitda`, `cfo` ...) with `table` "guidance": ask for both. The word outlook in a heading stays in force until the next heading of a table, so past results, dates ("May 10, 2022") and telephone numbers stand among them: of the first pairs only 29% look like a range (the second up to 25% above the first). Sentences are not in the table, only lines that end in numbers, and at most 60 lines a release.
+
+## 2027-01-02, 10:30: 13F lists, void tests, minute prices
+
+- **Hedge fund lists: count each from its own public day**, not 48 days after the quarter. In quarters with a late deadline that misses almost half of the funds (306 of 687 in February 2015), so #371 to #394 that do so are too kind or too harsh by chance; #377 falls from 0.89 to 0.62. Use the way of #473 and #486-488.
+- **Void** (the kind of adviser was used before it was known, or second lists of a quarter): #437-441, #463, #464, #466, #468, #469. They can't be members of a book.
+- 641 stocks lack prices of 15:45 and before 09:25 in some years (2% of the universe), because they joined it after the minute bars were fetched. The gaps are filled in staged tables; they are switched on when this round of tests is done, and the members of the book are tested again.
