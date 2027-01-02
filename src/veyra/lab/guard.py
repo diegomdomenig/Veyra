@@ -785,7 +785,8 @@ def _until(lf, rel: str):
 
 # tables whose rows from 2024 on lie in a file or folder of their own
 APART = {"clean/intraday/daily_features.parquet": "daily_features_holdout.parquet",
-         "clean/intraday/premarket/*.parquet": "../premarket_holdout/*.parquet"}  # fmt: skip
+         "clean/intraday/premarket/*.parquet": "../premarket_holdout/*.parquet",
+         "clean/intraday/preclose/*.parquet": "../preclose_holdout/*.parquet"}  # fmt: skip
 
 
 def _and_later(sources: list) -> list:

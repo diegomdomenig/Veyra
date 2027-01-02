@@ -1,6 +1,6 @@
 # The alpha lab: design
 
-Many agents send alpha ideas to one service on this PC; it tests them within seconds and remembers everything. Written 2026-12-24, before building. Changed 2027-01-01: the window ends in 2023, and every idea belongs to one of two auctions ([open_close.md](open_close.md)).
+Many agents send alpha ideas to one service on this PC; it tests them within seconds and remembers everything. Written 2026-12-24, before building. Changed 2027-01-01: the window ends in 2023, and every idea belongs to one of two auctions ([open_close.md](open_close.md)); those of the closing auction decide at 15:45, for its orders must be in before 15:50, while the library stays at 15:30.
 
 ## Parts
 

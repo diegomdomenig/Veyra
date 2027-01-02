@@ -62,7 +62,7 @@ def no_auctions(p) -> pl.DataFrame:
 
 def made_up():
     """150 names whose return repeats, with the other sign and overnight, a fifth of the one two
-    sessions before: (panel, 15:30 snapshot, fundamentals)."""
+    sessions before: (panel, snapshots, fundamentals)."""
     from veyra.research import leak
 
     p, snap, fund = leak.synthetic(T=560, N=150)
