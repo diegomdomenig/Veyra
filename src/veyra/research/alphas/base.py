@@ -442,7 +442,7 @@ class Ctx:
 
     # keys of the shared panels below and of the evaluator's shared arrays: kept by ``evict``
     _SHARED = re.compile(
-        r"^(sic|lr|lr_on|lr_id|lr_vwap|mkt|beta|ind_lr|rel_lr|vol63|dv\d+|mcap_1530|snap__\w+"
+        r"^(sic|lr|lr_on|lr_id|lr_vwap|mkt|beta|ind_lr|rel_lr|vol63|dv\d+|mcap_1530\w*|snap__\w+"
         r"|fund_\w+|liq_rank\d+|style_\w+|factor_returns|log_mcap|cost_\w+|univ_packed"
         r"|fwd\w+|inverse_vol\w*|mrfactor_\w+)$"
     )
@@ -464,31 +464,38 @@ class Ctx:
             trim_memos()
 
     # ---- fundamentals
+    # Whether ideas get at the close, too, the fundamentals that count from the minute a report was
+    # accepted (``fund_ontime``). The lab's context says yes. Without it ``fund`` and ``mcap_1530``
+    # are at the close what the alphas before 2027 had: reports from the day after filing.
+    on_time = False
+
     def fund(self, item: str) -> np.ndarray:
         """Point-in-time fundamental ``item`` (``veyra.research.fund.ITEMS``), NaN unknown: row t
-        has what the decision of t knows. Filings count from the day after they were filed; what
-        an earnings release dates (``eps_q``, ``eps_sue``, ``revenue_q``, ``revenue_sue``,
-        ``net_income_q``, ``earnings_ann``) from the first decision after it. ``mcap`` is
-        ``mcap_now`` at the open, but at the close it holds the close of t itself (an alpha that
-        decides at 15:30 takes ``mcap_now``)."""
+        has what the decision of t knows. A 10-K or 10-Q counts from the first decision after EDGAR
+        accepted it; what an earnings release dates (``eps_q``, ``eps_sue``, ``revenue_q``,
+        ``revenue_sue``, ``net_income_q``, ``earnings_ann``) from the first one after the release.
+        ``mcap`` is ``mcap_now`` at the open, but at the close it holds the close of t itself (an
+        alpha that decides at 15:30 takes ``mcap_now``)."""
+        own = (self.at == "open" or self.on_time) and self._for_an_idea()
+        if own and item == "mcap" and self.at == "open":
+            return self.mcap_now
+        return self._fund_of(item, own)
+
+    def _fund_of(self, item: str, own: bool) -> np.ndarray:
+        """``own``: as the decision of this kind knows it, else the array of ``research.fund``, which
+        the library (the evaluator's styles) keeps."""
+        key = f"{item}__{self.at}"
+        if self._fund is not None:  # given arrays
+            if own and key in self._fund:
+                return self._fund[key]
+            x = self._fund.get(item, np.full(self.p.ret.shape, np.nan, dtype=self.float_dtype))
+            return ops.delay(x, 1) if own and self.at == "open" else x
+        if own:
+            from veyra.research import fund_ontime
+
+            return self.get(f"fund_{key}", lambda: fund_ontime.load(self.p, item, self.at))
         from veyra.research import fund
 
-        def own(key: str) -> np.ndarray:
-            return self._fund.get(key, np.full(self.p.ret.shape, np.nan, dtype=self.float_dtype))
-
-        if self.at == "open" and self._for_an_idea():  # (the library's styles are of 15:30)
-            from veyra.research import timing
-
-            if item == "mcap":
-                return self.mcap_now
-            if timing.fund_items([item]):
-                if self._fund is None:
-                    return self.get(f"fund_{item}__open", lambda: timing.fund(self.p, item))
-                # given arrays: without one of its own a session later
-                key = f"{item}__open"
-                return self._fund[key] if key in self._fund else ops.delay(own(item), 1)
-        if self._fund is not None:
-            return own(item)
         return self.get(f"fund_{item}", lambda: fund.load(self.p, [item])[item])
 
     def news_count(self, max_tickers: int = 3) -> np.ndarray:
@@ -566,7 +573,11 @@ class Ctx:
         """Market capitalisation at 15:30: ``fund("mcap") * q_1530`` (NaN without a
         snapshot)."""
         self._needs_close("mcap_1530", "ctx.mcap_now")
-        return self.get("mcap_1530", lambda: self.fund("mcap") * self.q_1530)
+        return self._mcap_1530(self.on_time and self._for_an_idea())
+
+    def _mcap_1530(self, own: bool) -> np.ndarray:
+        key = "mcap_1530_on_time" if own else "mcap_1530"
+        return self.get(key, lambda: self._fund_of("mcap", own) * self.q_1530)
 
     # ---- the last price before the decision, for both kinds
     @property
@@ -601,9 +612,10 @@ class Ctx:
     @property
     def mcap_now(self) -> np.ndarray:
         """Market capitalisation at the decision of t: ``mcap_1530`` at the close. At the open
-        the one at the close of t-1, moved with the price to 09:25 where there is one."""
+        the one at the close of t-1, with the share count known at 09:25 of t, moved with the price
+        to 09:25 where there is one."""
         if self.at == "close":
-            return self.mcap_1530
+            return self._mcap_1530(self.on_time)
 
         def f():
             from veyra.research import panel
@@ -613,7 +625,7 @@ class Ctx:
                 shares = np.nan_to_num(panel.share_splits(self.p), nan=1.0)
                 moved = last * shares / ops.delay(np.asarray(self.p.close, np.float64), 1)
             moved = np.where(np.isfinite(moved) & (moved > 0), moved, 1.0)
-            return ops.delay(np.asarray(self.fund("mcap"), np.float64), 1) * moved
+            return np.asarray(self._fund_of("mcap", True), np.float64) * moved
 
         return self.get("snap__mcap_now_open", f)
 

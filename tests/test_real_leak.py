@@ -608,7 +608,7 @@ def test_share_classes_of_one_company_move_with_their_own_close(data, monkeypatc
     co[:, 1] = 0
     q = dataclasses.replace(p, company=co)
     mcap = np.ones((T, N), dtype=np.float32)
-    monkeypatch.setitem(L._MCAPS, id(q), (q, mcap))
+    monkeypatch.setitem(L._MCAPS, (id(q), False), (q, mcap))
     w = L.World(q, ctx(), 220, True)
     out = w.one_company(np.full((w.T, N), 7.0))
     assert np.allclose(out[220, :2], w.factor()[:2])
@@ -616,23 +616,34 @@ def test_share_classes_of_one_company_move_with_their_own_close(data, monkeypatc
     w.close()
 
 
-def test_the_market_cap_of_a_cut_world_is_made_once(data, tmp_path, monkeypatch):
+@pytest.mark.parametrize("on_time", [False, True])
+def test_the_market_cap_of_a_cut_world_is_made_once(data, tmp_path, monkeypatch, on_time):
     """Ideas for both auctions have six worlds and none is made twice; another process finds the
     market caps in the shared folder, and the check says the same with them."""
-    from veyra.research import fund
+    from veyra.research import fund, fund_ontime
 
     _, p, ctx = data
     made = []
 
     def load(q, items):
-        if "mcap" in items:
+        if items:
             made.append(len(q.dates))
         return {i: np.nan_to_num(np.asarray(q.close) * 1e6).astype(np.float32) for i in items}
 
+    def own(q, item, at):
+        made.append(len(q.dates))
+        x = np.nan_to_num(np.asarray(q.close) * 1e6).astype(np.float32)
+        return ops.delay(x, 1) if at == "open" else x
+
+    class Of(Ctx):
+        pass
+
+    Of.on_time = on_time
     monkeypatch.setattr(fund, "load", load)
+    monkeypatch.setattr(fund_ontime, "load", own)
     monkeypatch.setattr(L, "SHARED", tmp_path / "worlds")
     L.close_worlds()
-    c = Ctx(p, snapshot=ctx()._snapshot)
+    c = Of(p, snapshot=ctx()._snapshot)
     cuts = [180, 230, 260]
 
     def good(q, x):
@@ -647,7 +658,7 @@ def test_the_market_cap_of_a_cut_world_is_made_once(data, tmp_path, monkeypatch)
     first = answers()
     worlds = len(made)
     assert [bool(x) for x in first] == [False, False, True, True], first
-    assert len(list((tmp_path / "worlds").glob("mcap_*.npy"))) == 6
+    assert len(list((tmp_path / "worlds").glob("*mcap_*.npy"))) == 6
     assert answers() == first
     L.close_worlds()
     del made[:]

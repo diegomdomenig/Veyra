@@ -55,13 +55,13 @@ from veyra.research import (
     evaluate,
     fast_eval,
     fund,
+    fund_ontime,
     leak,
     ops,
     panel,
     real_leak,
     snapshot,
     sources,
-    timing,
     views,
 )
 from veyra.research.alphas.base import KINDS, REGISTRY, Alpha, Ctx
@@ -147,16 +147,20 @@ def tables() -> tuple[list[str], list[str], list[str]]:
     neutral to size), those of what the library's helpers keep on the disk, and those of every
     idea at the open (the auction's prices)."""
     from veyra.intraday import premarket, trades
+    from veyra.sec import filings, fundamentals
 
     built = panel.research_dir()  # (the panel's own file: ``evaluate.current_panel``)
     own = [f for f in fund._sources() if not f.is_relative_to(built)] + snapshot.features_paths()
     own += premarket.files()
+    own += [fundamentals.FACTS_PATH, filings.FILINGS_PATH, filings.FILING_CIKS_PATH]  # ``fund_ontime``
     helpers = [config.DATA_DIR / q for q in sources.research_inputs()]
     return tuple([str(f) for f in x] for x in (own, helpers, [trades.OUT_DIR / "parts*/*/*.parquet"]))
 
 
 class LabCtx(Ctx):
     """The shared context, protected from the ideas that read it."""
+
+    on_time = True  # fundamentals count from the decision after EDGAR accepted the report
 
     # state of ``tables`` when the worker started, by file or pattern; none on made-up data
     stamps: tuple[dict[str, str], ...] = ({}, {}, {})
@@ -212,7 +216,7 @@ def real_engine(threads: int) -> fast_eval.Engine:
     stamps = tuple({f: guard.stamp(f) for f in files} for files in tables())
     ctx = real_context()
     ctx.stamps = stamps
-    timing.build(ctx.p)  # fundamentals as of 09:25: made once, for an idea may not write
+    fund_ontime.build(ctx.p)  # (a few minutes after a change of the filings, else nothing)
     return fast_eval.Engine(ctx.p, ctx, cost_model(ctx), WINDOW, threads)
 
 

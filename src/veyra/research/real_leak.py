@@ -119,8 +119,8 @@ NO_BAR = 0.05  # share of names without a bar on row c, in a world of 09:25
 # Worlds kept between calls (their caches are files in the scratch folder). An idea for both auctions
 # has six: with fewer, each would be thrown away before the next idea needs it
 KEEP_WORLDS = 8
-# A folder where the market cap of a cut world is kept for other processes (20 to 30 s to make, the
-# slowest of what many ideas share). None: every process makes its own. The lab sets it
+# A folder where the fundamentals of a cut world are kept for other processes (the market cap takes 20
+# to 30 s to make, and many ideas use it). None: every process makes its own. The lab sets it
 SHARED: Path | None = None
 
 
@@ -465,8 +465,9 @@ class World:
         self._early: pl.Series | None = None
         self._via: dict[tuple[str, str], pl.Series] = {}
         self._keys: dict[str, tuple[pl.Series, pl.Series]] = {}
-        self.mcap_file: Path | None = None  # in ``SHARED``
-        self.mcap_made: np.ndarray | None = None  # to be written there
+        self._times: tuple[pl.DataFrame, pl.DataFrame] | None = None
+        self.shared_as: str | None = None  # this world in the names of the files in ``SHARED``
+        self.made: dict[str, np.ndarray] = {}  # to be written there
         self.gone: np.ndarray | None = None
         if cut and future_members:
             here = np.asarray(p.member[: self.T]).any(axis=0)
@@ -599,23 +600,26 @@ class World:
             raise v
         return v
 
-    def base_mcap(self) -> np.ndarray | None:
-        """The full panel's market capitalisation, found before the world is entered."""
-        k = id(self.base)
+    def base_mcap(self, own: bool = False) -> np.ndarray | None:
+        """The full panel's market capitalisation, found before the world is entered. ``own``: the
+        ideas' (``fund_ontime``)."""
+        k = (id(self.base), own)
         if _MCAPS.get(k, (None,))[0] is not self.base:
-            _MCAPS.clear()
+            for old in [x for x, v in _MCAPS.items() if v[0] is not self.base]:
+                del _MCAPS[old]
             _MCAPS[k] = (self.base, None)
-            from veyra.research import fund
+            from veyra.research import fund, fund_ontime
 
             with suppress(Exception), _no_writes():
-                f = _scratch() / f"mcap_{k}.npy"
-                np.save(f, fund.load(self.base, ["mcap"])["mcap"])
+                f = _scratch() / f"mcap_{k[0]}{'_own' if own else ''}.npy"
+                np.save(f, fund_ontime.load(self.base, "mcap", "close") if own
+                        else fund.load(self.base, ["mcap"])["mcap"])  # fmt: skip
                 _MCAPS[k] = (self.base, _NP_LOAD(f, mmap_mode="r"))
         return _MCAPS[k][1]
 
-    def _shared_mcap(self) -> Path | None:
-        """The file in ``SHARED`` of this world's market cap. Its name holds all that goes in: the
-        panel, the tables, the cut and the code. None for a world that is not the usual one."""
+    def _shared_as(self) -> str | None:
+        """This world in ``SHARED``: all that its fundamentals come from, the panel, the tables, the
+        cut and the code. None for a world that is not the usual one."""
         odd = (not self.cut or self.gone is not None or self.uncut or self.drop_edited
                or self.base_ctx._fund is not None)  # fmt: skip
         if SHARED is None or odd:
@@ -623,38 +627,40 @@ class World:
         from veyra.research import fund, sources
         from veyra.sec import filings, fundamentals
 
-        code = ("veyra.research.real_leak", "veyra.research.timing", "veyra.research.panel", "veyra.sec.ciks")
+        code = ("veyra.research.real_leak", "veyra.research.timing", "veyra.research.fund_ontime",
+                "veyra.research.panel", "veyra.sec.ciks", "veyra.sec.filings")  # fmt: skip
         with _outside():
-            tables = [fundamentals.FACTS_PATH, filings.FILINGS_PATH]
+            tables = [fundamentals.FACTS_PATH, filings.FILINGS_PATH, filings.FILING_CIKS_PATH]
             key = (fund._dir(self.base).name, fund._stamp(), fund._stamp(tables), sources.own_code(code),
                    self.c, self.T, self.at, self.same_day, self.seed)  # fmt: skip
-        key = hashlib.blake2b(repr(key).encode(), digest_size=8).hexdigest()
-        return SHARED / f"mcap_{self.day}_{self.at}_{key}.npy"
+        return f"{self.day}_{self.at}_{hashlib.blake2b(repr(key).encode(), digest_size=8).hexdigest()}"
 
-    def _known_mcap(self) -> np.ndarray | None:
-        if self.mcap_file is None:
-            return None
+    def shared(self, name: str, make: Callable[[], np.ndarray]) -> np.ndarray:
+        """``make()``, read-only, or what another process wrote of the same world."""
+        if self.shared_as is None:
+            return make()
         with _outside(), suppress(OSError, ValueError):
-            return _NP_LOAD(self.mcap_file).astype(self.base.ret.dtype, copy=False)
-        return None
+            return _NP_LOAD(SHARED / f"{name}_{self.shared_as}.npy", mmap_mode="r")
+        self.made[name] = out = make()
+        return out
 
-    def _keep_mcap(self) -> None:
+    def _keep_made(self) -> None:
         """Write what was made, once the world is left: inside it nothing writes into the data."""
-        made, self.mcap_made = self.mcap_made, None
-        if made is None or self.mcap_file is None or self.mcap_file.exists():
-            return
-        tmp = self.mcap_file.with_name(f"{self.mcap_file.stem}.{os.getpid()}.tmp.npy")
-        with suppress(OSError):  # (another process was first, or the disk is full)
-            tmp.parent.mkdir(parents=True, exist_ok=True)
-            np.save(tmp, made)
-            os.replace(tmp, self.mcap_file)
+        made, self.made = self.made, {}
+        for name, a in made.items():
+            f = SHARED / f"{name}_{self.shared_as}.npy"
+            tmp = f.with_name(f"{f.stem}.{os.getpid()}.tmp.npy")
+            with suppress(OSError):  # (another process was first, or the disk is full)
+                f.parent.mkdir(parents=True, exist_ok=True)
+                np.save(tmp, a)
+                os.replace(tmp, f)
 
-    def one_company(self, mcap: np.ndarray) -> np.ndarray:
+    def one_company(self, mcap: np.ndarray, own: bool = False) -> np.ndarray:
         """``mcap`` with row c of companies with several share classes set to the full data's
         value moved with the line's own close, so that ``mcap_1530`` stays put as for other
         companies. (It holds the other class at its close of that day instead of at 15:30:
         some basis points of the market cap of about 20 names, left out of the check.)"""
-        base, co = self.base_mcap(), self.p.company
+        base, co = self.base_mcap(own), self.p.company
         if base is None or co is None or not self.same_day or not self.cut or self.morning:
             return mcap
         here = np.where(np.isfinite(np.asarray(self.p.close[self.c])), co[self.c], -1)
@@ -667,8 +673,10 @@ class World:
         b = self.base_ctx
         fund = None
         if b._fund is not None:  # given arrays (tests)
-            # (at 09:25 row c of what an earnings release can change until 15:30, too)
-            late = {"mcap"} | set(timing.fund_items(b._fund) if self.morning else ())
+            # (at 09:25 row c of all but those as known at 09:25, too)
+            late = {"mcap"}
+            if self.morning:
+                late |= {k for k in b._fund if not k.endswith("__open")}
             fund = {
                 k: self.rows(v, f"fund_{k}", (lambda x: x * self.factor()) if (
                     k in late and self.same_day) else None)
@@ -703,8 +711,19 @@ class World:
             self._keys[table] = timing.early_keys(table, key, day)
         return self._keys[table]
 
+    def times(self) -> tuple[pl.DataFrame, pl.DataFrame]:
+        """When each report and earnings release was accepted (``fund_ontime.on_time``), read once
+        from the full table."""
+        if self._times is None:
+            from veyra.research import fund_ontime
+
+            self._times = fund_ontime.reports(), fund_ontime.releases()
+        return self._times
+
     def _out_by_0925(self, lf: pl.LazyFrame, rel: str, k: str) -> pl.LazyFrame:
         """The rows of ``rel`` (a rule of the kind ``k``) that were out at 09:25 of c."""
+        if timing.by_report(rel):
+            return timing.usable(lf, rel, self.day, times=self.times())
         schema = lf.collect_schema()
         keep = timing.usable_expr(schema, rel, self.day, keys=self.keys)
         if k != "vintage":
@@ -777,6 +796,12 @@ class World:
         d, k = pl.lit(self.day), r.kind
         if self.morning and k not in ("static", "via", "fomc", "bars", "session"):
             lf = self._out_by_0925(lf, rel, k)
+        elif k == "known" and timing.by_report(rel):
+            # from the acceptance (``ctx.fund``) or, as the library's arrays have it, a day later
+            from veyra.research import fund_ontime
+
+            lf = fund_ontime.on_time(lf, "close", self.times())
+            lf = lf.filter((pl.col("_day") <= d) | (pl.col(r.col) <= d)).drop("_day")
         elif k == "known":
             t = schema[r.col]
             lf = lf.filter(
@@ -1028,7 +1053,9 @@ class World:
                 self.base_opening()
         if self.base_ctx._fund is None and self.same_day and self.cut and not self.morning:
             self.base_mcap()
-        self.mcap_file = self._shared_mcap()
+            if self.ctx.on_time:
+                self.base_mcap(own=True)
+        self.shared_as = self._shared_as()
         for _ in range(2):
             known = set(sys.modules)
             try:
@@ -1037,7 +1064,7 @@ class World:
                     out = np.asarray(fn(self.p, self.ctx))
             finally:
                 self.ctx._cache.clear()  # the shared arrays are files in the scratch folder
-                self._keep_mcap()
+                self._keep_made()
                 new = _import_again(known)
             if not any(_cache_paths(m) for m in new):
                 break  # else once more: such a module kept no cache of this world's own
@@ -1440,19 +1467,21 @@ def _inside(w: World):
     def load(p, items):
         if p is not w.p or "mcap" not in items:
             return load_fund(p, items)
-        hit = w._known_mcap()
-        out = load_fund(p, [x for x in items if x != "mcap" or hit is None])
-        if hit is None:
-            w.mcap_made = out["mcap"].astype(np.float32)
-        else:
-            out["mcap"] = hit
-        out["mcap"] = w.one_company(out["mcap"])
-        return out
+        out = load_fund(p, [x for x in items if x != "mcap"])
+        mcap = w.shared("library_mcap", lambda: load_fund(p, ["mcap"])["mcap"])
+        return out | {"mcap": w.one_company(np.array(mcap, dtype=p.ret.dtype))}
 
-    from veyra.research import fund
+    def load_on_time(p, item, at):
+        if p is not w.p:
+            return load_own(p, item, at)
+        out = w.shared(f"{item}_{at}", lambda: load_own(p, item, at)).astype(p.ret.dtype, copy=False)
+        return w.one_company(np.array(out), own=True) if item == "mcap" and at == "close" else out
 
-    load_fund = fund.load
-    swap = {id(_RESEARCH_DIR): research_dir, id(load_fund): load, id(_NP_LOAD): _load}
+    from veyra.research import fund, fund_ontime
+
+    load_fund, load_own = fund.load, fund_ontime.load
+    swap = {id(_RESEARCH_DIR): research_dir, id(load_fund): load, id(load_own): load_on_time,
+            id(_NP_LOAD): _load}
     for mod, fn, prefix in SESSION_ARRAYS:
         if mod in sys.modules:
             orig = getattr(sys.modules[mod], fn)
