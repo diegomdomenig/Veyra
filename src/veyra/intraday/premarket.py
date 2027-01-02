@@ -3,7 +3,8 @@
 ``data/clean/intraday/premarket/<year>.parquet`` (through 2023) and, in a folder of its own,
 ``data/clean/intraday/premarket_holdout/<year>.parquet`` (2024 on: ``scan`` reads it only with the
 holdout open). Built from the same minute bars as ``features`` (``flat.month_bars``: for every
-(security, session) that the REST files have, their bars, else the flat files'), from the bars
+(security, session) that the REST files have, their bars, else the flat files', else those of
+``gaps``, for stocks that joined the universe later), from the bars
 that start from 04:00 and before 09:25 New York on the session's own date, so the last one ends
 when the decision for the opening auction is taken. The overnight session (20:00 to 04:00, which
 Massive has from December 2026) is not in it.
@@ -124,12 +125,13 @@ def build_year(
 ) -> bool:  # fmt: skip
     """Write ``year``'s table; False when it is up to date or has no minute files. ``make``: the
     rows of a table with the fields ``_<tag>`` from bars. ``parts``: a month is read in so many
-    groups of securities."""
+    groups of securities. The files of ``rest_root / "gaps"`` (``gaps``) fill what both have not."""
     rest = sorted((rest_root / str(year)).glob("*.parquet"))
     flat = sorted((flat_root / str(year)).glob("*.parquet"))
     if not rest and not flat:
         return False
-    newest = max(f.stat().st_mtime for f in rest + flat)
+    gaps = list((rest_root / "gaps" / str(year)).glob("*.parquet"))
+    newest = max(f.stat().st_mtime for f in rest + flat + gaps)
     if out.exists() and out.stat().st_mtime >= newest and _version(out) == version:
         return False
     t0 = time.time()
@@ -142,13 +144,25 @@ def build_year(
         for lf in _groups(pl.scan_parquet(f), parts):
             df = make(lf, "flat")
             got.append(df.join(pl.concat(have), on=KEYS, how="anti") if have else df)
-    df = pl.concat(got).select(pl.col(c).cast(t) for c, t in schema(tag).items())
+    new = gap_rows(rest_root / "gaps", year, make, pl.concat(df.select(KEYS) for df in got))
+    df = pl.concat(got if new is None else [*got, new])
+    df = df.select(pl.col(c).cast(t) for c, t in schema(tag).items())
     df = df.sort("session_date", "security_id")
     if df.select(KEYS).is_duplicated().any():
         raise ValueError(f"{year}: a security has two rows on one session")
     write_parquet_atomic(df, out, metadata={"veyra_premarket_version": str(version)})
     log.info("%s %d: %d rows, %.0f s", out.parent.name, year, df.height, time.time() - t0)
     return True
+
+
+def gap_rows(
+    root: Path, year: int, make: Callable[[pl.LazyFrame, str], pl.DataFrame], have: pl.DataFrame
+) -> pl.DataFrame | None:
+    """The rows of ``year``'s gap files (``veyra.intraday.gaps``) that ``have`` (``KEYS``) lacks; None
+    without files."""
+    files = sorted((root / str(year)).glob("*.parquet"))
+    got = [make(pl.scan_parquet(files[i : i + CHUNK]), "gap") for i in range(0, len(files), CHUNK)]
+    return pl.concat(got).join(have, on=KEYS, how="anti") if got else None
 
 
 def _groups(lf: pl.LazyFrame, parts: int) -> list[pl.LazyFrame]:

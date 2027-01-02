@@ -138,6 +138,15 @@ Compare with the old universe: membership changes only around the re-cut securit
 - `--check` still shows 0 differences.
 - Check a few by hand: `ARCC@2004-10-05` is `bdc` every month; `NKBS@2004-01-02` is `bdc` to 2022-12 and eligible from 2023-01; `YHOO@2004-01-02` is `fund` from 2017-08; `GOV@2009-06-03` is `reit`; `CBG@2004-06-10` (CBRE), `JLL@2004-01-02` and `JOE@2004-01-02` are not.
 
+Minute bars of new members. Finished months of the minute files are not fetched again, so a stock that the new universe (or a re-cut id) makes a member of past years has no price at 09:25 and 15:45 in the lab: after 2026-12-19 that was 1.5-2.8% of the members' stock-days of each year. `veyra universe` says so at its end, and so does `python -m veyra.intraday.gaps check`. To fill them (REST, about 1,600 requests and a minute for 1,330 security-years; only before the holdout):
+
+```
+uv run python -m veyra.intraday.gaps download   # data/raw/minute/gaps/<year>/<security_id>.parquet
+uv run python -m veyra.intraday.gaps build      # clean/intraday/premarket_new and preclose_new
+```
+
+Then stop the lab, rename the folders `premarket` and `preclose` out of the way and the `_new` ones into place. `daily_features`, `parts`, `trades` and the 5-minute bars of the intraday research do not get these stocks.
+
 ## 5. SEC: CIKs, fundamentals and the other SEC tables
 
 ```
