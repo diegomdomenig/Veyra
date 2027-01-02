@@ -15,7 +15,9 @@ an alpha that upcasts to float64 still works, with more memory.
 
 **Two kinds** (docs/lab/open_close.md). ``Alpha.at`` says when an alpha decides and trades:
 
-- ``"close"``: at 15:30 of day t, for the closing auction of t;
+- ``"close"``: at 15:45 of day t, for the closing auction of t (its orders must be in before 15:50).
+  That is the hour of a context with ``Ctx.on_time``, the lab's; in any other an alpha decides at
+  15:30, as the library did before 2027;
 - ``"open"``: at 09:25 of day t, for the opening auction of t. Of day t it knows the trades
   before 09:25 (``ctx.snap("last_0925")`` ...), what was published by then, and which splits and
   dividends take effect. Not the open, ``r_on`` or anything of the panel's row t.
@@ -95,8 +97,8 @@ class Alpha:
     # subset fades out with the smoothing instead of being dropped at once
     # (``veyra.research.evaluate.prepare`` and ``weights``).
     gated: bool = False
-    # When it decides and trades: "close" (15:30, closing auction) or "open" (09:25, opening
-    # auction of the same day). See the module docstring.
+    # When it decides and trades: "close" (15:45 in the lab, else 15:30; closing auction) or "open"
+    # (09:25, opening auction of the same day). See the module docstring.
     at: str = "close"
 
 
@@ -108,11 +110,15 @@ SNAP_0925 = (
     "last_0925", "high_0925", "low_0925", "vwap_0925", "volume_0925", "trades_0925",
     "n_minutes_0925", "r_0925", "logp_0925",
 )  # fmt: skip
+SNAP_1545 = (
+    "last_1545", "high_1545", "low_1545", "vwap_1545", "volume_1545", "trades_1545",
+    "n_minutes_1545", "q_1545", "r_1545", "logp_1545", "r_id_1545",
+)  # fmt: skip
 TWIN = "__open"  # what the open alpha of ``at="both"`` has behind its name
 
 
 class TooEarly(ValueError):
-    """A value of 15:30 asked for by an alpha that decides at 09:25."""
+    """A value of 15:30 or 15:45 asked for by an alpha that decides at 09:25."""
 
 
 def alpha(
@@ -261,8 +267,8 @@ class Ctx:
         self._dropped: dict[str, int] = {}  # times by ``_bound``, since the last ``evict``
         self._again: set[str] = set()  # of these, asked for again: kept until ``evict``
         self._fund = fund  # fundamentals given directly (tests); None reads veyra.research.fund
-        # 15:30 snapshot arrays given directly (tests): raw fields, derived ones optional;
-        # None reads veyra.research.snapshot
+        # snapshot arrays given directly (tests): raw fields, derived ones optional; None reads
+        # veyra.research.snapshot, ``closing`` and ``opening``
         self._snapshot = snapshot
         # keep expensive shared panels (style exposures, ...) on disk across processes
         # (veyra.research.derived); they are then read-only memory maps
@@ -333,7 +339,7 @@ class Ctx:
 
     def own_key(self, key: str) -> str:
         """The cache key of what the calling code computes. An alpha made for both kinds gives
-        the same name to two different arrays (one with the 15:30 price, one without), so in the
+        the same name to two different arrays (one with the 15:45 price, one without), so in the
         open kind its keys get a prefix. The library's shared arrays and its helper modules
         (``veyra.research...``, or ``_name`` under ``alphas``) give the same array to both."""
         if self.at == "close" or key.startswith("open__"):
@@ -356,15 +362,22 @@ class Ctx:
             raise TooEarly(f"{what} is not known at 09:25, when an alpha with at=\"open\" decides: "
                            f"use {instead}")  # fmt: skip
 
+    @property
+    def decides(self) -> str:
+        """The decision this context is for, as ``timing`` names it: ``"open"`` (09:25), ``"close"``
+        (15:45) or, without ``on_time``, ``"close_1530"``."""
+        return "close_1530" if self.at == "close" and not self.on_time else self.at
+
     def row_of(self, known, stamp=None) -> np.ndarray:
         """The first row whose decision may use each event (``p.T``: none). ``known``: the day from
         which a 15:30 decision may, as the tables have it, weekends included. ``stamp``: when it
-        came out (UTC). At the close the first session on or after ``known``; at the open the same
-        one if the stamp is before its 09:25, else the next. Use ``events`` where you can: it knows
-        which tables are out the evening before."""
+        came out (UTC). At the close the first session on or after ``known``, or the day of the stamp
+        when that is between 15:30 and 15:45; at the open the same one if the stamp is before its
+        09:25, else the next. Use ``events`` where you can: it knows which tables are out the
+        evening before."""
         from veyra.research import timing
 
-        return timing.row_of(self.p.dates, known, stamp, self.at)
+        return timing.row_of(self.p.dates, known, stamp, self.decides)
 
     def events(self, path, columns=()):
         """A table as a polars frame, ``path`` relative to ``data/`` (a pattern for several files),
@@ -377,7 +390,7 @@ class Ctx:
 
         ``columns``: those you want (default all). The dates are done with this: no ``known``, no
         shift. Of bars and features by session, ``_t`` is the session after, except when you ask
-        for nothing but columns that the day's own decision knows (``_1530``, ``_0925``)::
+        for nothing but columns that the day's own decision knows (``_1545``, ``_0925``)::
 
             e = ctx.events("clean/sec/events.parquet", ["event_type"])
             e = e.filter(pl.col("event_type") == "8k_5.02")
@@ -387,12 +400,12 @@ class Ctx:
         The rules per table, with the reasons, are in ``veyra.research.timing``."""
         from veyra.research import timing
 
-        return timing.events(self.p, self.at, path, columns)
+        return timing.events(self.p, self.decides, path, columns)
 
     def by_now(self, x: np.ndarray) -> np.ndarray:
         """``x``, whose row t holds what was known at 15:30 of t (what the library's helpers give of
-        filings, links and news), as this kind may read it: as it is at the close, one session
-        later at the open, which loses the evening and the morning. So rather take what is there
+        filings, links and news), as this kind may read it: as it is at the close (without what came
+        since 15:30), one session later at the open, which loses the evening and the morning. So rather take what is there
         for both kinds: ``events``, ``fund``, ``news_count``, ``macro``. Whole-day values need
         ``ops.delay(x, 1)`` in both kinds."""
         return ops.delay(x, 1) if self.at == "open" else x
@@ -442,7 +455,7 @@ class Ctx:
 
     # keys of the shared panels below and of the evaluator's shared arrays: kept by ``evict``
     _SHARED = re.compile(
-        r"^(sic|lr|lr_on|lr_id|lr_vwap|mkt|beta|ind_lr|rel_lr|vol63|dv\d+|mcap_1530\w*|snap__\w+"
+        r"^(sic|lr|lr_on|lr_id|lr_vwap|mkt|beta|ind_lr|rel_lr|vol63|dv\d+|mcap_15\w*|snap__\w+"
         r"|fund_\w+|liq_rank\d+|style_\w+|factor_returns|log_mcap|cost_\w+|univ_packed"
         r"|fwd\w+|inverse_vol\w*|mrfactor_\w+)$"
     )
@@ -464,9 +477,11 @@ class Ctx:
             trim_memos()
 
     # ---- fundamentals
-    # Whether ideas get at the close, too, the fundamentals that count from the minute a report was
-    # accepted (``fund_ontime``). The lab's context says yes. Without it ``fund`` and ``mcap_1530``
-    # are at the close what the alphas before 2027 had: reports from the day after filing.
+    # Whether an idea of the closing auction decides at 15:45 and gets all that was public by then:
+    # the prices (``r_now`` ...), events and news of the last quarter of an hour, and fundamentals that
+    # count from the minute a report was accepted (``fund_ontime``). The lab's context says yes.
+    # Without it everything is at the close what the alphas before 2027 had: 15:30, and reports
+    # from the day after filing.
     on_time = False
 
     def fund(self, item: str) -> np.ndarray:
@@ -475,7 +490,7 @@ class Ctx:
         accepted it; what an earnings release dates (``eps_q``, ``eps_sue``, ``revenue_q``,
         ``revenue_sue``, ``net_income_q``, ``earnings_ann``) from the first one after the release.
         ``mcap`` is ``mcap_now`` at the open, but at the close it holds the close of t itself (an
-        alpha that decides at 15:30 takes ``mcap_now``)."""
+        alpha of the closing auction takes ``mcap_now``)."""
         own = (self.at == "open" or self.on_time) and self._for_an_idea()
         if own and item == "mcap" and self.at == "open":
             return self.mcap_now
@@ -502,45 +517,52 @@ class Ctx:
         """Articles about each stock since the last decision (``timing.news_count``)."""
         from veyra.research import timing
 
-        key = f"timing__news{max_tickers}_{self.at}"
-        return self.get(key, lambda: timing.news_count(self.p, self.at, max_tickers))
+        key = f"timing__news{max_tickers}_{self.decides}"
+        return self.get(key, lambda: timing.news_count(self.p, self.decides, max_tickers))
 
     def macro(self, series_id: str, lag: int = 0, backfill: bool | None = None) -> np.ndarray:
         """(T,) the latest value of a FRED series that the decision of each session knows, or the one
         ``lag`` observations before it (``veyra.macro.asof``)."""
         from veyra.research import timing
 
-        return timing.macro(self.p.dates, self.at, series_id, lag, backfill)
+        return timing.macro(self.p.dates, self.decides, series_id, lag, backfill)
 
-    # ---- the snapshots of 15:30 (round-2 decision 1) and of 09:25
+    # ---- the snapshots of 15:30 (round-2 decision 1), 15:45 and 09:25
     def snap(self, name: str) -> np.ndarray:
-        """(T, N) snapshot field ``name`` on the panel's grid. At 15:30
-        (``veyra.research.snapshot.FIELDS``): NaN where the stock has no regular bar before the
-        cutoff (no fallback to the close). At 09:25 (``SNAP_0925``, from
-        ``veyra.research.opening``; both kinds may read it): NaN where it did not trade
-        between 04:00 and 09:25."""
+        """(T, N) snapshot field ``name`` on the panel's grid:
+
+        - of 15:45 (``SNAP_1545``, from ``veyra.research.closing``) and 15:30
+          (``veyra.research.snapshot.FIELDS``), for the closing auction: NaN where the stock has no
+          regular bar before that time (no fallback to the close). ``q_1545`` and ``q_1530`` are the
+          price over the close of the day, which they give away;
+        - of 09:25 (``SNAP_0925``, from ``veyra.research.opening``), for both kinds: NaN where it did
+          not trade between 04:00 and 09:25."""
         if name in SNAP_0925:
-            if self._snapshot is not None:
-                if name in self._snapshot:
-                    return self._snapshot[name]
-                return np.full(self.p.ret.shape, np.nan)
-            from veyra.research import opening
+            from veyra.research import opening as source
 
-            return self.get("snap__0925", lambda: opening.snapshot_arrays(self.p))[name]
-        from veyra.research import snapshot
+            key, raw = "snap__0925", ""
+        elif name in SNAP_1545:
+            from veyra.research import closing as source
 
-        if name not in snapshot.FIELDS:
-            raise KeyError(f"unknown snapshot field {name!r}; known: {snapshot.FIELDS + SNAP_0925}")
-        self._needs_close(name, "the fields of 09:25 (last_0925, r_0925 ...) or ctx.r_now")
-        if self._snapshot is not None:
-            if name in self._snapshot:
-                return self._snapshot[name]
-            if name in snapshot.DERIVED:
-                return self.get("snap__derived", lambda: snapshot.derive(self.p, self._snapshot))[
-                    name
-                ]
-            return np.full(self.p.ret.shape, np.nan)
-        return self.get("snap__all", lambda: snapshot.arrays(self.p))[name]
+            key, raw = "snap__1545", "last_1545"
+        else:
+            from veyra.research import snapshot as source
+
+            key, raw = "snap__all", "last_1530"
+            if name not in source.FIELDS:
+                known = (*SNAP_1545, *SNAP_0925, *source.FIELDS)
+                raise KeyError(f"unknown snapshot field {name!r}; known: {known}")
+        if name not in SNAP_0925:
+            self._needs_close(name, "the fields of 09:25 (last_0925, r_0925 ...) or ctx.r_now")
+        given = self._snapshot
+        if given is None:
+            make = source.arrays if key == "snap__all" else source.snapshot_arrays
+            return self.get(key, lambda: make(self.p))[name]
+        if name in given:
+            return given[name]
+        if raw in given and name in source.DERIVED:
+            return self.get(f"snap__derived_{raw}", lambda: source.derive(self.p, given))[name]
+        return np.full(self.p.ret.shape, np.nan)
 
     @property
     def last_1530(self) -> np.ndarray:
@@ -582,11 +604,11 @@ class Ctx:
     # ---- the last price before the decision, for both kinds
     @property
     def r_now(self) -> np.ndarray:
-        """Total return from the close of t-1 to the decision of t: ``r_1530`` at the close. At
+        """Total return from the close of t-1 to the decision of t: ``r_1545`` at the close. At
         the open ``r_0925``, and 0 for a stock that has a close at t-1 and did not trade before
         09:25: nothing is known of it, and a split or dividend of t is no gain or loss."""
         if self.at == "close":
-            return self.r_1530
+            return self.snap("r_1545") if self.on_time else self.r_1530
 
         def f():
             r = np.asarray(self.snap("r_0925"))
@@ -598,10 +620,10 @@ class Ctx:
     @property
     def logp_now(self) -> np.ndarray:
         """Log total-return index at the decision of t: ``logp_now[t] - logp[t-k]`` is the log
-        return since the close of t-k. ``logp_1530`` at the close, ``logp_0925`` at the open
+        return since the close of t-k. ``logp_1545`` at the close, ``logp_0925`` at the open
         (the index of t-1 without a trade before 09:25)."""
         if self.at == "close":
-            return self.logp_1530
+            return self.snap("logp_1545") if self.on_time else self.logp_1530
 
         def f():
             x = np.asarray(self.snap("logp_0925"), dtype=np.float64)
@@ -611,11 +633,14 @@ class Ctx:
 
     @property
     def mcap_now(self) -> np.ndarray:
-        """Market capitalisation at the decision of t: ``mcap_1530`` at the close. At the open
-        the one at the close of t-1, with the share count known at 09:25 of t, moved with the price
-        to 09:25 where there is one."""
+        """Market capitalisation at the decision of t: at the close the price of 15:45 times the
+        shares known then (NaN without a trade by 15:45). At the open the one at the close of t-1,
+        with the share count known at 09:25 of t, moved with the price to 09:25 where there is
+        one."""
+        if self.at == "close" and self.on_time:
+            return self.get("mcap_1545", lambda: self._fund_of("mcap", True) * self.snap("q_1545"))
         if self.at == "close":
-            return self._mcap_1530(self.on_time)
+            return self._mcap_1530(False)
 
         def f():
             from veyra.research import panel

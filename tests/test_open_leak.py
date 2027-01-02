@@ -1,4 +1,4 @@
-"""The look-ahead checks of alphas that decide at 09:25 (``leak``, ``real_leak``, ``timing``): cheats
+"""The look-ahead checks of alphas that decide at 09:25 and at 15:45 (``leak``, ``real_leak``, ``timing``): cheats
 are found, honest ones pass. ``open_ideas.py`` runs all of them on the real panel."""
 
 import fnmatch
@@ -40,6 +40,13 @@ def test_one_function_passes_in_both_kinds(name, at):
     assert leak.check_alpha(_alpha(O.HONEST[name], at)) == []
 
 
+@pytest.mark.parametrize("name", sorted(O.NO_TABLES & {*O.CHEATS_CLOSE, *O.HONEST_CLOSE}))
+def test_the_closing_auction_on_made_up_prices(name):
+    fn = {**O.CHEATS_CLOSE, **O.HONEST_CLOSE}[name]
+    got = leak.check_alpha(_alpha(fn, "close"), same_day=True)
+    assert bool(got) == (name in O.CHEATS_CLOSE), got
+
+
 def test_the_morning_is_open_to_both_kinds():
     assert leak.check_alpha(_alpha(O.before_the_open)) == []
     assert leak.check_alpha(_alpha(O.before_the_open, "close")) == []
@@ -64,8 +71,9 @@ def data(tmp_path_factory):
     rng = np.random.default_rng(1)
     first, n = p.dates[1].astype(object), 9000
     span = (p.dates[-1] - p.dates[1]).astype(int)
-    clock = ((7, 0), (8, 0), (9, 24), (9, 26), (10, 0), (15, 0), (17, 0))
-    day = [first + timedelta(days=int(k)) for k in rng.integers(0, span, n)]
+    clock = ((7, 0), (8, 0), (9, 24), (9, 26), (10, 0), (15, 0), (15, 30), (15, 44), (15, 45),
+             (15, 47), (17, 0))  # fmt: skip
+    day = [first + timedelta(days=int(k)) for k in rng.integers(0, span, n)]  # (weekends too)
     at = [_utc(d, *clock[k]) for d, k in zip(day, rng.integers(0, len(clock), n), strict=True)]
     i = rng.integers(0, N, n)
     rows = pl.DataFrame({
@@ -76,11 +84,11 @@ def data(tmp_path_factory):
     for folder in ("clean/benzinga", "clean/sec", "clean/alt", "clean/finra/short_volume"):
         (root / folder).mkdir(parents=True)
     rows.write_parquet(root / "clean/benzinga/news_tickers.parquet")
+    on = pl.col("accepted").dt.convert_time_zone("America/New_York").dt.date().alias("filed")
     sec = rows.rename({"published": "accepted"}).with_columns(
-        pl.col("known").alias("filed"), pl.lit("8-K").alias("form"), pl.lit("2.02,9.01").alias("items"))  # fmt: skip
+        on, pl.lit("8-K").alias("form"), pl.lit("2.02,9.01").alias("items"))  # fmt: skip
     q = rows.sample(3000, seed=1).rename({"published": "accepted"}).with_columns(
-        pl.col("accepted").dt.convert_time_zone("America/New_York").dt.date().alias("filed"),
-        pl.lit("10-Q").alias("form"), pl.lit("").alias("items"), "Q" + pl.col("accn"))  # fmt: skip
+        on, pl.lit("10-Q").alias("form"), pl.lit("").alias("items"), "Q" + pl.col("accn"))  # fmt: skip
     pl.concat([sec.drop("known"), q.select(sec.drop("known").columns)]).write_parquet(
         root / "clean/sec/filings.parquet")  # fmt: skip
     sec.with_columns(event_type=pl.lit("8k_2.02")).write_parquet(root / "clean/sec/events.parquet")
@@ -121,7 +129,8 @@ def _check(data, fn, at="open", cuts=CUTS):
 
 TABLES = ("eight_ks", "articles", "short_volume", "eight_ks_of_eight_oclock", "news_by_its_stamp",
           "eight_ks_by_known", "eight_ks_of_ten_oclock", "news_by_known", "news_of_0926",
-          "short_volume_of_today", "tomorrows_news")  # fmt: skip
+          "short_volume_of_today", "tomorrows_news", "news_of_1535", "eight_ks_of_1535", "news_of_1547",
+          "eight_ks_of_1547")  # fmt: skip
 
 
 @pytest.mark.parametrize("name", [n for n in TABLES if n in {**O.HONEST, **O.HONEST_OPEN}])
@@ -134,6 +143,25 @@ def test_honest_use_of_tables_passes(data, name):
 @pytest.mark.parametrize("name", [n for n in TABLES if n in O.CHEATS])
 def test_cheats_with_tables_are_found(data, name):
     assert O.was_found(_check(data, O.CHEATS[name]))
+
+
+@pytest.mark.parametrize("name", [n for n in (*TABLES, *sorted(O.NO_TABLES))
+                                  if n in {**O.CHEATS_CLOSE, **O.HONEST_CLOSE}])  # fmt: skip
+def test_the_closing_auction_in_the_world_of_1545(data, name):
+    fn = {**O.CHEATS_CLOSE, **O.HONEST_CLOSE}[name]
+    got = _check(data, fn, "close", range(225, 235))
+    assert O.was_found(got) if name in O.CHEATS_CLOSE else got == []
+
+
+@pytest.mark.parametrize("name", ["news_of_1535", "eight_ks_of_1535", "last_quarter_of_an_hour",
+                                  "fields_of_1530"])  # fmt: skip
+def test_an_alpha_of_1530_may_not_use_1545(data, name):
+    """The library's context has no ``on_time``: its alphas are held to 15:30 as ever."""
+    _, p, ctx = data
+    c = ctx()
+    plain = Ctx(p, fund=c._fund, snapshot=c._snapshot)
+    got = L.check(_alpha(O.HONEST_CLOSE[name], "close"), p, plain, cuts=range(225, 235))
+    assert O.was_found(got) and "15:30" in got[0]
 
 
 @pytest.mark.parametrize("name", sorted(O.NO_TABLES & set(O.CHEATS)))
@@ -154,16 +182,25 @@ REAL = ("clean/benzinga/news_tickers.parquet", "clean/sec/events.parquet", "clea
 @pytest.mark.parametrize("rel", [*REAL, "clean/sec/facts.parquet", "clean/sec/fundamentals.parquet"])
 def test_an_idea_and_the_check_go_by_the_same_rule(data, rel):
     """The rows ``events`` lays on a row up to t are those ``usable`` leaves in the world of t."""
-    root, p, _ = data
+    root, p, ctx = data
     e = timing.events(p, "open", rel)
     close = timing.events(p, "close", rel)
+    before = timing.events(p, "close_1530", rel)
+    sooner = 0
     moved = 0
     for t in range(100, 160):
         d = p.dates[t].astype(object)
         n = timing.usable(pl.scan_parquet(root / rel), rel, d).select(pl.len()).collect().item()
         assert n == (e["_t"] <= t).sum()
         moved += (close["_t"] <= t).sum() - n
+        for kind, rows in ((ctx(), close), (Ctx(p), before)):
+            w = L.World(p, kind, t, True)
+            assert w.cut_table(pl.scan_parquet(root / rel), rel).select(pl.len()).collect().item() == (
+                rows["_t"] <= t).sum()  # fmt: skip
+            w.close()
+        sooner += (close["_t"] <= t).sum() - (before["_t"] <= t).sum()
     assert (moved > 0) == (rel != "clean/finra/short_volume/*.parquet")
+    assert (sooner > 0) == (rel not in ("clean/finra/short_volume/*.parquet", "clean/alt/unknown.parquet"))
 
 
 def test_what_counts_this_morning(data):
@@ -176,11 +213,22 @@ def test_what_counts_this_morning(data):
     assert np.array_equal(today, session & (clock < 565))
 
 
+def test_what_counts_this_evening(data):
+    _, p, _ = data
+    e = timing.events(p, "close", "clean/benzinga/news_tickers.parquet", ["published"])
+    ny = e["published"].dt.convert_time_zone("America/New_York")
+    clock = (ny.dt.hour().cast(pl.Int32) * 60 + ny.dt.minute()).to_numpy()
+    end = np.array([cutoff_minute(d) + 15 for d in ny.dt.date()])
+    session = np.isin(ny.dt.date().to_numpy(), p.dates)
+    today = p.dates[e["_t"].to_numpy()] == ny.dt.date().to_numpy()
+    assert np.array_equal(today, session & (clock < end)) and (clock[today] >= 930).sum() > 50
+
+
 def _first_day(accepted, filed, at):
     """The rule in plain words: the first day whose decision comes after the time, not before the
     filing date."""
     ny = accepted.astimezone(config.NY)
-    cutoff = 565 if at == "open" else cutoff_minute(ny.date())  # (12:30 on a half day)
+    cutoff = 565 if at == "open" else cutoff_minute(ny.date()) + 15  # (12:45 on a half day)
     after = ny.hour * 60 + ny.minute >= cutoff
     return max(filed, ny.date() + timedelta(days=int(after)))
 
@@ -198,7 +246,9 @@ def test_a_report_counts_from_its_acceptance(data, at):
 
 
 @pytest.mark.parametrize(("stamp", "filed", "close", "open_"), [
-    ((6, 16, 29), 6, 7, 7),  # after 15:30: both the day after
+    ((6, 16, 29), 6, 7, 7),  # after 15:45: both the day after
+    ((6, 15, 45), 6, 7, 7),
+    ((6, 15, 44), 6, 6, 7),
     ((6, 10, 0), 6, 6, 7),
     ((6, 9, 24), 6, 6, 6),
     ((6, 18, 5), 7, 7, 7),  # after 17:30 it has the next day's date, and is out that morning
@@ -226,17 +276,27 @@ def test_odd_times_of_acceptance(monkeypatch, stamp, filed, close, open_):
         assert fund_ontime.on_time(lf, at).collect()["_day"].to_list() == [date(2018, 3, want)]
 
 
-def test_a_release_counts_from_the_morning_it_came_out(data):
+@pytest.mark.parametrize("at", ["open", "close"])
+def test_a_release_counts_from_its_acceptance(data, at):
     """Of two releases on a day the last one's time counts: it may be the one with the numbers."""
-    rows = fund_ontime.rows(["eps_sue"], "open")
+    from veyra.sec.filings import known_from
+
+    rows = fund_ontime.rows(["eps_sue"], at)
     f = pl.read_parquet(config.DATA_DIR / "clean/sec/filings.parquet").filter(pl.col("form") == "8-K")
-    last = {(c, d): a for c, d, a in f.group_by("cik", "filed").agg(pl.col("accepted").max()).iter_rows()}
+    f = f.group_by("cik", known_from(pl.col("accepted")).alias("known")).agg(pl.col("accepted").max())
+    last = {(c, d): a for c, d, a in f.iter_rows()}
     was = pl.read_parquet(config.DATA_DIR / timing.FUND).filter(pl.col("item") == "eps_sue")
     was = was.filter(pl.col("avail") <= pl.col("filed"))
     got = {(c, e): a for c, e, a in rows.select("cik", "end", "avail").iter_rows()}
-    moved = 0
+    moved, p = 0, data[1]
+
+    def p_row(day):
+        return np.searchsorted(p.dates, np.datetime64(day))
+
     for c, e, d in was.select("cik", "end", "avail").iter_rows():
-        assert got[c, e] == _first_day(last[c, d], d, "open")
+        first = last[c, d].astimezone(config.NY).date()
+        day = _first_day(last[c, d], d if at == "open" else first, at)
+        assert p_row(got[c, e]) == p_row(day)
         moved += got[c, e] != d
     assert 0 < moved < was.height
 
@@ -290,9 +350,14 @@ def test_each_kind_has_its_own_fundamentals():
         assert np.array_equal(o.fund("equity"), ops.delay(fund["equity"], 1), equal_nan=True)
         assert c.fund("equity") is fund["equity"]
         assert o.fund("mcap") is o.mcap_now
-        assert np.array_equal(c.mcap_now, c.mcap_1530, equal_nan=True)
+        q = snap["q_1545" if c.on_time else "q_1530"]
+        assert np.array_equal(c.mcap_now, fund["mcap"] * q, equal_nan=True)
+        assert c.r_now is snap["r_1545" if c.on_time else "r_1530"]
+        assert c.logp_now is snap["logp_1545" if c.on_time else "logp_1530"]
         with pytest.raises(TooEarly):
             _ = o.r_1530
+        with pytest.raises(TooEarly):
+            o.snap("last_1545")
 
 
 def test_the_library_keeps_its_fundamentals(monkeypatch):
@@ -335,6 +400,18 @@ def test_row_of(at):
     want = {"close": [1, 1, 2, 2, 3, 0], "open": [1, 2, 2, 3, 3, 0]}[at]
     assert timing.row_of(days, np.array(known, dtype="datetime64[D]"),
                          pl.Series(stamp, dtype=pl.Datetime("us", "UTC")), at).tolist() == want  # fmt: skip
+
+
+def test_what_came_out_at_1535_belongs_to_the_day():
+    days = np.array(["2018-03-01", "2018-03-02", "2018-03-05", "2018-07-03"], dtype="datetime64[D]")
+    fri, half = date(2018, 3, 2), date(2018, 7, 3)  # (an early close)
+    stamp = [_utc(fri, 15, 29), _utc(fri, 15, 30), _utc(fri, 15, 44), _utc(fri, 15, 45), _utc(half, 12, 44),
+             _utc(half, 12, 45), _utc(fri, 15, 35)]  # fmt: skip
+    # (the day after, the session after, and one put in a week later)
+    known = ["2018-03-02", "2018-03-03", "2018-03-05", "2018-03-05", "2018-07-04", "2018-07-05", "2018-03-12"]
+    known, stamp = np.array(known, dtype="datetime64[D]"), pl.Series(stamp, dtype=pl.Datetime("us", "UTC"))
+    assert timing.row_of(days, known, stamp, "close").tolist() == [1, 1, 1, 2, 3, 4, 3]
+    assert timing.row_of(days, known, stamp, "close_1530").tolist() == [1, 2, 2, 2, 4, 4, 3]
 
 
 def test_every_table_the_check_cuts_has_a_rule_for_the_morning():
