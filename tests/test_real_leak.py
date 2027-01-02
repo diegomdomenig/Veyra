@@ -608,7 +608,7 @@ def test_share_classes_of_one_company_move_with_their_own_close(data, monkeypatc
     co[:, 1] = 0
     q = dataclasses.replace(p, company=co)
     mcap = np.ones((T, N), dtype=np.float32)
-    monkeypatch.setitem(L._MCAPS, id(q), (q, mcap))
+    monkeypatch.setitem(L._MCAPS, (id(q), False), (q, mcap))
     w = L.World(q, ctx(), 220, True)
     out = w.one_company(np.full((w.T, N), 7.0))
     assert np.allclose(out[220, :2], w.factor()[:2])

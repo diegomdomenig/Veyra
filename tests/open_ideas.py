@@ -286,11 +286,12 @@ def release_from_the_store(p, ctx):
 
 
 def _reports_of(p, hours):
-    """10-K and 10-Q accepted at these hours, used on their filing date."""
+    """Companies whose (last) report of a date was accepted at these hours of it, on that date."""
     ny = pl.col("accepted").dt.convert_time_zone("America/New_York").dt
-    f = pl.scan_parquet(config.DATA_DIR / "clean/sec/filings.parquet").filter(
-        pl.col("form").is_in(["10-K", "10-Q"]) & ny.hour().is_in(hours)
-        & (ny.date() == pl.col("filed")))  # fmt: skip
+    f = pl.scan_parquet(config.DATA_DIR / "clean/sec/filings.parquet")
+    f = f.filter(pl.col("form").str.contains("^10-[KQ]")).group_by("cik", "filed")
+    f = f.agg(pl.col("accepted").max()).filter(
+        ny.hour().is_in(hours) & (ny.date() == pl.col("filed")))  # fmt: skip
     own = pl.scan_parquet(config.DATA_DIR / FUND_TABLE).filter(pl.col("item") == "assets")
     e = own.join(f.select("cik", "filed").unique(), on=["cik", "filed"]).collect()
     e = _by_cik(p, e, "cik")

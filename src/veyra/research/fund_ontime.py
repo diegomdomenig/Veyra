@@ -141,6 +141,14 @@ def rows(items, at: str) -> pl.DataFrame:
     return _dated(lf, at)
 
 
+def companies(ids: list[str]) -> list:
+    """Whose reports each stock reads (``sec.ciks.for_ids``). A name of its own for ``real_leak``:
+    its worlds end every open span on the last day, here a day too early."""
+    from veyra.sec import ciks
+
+    return ciks.for_ids(ids)
+
+
 def _bounded(who: list, *frames) -> tuple[list, list]:
     """``who`` (``sec.ciks.for_ids``) and ``frames`` with a number for each (CIK, first, last day) in
     place of the CIK. The days say which reports of a company are a stock's, where it changed from
@@ -195,10 +203,10 @@ def _before_the_open(p):
 def market_cap(p, at: str) -> np.ndarray:
     """``sec.fundamentals.market_cap`` with the share counts of this kind (same steps)."""
     from veyra.research.panel import company_best
-    from veyra.sec import caps, ciks, fsds
+    from veyra.sec import caps, fsds
     from veyra.sec import fundamentals as U
 
-    who = ciks.for_ids(p.ids)
+    who = companies(p.ids)
     q = _before_the_open(p) if at == "open" else p
     classes = None
     if fsds.CLASS_SHARES_PATH.exists() and fsds.CLASS_MAP_PATH.exists():
@@ -238,21 +246,21 @@ def _stamp() -> str:
     return F._stamp(files) + "\n" + sources.own_code((__name__,))
 
 
-def load(p, item: str, at: str) -> np.ndarray:
+def load(p, item: str, at: str, now: str = "") -> np.ndarray:
     """``item`` (of ``fund.ITEMS``) on the panel as the decision of ``at`` of each session knows it,
-    read-only. Made and kept when it is missing, or when a table or this module has changed."""
+    read-only. Made and kept when it is missing, or when a table or this module has changed (``now``:
+    ``_stamp()`` when the caller has it)."""
     from veyra.research import derived
-    from veyra.sec import ciks
     from veyra.sec.fundamentals import asof
 
     d = F._dir(p) / f"at_{at}"  # (folders: ``derived`` goes by the files beside them)
-    path, now = d / f"{item}.npy", _stamp()
+    path, now = d / f"{item}.npy", now or _stamp()
     if not F._fresh(path, now):
         log.info("fundamentals on time: laying %s (%s)", item, at)
         if item == "mcap":
             a = market_cap(p, at)
         else:
-            who, (x,) = _bounded(ciks.for_ids(p.ids), rows([item], at))
+            who, (x,) = _bounded(companies(p.ids), rows([item], at))
             a = asof(x, item, p.dates, who)[0]
         d.mkdir(parents=True, exist_ok=True)
         tmp = d / f"{item}.{os.getpid()}.tmp.npy"
@@ -268,8 +276,9 @@ def load(p, item: str, at: str) -> np.ndarray:
 
 
 def build(p) -> None:
-    """Make every array that is missing (about three minutes for all). To be called before ideas
+    """Make every array that is missing (about four minutes for all). To be called before ideas
     run: an idea may not write."""
+    now = _stamp()
     for at in ("close", "open"):
         for item in F.ITEMS:
-            load(p, item, at)
+            load(p, item, at, now)
