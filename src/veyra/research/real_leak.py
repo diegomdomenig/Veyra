@@ -2099,7 +2099,10 @@ def check(
                 f"look-ahead: with nothing known {what}, scores up to {day} change: "
                 f"{d2.text(p)}", LOOK_AHEAD))  # fmt: skip
     if not out and dated and events and same_day:
-        out += _late_rows(fn, p, ctx, raw, rtol, at, info)
+        try:
+            out += _late_rows(fn, p, ctx, raw, rtol, at, info)
+        except Exception as e:  # noqa: BLE001 - reported
+            out.append(Problem(f"error: with a part of the events left out: {_error(e)}", ERROR))
     if not out and set(EDITED) & set(info["read"]) and _reaches(fn, set(EDITED.values())):
         uncovered |= _late_edits(fn, p, ctx, rows, same_day, future_members, raw, rtol, at)
     if control is not None:
@@ -2185,11 +2188,11 @@ def _late_rows(fn: AlphaFn, p: Panel, ctx: Ctx, raw: np.ndarray, rtol: float, at
             seen.append(c)
             day = p.dates[c].astype("datetime64[D]").item()
             after = lambda d, day=day: d > day  # noqa: E731
-            d = compare(raw, run(after)[: c + 1], p.primary, rtol=rtol)
-            if d is None:
+            x = run(after)[: c + 1]
+            if compare(raw, x, p.primary, rtol=rtol) is None:
                 continue
             whole = run(lambda d: pl.lit(False))  # (else the stored arrays are out of date)
-            if (d := compare(whole, run(after)[: c + 1], p.primary, rtol=rtol)) is not None:
+            if (d := compare(whole, x, p.primary, rtol=rtol)) is not None:
                 info["events"] = [str(p.dates[c]) for c in seen]
                 hour = {"open": "09:25", "close": "15:45"}.get(what, "15:30")
                 return [Problem(
@@ -2213,10 +2216,10 @@ def _begins(full: np.ndarray, less: np.ndarray, univ: np.ndarray, gone: np.ndarr
         _, spread, size = _spread(a[fa & univ[t]])
         gap = np.where(fa & fb, np.abs(a - b), np.where(fa != fb, np.inf, 0.0))
         unit = spread or size or 1.0
-        now = (gap > RTOL * unit) & univ[t], (gap > 0.1 * unit) & univ[t]
-        total += int(now[0].sum())
-        if was is not None:
-            little[t], much[t] = (int((n & ~w).sum()) for n, w in zip(now, was, strict=True))
+        now = gap > RTOL * unit, gap > 0.1 * unit
+        total += int((now[0] & univ[t]).sum())
+        if was is not None:  # (a name that has just joined the universe does not begin to change)
+            little[t], much[t] = (int((n & ~w & univ[t]).sum()) for n, w in zip(now, was, strict=True))
         was = now
     days = []
     for n in (little, much):
