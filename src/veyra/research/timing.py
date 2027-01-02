@@ -167,6 +167,7 @@ TABLES: list[tuple[str, Table]] = [
     ("clean/sec/fsds/class_shares.parquet", _ACCEPTED),
     ("clean/sec/fsds/class_map.parquet", _by_accn()),
     ("clean/sec/text/sections/*/*.parquet", _ACCEPTED),
+    ("clean/sec/text/release_lines/*.parquet", _ACCEPTED),
     ("clean/sec/text/*", _by_accn()),
     ("clean/sec/fundamentals.parquet",
      Table("avail", rule="report",

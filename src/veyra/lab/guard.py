@@ -70,7 +70,7 @@ CLOSED = (  # evaluation, results, downloads: no idea reaches them, and ``Librar
 )  # fmt: skip
 # what an idea may import of ours: what these give ends with the panel (``WHOLE``: is cut)
 HELPERS = ("veyra.config", "veyra.macro.asof", "veyra.qa.nyse_calendar", *(f"veyra.research.{m}" for m in (
-    "alphas", "factors", "figures", "fund", "ops", "relations", "timing",
+    "alphas", "factors", "figures", "fund", "ops", "relations", "released", "timing",
 )))  # fmt: skip
 WHOLE = ("veyra.macro.asof", "veyra.research.timing")  # modules that hand out whole tables, not arrays on the panel
 # of ``factors``, ``figures`` and ``fund_ontime``: what fills and clears the disk, and the observations

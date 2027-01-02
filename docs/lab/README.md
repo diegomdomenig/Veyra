@@ -326,6 +326,7 @@ def paid_ahead(p, ctx):
 - Many companies report some items only once a year or not at all: look at how many stocks have a value before you compare. Values are as filed: a shell before a merger has assets of 10 dollars, and a ratio over them is a million. Rank ratios or bound them (`factors.standardize(ctx, x)` does). Values are in dollars. Earnings per share are as reported (`eps_q`, `eps_ttm`): to compare quarters take `eps_adj_q`, which is on one share basis, and only its ratios and signs mean something.
 - Reports in this form begin in 2009 to 2011, smaller companies last: a value four quarters back is rare before 2011.
 - The market cap is no figure of a report: `ctx.mcap_now`.
+- **From the release instead of the report**: `released.first(ctx, item)` (`from veyra.research import released`) has the number of the quarter where the earnings release prints it days before the 10-Q: `.value` (NaN once the report is there), `.age` (sessions since the number was first public, by either way) and `.early`. For `cfo_q`, `capex_q`, `receivables`, `inventory` and a dozen more (`released.FLOWS`, `released.BALANCES`). A number counts only when last year's number beside it is the one on file. While `.value` stands, the same quarter of last year is `figures.figure(ctx, item, ago=3)`. `released.lines(ctx, name)` gives the lines as printed, also those no report has (`backlog`, `segment`, `guidance` ...); their names are in `sec/release_lines.py`.
 
 ### What there is to use
 
@@ -371,7 +372,7 @@ The lab tests this in two ways when the gross Sharpe is above the luck bar, or w
 
 Write files, use the network, start programs or change settings. For random numbers use `np.random.default_rng(a fixed number)`; `np.random.Generator` is fine as a type. `@njit` works, `@njit(cache=True)` is refused: leave the `cache` out. Evaluation modules and stored results are closed: the lab evaluates, on 2012-2023 only. A file that tries is refused with the line and the reason.
 
-**Imports**: numpy, polars, numba, scipy (not `scipy.io`), of veyra `config`, `research.alphas`, `research.ops`, `research.factors`, `research.figures`, `research.fund`, `research.relations`, `research.timing`, `macro.asof` and `qa.nyse_calendar`, and of the standard library `__future__`, `bisect`, `calendar`, `collections`, `dataclasses`, `datetime`, `enum`, `functools`, `itertools`, `math`, `operator`, `re`, `statistics`, `typing` and `warnings`. For paths `config.DATA_DIR / "clean/..."` is enough: no `os`, no `pathlib`.
+**Imports**: numpy, polars, numba, scipy (not `scipy.io`), of veyra `config`, `research.alphas`, `research.ops`, `research.factors`, `research.figures`, `research.fund`, `research.relations`, `research.released`, `research.timing`, `macro.asof` and `qa.nyse_calendar`, and of the standard library `__future__`, `bisect`, `calendar`, `collections`, `dataclasses`, `datetime`, `enum`, `functools`, `itertools`, `math`, `operator`, `re`, `statistics`, `typing` and `warnings`. For paths `config.DATA_DIR / "clean/..."` is enough: no `os`, no `pathlib`.
 
 **What you get is read-only**: `p` with its arrays and its lists `p.ids` and `p.cik`, arrays from `ctx`, and what the library's helpers keep. A change in place stops with an error, by whatever way (`list.sort(p.ids)` too). Work on a copy: `x.copy()`, `sorted(p.ids)`, `list(p.ids)`.
 
@@ -518,6 +519,7 @@ Paths are relative to `config.DATA_DIR`. Not every column is listed: ask `ctx.ev
 | `clean/sec/events_ipos.parquet` | `security_id, first_date, kind` (IPO, spin-off ...); ends in December 2022 | `first_date` |
 | `clean/sec/merger_terms.parquet` | from 2012, ends in December 2021: `security_id, target, acquirer, consideration, cash_per_share, exchange_ratio, premium_pct, expected_close` | `known` |
 | `clean/sec/text/features.parquet` | words and tone of 10-K, 10-Q and 8-K exhibits by `section`: `n_words, lm_negative, lm_positive, lm_uncertainty, cos_prev, jac_prev, dlog_words, tone`; the texts are in `text/sections/year=YEAR/` | `known` |
+| `clean/sec/text/release_lines/YEAR.parquet` | lines of the tables in earnings releases as printed, two numbers a row: `cik, item, table, label, value, prior, unit, quarters, period, prior_period, checked`; read them with `released` | `known` |
 | `clean/sec/text/major_customers.parquet` | `cik, fiscal_year, customer, pct, sentence` | `known` |
 
 #### The types in `events.parquet`

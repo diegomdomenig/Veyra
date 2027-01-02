@@ -2,6 +2,19 @@
 
 Gross Sharpe, unsmoothed, 2012-2023, neutral to industry, beta, volatility and size, unless said otherwise. "Own" = my own scripts (looks are counted at the end of each cycle). bp = basis points of the stock's own return (without market, industry, beta, volatility, size).
 
+## What I believe now
+
+(Round 1, in-sample 2012-2023 only. Strong = several independent looks agree; half = one look, or a check that did not fit.)
+
+1. **Strong: at the close only good words pay later; bad ones are taken in at once.** Seen with news tone, a lowered outlook, an outlook below the estimate, new bad words in reports and in the first lines of releases. The one exception is the friendly word for no news: "we repeat our outlook".
+2. **Strong: a raised outlook is followed by about 60 to 85 bp over the next quarter**, late (days 22 and after), with or without a headline, whether the price rose or fell on it. It is not distrust; nobody draws the line on.
+3. **Level or change of tone?** It depends on the yardstick. Plain tone: both dead at the close beyond day 1. Raised outlook: the change (first raise all, next raise little). Good words in general: about equal, the change less tied to known factors. Outlook in numbers: the level against the market's estimate beats the change against the own past.
+4. **Half to strong: a report whose text was left alone does better** than a rewritten one; risk factors carry it; which words are new does not matter.
+5. **Half: a headline on a buyback** is followed by 36 bp in days 22-63, only programs of 5% and more; programs read from the release text without a headline did not repeat it, and over 10% it is weaker.
+6. **These stories hardly move together**, so their plain mean (#461) is much steadier than any: 2.11 at the close, 1.59 net. I would count on about 1.5, as its parts were chosen on the same years.
+7. **Not worth more work at the close:** tone of news in any form, kinds of news other than buyback and outlook, analysts' changes, words that agree or disagree with the price, silence on the outlook, promotional headlines.
+8. The gain is smaller in the most liquid third (about half), larger at the open by the first night, which costs eat for most of them at $1M.
+
 ## Cycle 0: what is there, and does any kind of news say where a stock goes?
 
 **The data, as they are.**
@@ -115,3 +128,343 @@ Looks: 19 news forms x 2 auctions; 70 filing forms x 4 windows at the close.
 | control: the same fall, no analyst | 30,336 | 2 | 6 | 11 (2.7) | -3 |
 
 Buybacks: more when it is larger, both halves, all thirds of liquidity (liquid: 9, 4, 20, 27), 11 of 12 years above zero over 63 days. The market reads the headline and not how large it is against the company. Cuts after a fall: the comeback is about four times that of a fall that no analyst confirms; best in 2016, 2018 and 2020, below zero in 2013 and 2015.
+
+**In the lab.** Expected, written in the files before sending: large programs more than small ones, a raised dividend nothing; cuts after a fall above both controls.
+
+| Test | What | Auction | Sharpe | t | 12-17 / 18-23 | 2020-23 | Turnover | Net $1M |
+|---|---|---|---|---|---|---|---|---|
+| #409 | buyback headline in the last 63 sessions | close | **1.13** | 3.8 | 1.50 / 0.90 | 0.93 | 5% | **0.63** |
+| #410 | same | open | 1.57 (09:35-10:00: 1.36) | 5.2 | 1.88 / 1.41 | 1.43 | 5% | 0.02, later 0.14 |
+| #411 | only 5% of the market cap or more | close | **1.08** | 3.8 | 1.54 / 0.83 | 0.53 | 6% | **0.65** |
+| #412 | same | open | 1.43 (1.24) | 5.2 | 1.89 / 1.22 | 0.91 | 6% | 0.07, later 0.24 |
+| #413 | control: under 5% | close | -0.15 | -0.5 | 0.17 / -0.40 | -0.36 | 6% | |
+| #414 | control: raised dividend | close | -0.17 | -0.6 | | | 6% | |
+| #406 | target cut after a fall, 21 sessions | close | 0.36 | 1.2 | -0.10 / 0.68 | 0.60 | 12% | 0.01 |
+| #407 | control: cut without a fall | close | -0.01 | 0.0 | | | 12% | |
+| #408 | control: fall, no analyst | close | 0.44 | 1.4 | 0.27 / 0.55 | 0.73 | 12% | |
+
+(#397 to #405 failed: I had opened the news table by hand.)
+
+**Meaning.** The buyback holds all its predictions: a large one 1.08, a small one nothing, a dividend nothing. About 150 names, all on the long side, 1.2 after momentum and reversal, 1.0 after all styles, and paid for after costs at the close. 2020 and 2023 about zero. **The cut after a fall fails**: no better than the fall alone. My table had t 2.9 from a few stormy months; the book gives each day the same size. Dropped.
+**Next.** If the story is right it must also hold for programs that stand in the company's own release and that no news headline names: same size rule, other events. That is as near to fresh data as I can get.
+
+## Cycle 3: what is rewritten, and the change of tone, held until the next filing
+
+**Question.** A company that rewrites its report has a reason, usually a bad one, and nobody compares 30 pages with last quarter's (Cohen, Malloy and Nguyen, "Lazy prices"). Is the slow effect of cycle 1 there in a plain book, and does the tone of the release, against the company's own past, do anything when it is held?
+**Expected, before the test.** Like the last one (share of common words, mean rank over all sections, held to the next filing): 0.6. Not longer than the last one: 0.5. Both: 0.7 at 3 to 4% turnover. Control, the *release* like the last one: 0 (a release reports numbers, it must change). Tone of the release against its own mean: 0.5; its level: less. Wrong if the control does as well, or if the two together stay under 0.4. To be fair: I have seen the event table for these on the same years.
+
+| Test (close) | What | Sharpe | t | 12-17 / 18-23 | 2020-23 | Turnover | Net $1M, best |
+|---|---|---|---|---|---|---|---|
+| #415 | words in common with the last report | 0.75 | 2.4 | 0.48 / 0.95 | 0.91 | 4% | 0.62 |
+| #416 | not longer than the last | 0.72 | 2.5 | 1.10 / 0.45 | 0.31 | 6% | 0.09 |
+| **#417** | **mean of the two** | **1.09** | 3.8 | 1.15 / 1.08 | **0.97** | 5% | **0.54** |
+| #418 | control: release like the last one | 0.28 | 1.0 | 0.40 / 0.21 | 0.46 | 4% | -0.03 |
+| #419 | tone of the release less the usual tone, held | 0.39 | 1.3 | 0.31 / 0.45 | 0.64 | 4% | 0.11 |
+| #420 | level of the tone, held | 0.37 | 1.2 | 0.00 / 0.66 | 0.43 | 3% | 0.08 |
+
+**Meaning.** Better than I expected (1.09 against 0.7). Both sides earn, 11 of 12 years are above zero, no weaker since 2018, 1.18 after all styles, and nothing in the lab looks like it. It sits in the two less liquid thirds (0.66, 0.89; liquid 0.28). The control says little. **Held tone is nothing, neither level nor change** (0.37, 0.39), and the change is half momentum.
+**Next.** What kind of new words does it: bad ones (then it is news nobody read), or any (then it is disorder)?
+
+## Cycle 4: which new words; and buybacks that no headline names
+
+**Question A.** Is it bad news nobody compared, or any rewriting? **Expected:** growth of bad words carries it, growth of good words nothing. Wrong if good words hurt as much.
+
+| Test (close) | What | Sharpe | t | 12-17 / 18-23 | 2020-23 | Net $1M, best |
+|---|---|---|---|---|---|---|
+| #421 | minus growth of negative, uncertain, legal words | 0.51 | 1.8 | 0.97 / 0.18 | 0.03 | -0.12 |
+| #422 | control: minus growth of positive words | 0.15 | 0.5 | 0.87 / -0.37 | -0.62 | -0.42 |
+| #423 | unchanged, only risk factors | 0.91 | 3.2 | 0.64 / 1.13 | 0.88 | 0.51 |
+| #424 | unchanged, without risk factors | 0.88 | 3.0 | 1.15 / 0.69 | 0.65 | 0.41 |
+| #425 | like, not longer, no new bad words | 0.88 | 3.1 | 1.14 / 0.72 | 0.58 | 0.36 |
+
+**Meaning.** My expectation is half wrong. Bad words count for more than good ones, but counting them is worse than simply asking how much was rewritten, and adding them takes 0.2 away. So the sign is not in the kind of word; that there was something to rewrite is the news. The two halves of the report say it independently (correlation of their P&L 0.36), each with about 0.9: that speaks for the effect. #417 stays as it was.
+
+**Question B, before the look.** New programs named in the text of the release with an amount, not seen in the company's releases of the last 400 days, and without a headline on a buyback within five sessions. **Expected:** if the market misses the size and not only the headline, large ones (5% of the cap and more) gain 60 bp or more in 63 sessions, small ones nothing. Wrong if large ones without a headline give under 30.
+
+**Seen** (own, 14 rows x 5 windows; about 380 new programs a year read in releases, 28% with a headline near; bp, t):
+
+| | a year | day 1 | days 2-5 | days 6-21 | days 22-63 | days 64-126 |
+|---|---|---|---|---|---|---|
+| with a headline, 5% of the cap and more | 73 | 16 (1.9) | 39 (2.9) | 43 (2.2) | 26 | -16 |
+| **no headline, 5% and more** | 147 | 7 (1.2) | 23 (2.7) | 16 (1.2) | **-48 (-1.7)** | 20 |
+| no headline, 3 to 5% | 46 | 5 | 17 | 47 (1.8) | 59 (1.4) | -32 |
+| no headline, under 3% | 77 | -10 | 12 | 1 | 52 | -3 |
+
+**Wrong by my own limit**: about 0 bp in 63 sessions where I asked for 60. The first month is there (46 bp, mostly before 2018), then it goes back, and size says nothing. So "the market does not read the size" is not confirmed outside the headlines. Two readings: a program told in a sentence of a release is often one that was known (my reader cannot tell for sure), or #409 to #412 are partly luck. I lower my trust in them from fairly sure to half.
+
+## Cycle 5: the outlook, as numbers in a headline
+
+**Question.** Headlines give what a company sees for the coming quarter or year beside the estimate printed on that day (no later edits, unlike the table of consensus). About 5,000 such numbers a year from 2013, 600 a year before. Is an outlook above the estimate taken in late? And does it say more than the results beside it?
+**Expected, before the look.** Outlook above less below: 20 bp per unit held over 21 to 63 sessions at the close, more for sales than for profit, weaker since 2018. Results against the estimate: nothing at the close ("release" found that drift dead). Wrong if the outlook is no better than the results.
+
+**Seen** (own, 21 rows x 4 windows, close and open; outlook or result less the estimate, over the estimate; bp, t, close):
+
+| | a year | day 1 | days 2-5 | days 6-21 | days 22-63 | the last in 12-17 / 18-23 / 20-23 |
+|---|---|---|---|---|---|---|
+| **outlook, all: 1% above or more** | 628 | 15 (3.8) | 0 | 9 | **84 (4.7)** | 82 / 86 / 93 |
+| 1% below or more | 737 | -3 | 9 (1.8) | -11 | -10 | -8 / -13 / -33 |
+| by rank | 1,846 | 9 (3.6) | -1 | 10 | 42 (3.4) | 44 / 40 / 61 |
+| sales of the coming quarter, above | 283 | 3 | -10 | 28 (1.8) | **125 (3.6)** | 108 / 135 / 95 |
+| profit of the coming quarter, above | 290 | 15 (3.0) | 7 | 21 | 72 (3.3) | 37 / 102 / 118 |
+| profit of the year, above | 237 | 14 (2.7) | 6 | 8 | 51 (2.3) | 94 / 24 / 47 |
+| control: results, profit by rank | 2,530 | 5 (2.4) | -5 | -1 | 8 | |
+| control: results, sales by rank | 2,338 | 2 | -5 | 0 | 15 (1.6) | |
+
+Twice what I had expected, and not weaker since 2018. Nothing happens for a month, then most of it comes in the weeks in which the next release falls. So the outlook is believed too little: who promises more than expected delivers it, and only then the price moves. At the open the same (90 in days 22-63).
+**Before the lab.** Expected: outlook held 63 sessions 1.0, sales better than profit, results as printed under 0.3; most of it after the first month.
+
+| Test | What | Auction | Sharpe | t | 12-17 / 18-23 | 2020-23 | Turnover | Net $1M, best |
+|---|---|---|---|---|---|---|---|---|
+| **#426** | **outlook against the estimate, 63 sessions** | close | **0.97** | 3.2 | 0.77 / 1.13 | **1.04** | 6% | **0.51** |
+| #427 | same | open | 1.16 (09:35-10:00: 1.04) | 3.8 | 0.97 / 1.33 | 1.23 | 6% | -0.57 |
+| #428 | only sales | close | 0.63 | 2.2 | 0.39 / 0.83 | 0.79 | 6% | 0.41 |
+| #429 | only profit | close | 0.85 | 2.8 | 0.76 / 0.93 | 0.89 | 6% | 0.31 |
+| #430 | control: only the first month | close | 0.39 | 1.4 | 0.02 / 0.70 | 0.91 | 19% | 0.40 |
+| #431 | control: results as printed | close | 0.14 | 0.5 | 0.59 / 0.03 | 0.17 | 7% | 0.22 |
+
+**Meaning.** As written down before: 0.97 for an expected 1.0, results nothing, most of it after the first month. 0.92 after momentum and reversal, though it goes along with momentum (0.52). 2012 and 2013 are thin because few numbers were printed. The liquid third is weak (0.23). Wrong: sales are not better than profit.
+
+## Cycle 6: when is the promise paid, and is it the level or the change?
+
+**Question.** (a) If disbelief is the reason, the gain must come at the next release (the proof) and shortly before, not evenly. (b) The owner's question again, now with numbers: some companies always promise little, so an outlook above the estimate should say more when it is better than the company's own usual one. **Expected:** (a) a third or more of the gain in the few days around the next release; (b) outlook less own mean of the last eight better than the plain one. **Wrong if** (a) it is spread evenly, (b) the plain one is as good.
+
+**Seen** (own; clock to the next release; 92% of the outlooks come with a release, the next one is 63 sessions later in the median; bp, t):
+
+| Outlook above by 1% or more (7,353) | sessions | bp | 12-17 / 18-23 / 20-23 |
+|---|---|---|---|
+| first 5 | 5 | 12 (1.4) | 16 / 10 / -3 |
+| from then to 11 before the next release | 43 | 37 (2.4) | 34 / 39 / 54 |
+| 10 to 2 before it | 9 | **21 (3.0)** | 32 / 14 / 20 |
+| the 4 around it | 4 | **20 (1.6)** | 7 / 28 / 21 |
+| 3 to 21 after | 19 | 21 (2.1) | 16 / 24 / 25 |
+| 22 to 63 after | 42 | 30 (1.7) | 31 / 30 / 32 |
+| *below* by 1% or more, sold: all six | | -6, 14, 2, 8, -4, -7 | |
+
+Own books (18): hold 21, 42, 63, 90, 126 sessions: 0.39, 0.50, 0.99, 0.82, 0.84. Sign alone 0.90. **Only above, long: 1.08** (1.07 / 1.09, 2020-23 1.00; net $1M 0.76). Companies with a past of three outlooks: plain 0.92 (2018-23 1.29), **less the own usual outlook 0.49**, the usual alone 0.32, less the last outlook 0.44.
+
+**Meaning.** (a) Half right: per session the days around the next release pay two to five times as much as the others, but they make only a third of the whole; it goes on for half a year. (b) **Wrong: here the level wins, not the change.** The estimate already knows how a company usually talks. So the answer to the owner's question gets a shape: words need a yardstick for what was expected. Where a market estimate stands beside them it is the best yardstick; where none is there (tone), the company's own past is the second best, and it is a weak one.
+(c) New: good promises are believed too little, bad ones at once. Only the long side pays.
+
+## Cycle 7: the same promise in the company's own words
+
+**Question.** Most releases with an outlook get no headline with an estimate. If a good promise is believed too little, then a release that says in words that the outlook is *raised* must do the same, also where no such headline was printed: other events, no number, no estimate. Words "raises / increases ... guidance / outlook / forecast" in the first 1,500 characters of the EX-99 (about 600 a year), the same for lowered (50) and repeated (470).
+**Expected, before the look.** Raised: 60 bp in 63 sessions at the close, in both halves, most after the first month, and as well without a headline on an outlook above the estimate. Lowered: about nothing. Repeated: nothing or less. **Wrong if** raised without a headline gives under 30.
+
+**Seen (own study, close, core model; 13 event rows, 9 books).** bp after the decision, t, and the two halves / 2020-23:
+
+| Event | a year | days 2-5 | 6-21 | 22-63 | 64-126 |
+|---|---|---|---|---|---|
+| raised, first lines | 556 | 6 | 15 (1.4) | **62 (3.8)**, 88/43/66 | 52 (2.4), 94/22/27 |
+| of these, no outlook headline near | 373 | 13 (2.2) | 24 (2.0) | **57 (2.7)**, 88/32/75 | 63 (2.9) |
+| raised, further down | 279 | 3 | -4 | 46 (2.2) | 30 (1.0) |
+| lowered, anywhere | 190 | -3 | 9 | 52 (1.5) | 24 (0.7) |
+| **repeated**, first lines | 385 | 11 | -27 (-3.2) | **-52 (-2.6)**, -14/-92/-129 | -44 (-1.8) |
+| repeated, anywhere | 628 | -3 | -17 (-2.4) | -48 (-2.9), -19/-82/-116 | -32 |
+| an outlook, none of these | 4,479 | 4 | -3 | 6 (1.2) | 10 |
+| headline above, not raised in words | 502 | 1 | 12 | 74 (4.0), 59/83/96 | 38 |
+
+Books: raised until the next release 1.17 (1.37/1.02; 2020-23 1.11; net 0.87; 1.20 after momentum), the same for 126 sessions 1.44 (1.81/1.16; net 1.22), repeated -0.87 (-0.53/-1.13; 2020-23 -1.23), raised less lowered 0.91, raised or headline above 1.43 (1.72/1.25; net 1.17).
+
+**Meaning.** As expected (60): the raised outlook pays about 60 bp, late and not at once, and without a headline as well, so this is not a fault of one news vendor's estimates. Lowered gives nothing, as expected; the book "raised less lowered" is worse than raised alone. Repeated was written down as "nothing or less" and is clearly less, mostly since 2018; the headline kind "guidance repeated" of cycle 0 said the same (-57). So three steps: raised up, repeated down, lowered nothing. Two warnings: the longer hold was not predicted (I wrote 63) and was the better of two seen; and the raised book is 0.41 like momentum, though it stays after it.
+
+**To the lab (`c7_raised.py`), expected before:** raised 63 sessions 1.1 at the close and 1.2 at the open; raised held 126: 1.3 (chosen after seeing, so count it lightly); repeated short 0.8, and weak before 2018; raised less repeated 1.3; outlook above the estimate only 1.0; control "an outlook, neither raised nor repeated" 0.3.
+
+| Test | What | Sharpe (t) | 12-17 / 18-23 | 2020-23 | Turnover | Net $1M, best half-life |
+|---|---|---|---|---|---|---|
+| #442 | raised, 63, close | 1.17 (4.0) | 1.34/1.04 | 1.16 | 5% | 1.00 (5) |
+| #443 | same, open | 1.47 (4.9); 09:35-10:00 1.40 | 1.54/1.43 | 1.66 | 5% | -0.00 |
+| #444 | raised, up to 126, close | 1.44 (5.0) | 1.78/1.19 | 1.29 | 5% | 1.06 (0) |
+| #445 | repeated, short, close | 0.88 (3.1) | 0.51/1.15 | 1.30 | 6% | 0.90 (60) |
+| **#446** | raised less repeated, close | **1.28 (4.6)** | 1.24/1.34 | 1.50 | 6% | 1.11 (10) |
+| **#447** | same, open | **1.57 (5.5)**; 09:35-10:00 1.47 | 1.37/1.74 | 1.99 | 6% | 0.57 (5); from 09:35-10:00 0.72 |
+| #448 | control: an outlook, neither | 0.41 (1.4) | 0.45/0.39 | 0.07 | 5% | 0.06 |
+
+**Meaning.** All five as written down beforehand (1.1, 1.3, 0.8, 1.3, 0.3). #446 is positive in all 12 years, long and short side earn alike (0.50, 0.60), and 1.40 is left after styles. It pays in the middle third by liquidity (1.39), less in the liquid one (0.48). Fewer than 1,100 events a year, so each year rests on few names. The gain at the open over the close is again the first night.
+
+## Cycle 8: change or level, belief, and is the pattern a lucky one?
+
+**Question 1, the owner's.** Raised after a raise last quarter, or for the first time; repeated after a raise, or as always. If change is what matters, the first raise and the first "only repeated" carry it all. **Expected:** first raise 80 bp against 45 in 63 sessions; repeated after a raise -80, habitual -40.
+**Question 2, belief.** Raised and the price fell until the decision, against raised and it rose. If too little belief is the reason, the distrusted raise pays more: 80 against 45. If drift is all there is, the other way round.
+**Question 3.** Neighbours of the pattern: first 750, 1,500, 3,000, 6,000 characters, 3, 7, 12 words between verb and noun, holds 21 to 190, only the strict words (raises, reaffirms). **Expected:** all within 0.3 of #446, weaker the further down the text. **Wrong if** it lives on one setting.
+
+**Seen (own, close; 14 event rows, 17 books).** bp in days 22-63 (t), halves, 2020-23:
+
+| Event | a year | 22-63 | 12-17 / 18-23 / 20-23 |
+|---|---|---|---|
+| raised, last release did not | 343 | **85 (4.3)** | 99/74/117 |
+| raised, last raised too | 214 | 24 (1.2) | 67/-4/-10 |
+| raised, last only repeated | 57 | 135 (3.0) | 78/187/295 |
+| repeated, last raised | 42 | -3 | |
+| repeated, last repeated | 108 | -73 (-2.6) | -60/-88/-107 |
+| repeated, last neither | 233 | -50 (-2.2) | 3/-108/-161 |
+| neither, last repeated | 216 | -74 (-2.5) | -87/-59/-116 |
+| raised, price down / flat / up | 165/61/326 | 64 / 59 / 62 | |
+| repeated, price down / flat / up | 169/55/157 | -31 / -117 / -51 | |
+
+Books: first raise 1.30 (1.39/1.25; 2020-23 1.60), **raised again 0.13**; patterns with 1,500 to 6,000 characters and 3 to 12 words 1.27 to 1.38, only 750 characters 0.97, strict words 0.93; holds 21/42/63/90/126/190: 0.38/0.79/1.29/1.55/1.56/1.56.
+
+**Meaning.** (1) For the owner's question: on the good side it is the change. The first raise pays all of it, a raise after a raise nothing since 2018. On the bad side it is the state: a company that keeps repeating goes on falling behind, and "only repeated after a raise", where I expected the most, gives nothing (42 a year, so a weak answer). Half right. (2) My story of distrust is **wrong as told**: the raise pays the same whether the price fell or rose on it. So it is not that readers doubt this message; rather nobody draws the line on from it. (3) The pattern does not live on one setting. The gain needs to be held until the next release; 63 was cautious, everything from 90 up is the same because the next release ends it. Lowering down-text or more words changes little.
+
+**To the lab (`c8_first_raise.py`), expected before:** first raise, until the next release 1.3; raised again 0.2 (control); first raise less repeated, until the next release 1.5; outlook above the printed estimate, long only 1.0; the plain mean of the two ways to see a good promise (words, headline) 1.6.
+
+| Test | What | Sharpe (t) | 12-17 / 18-23 | 2020-23 | Turnover | Net $1M, best half-life |
+|---|---|---|---|---|---|---|
+| #449 / #450 | first raise, to the next release, close / open | 1.35 (4.7) / 1.77 (5.9), 09:35-10:00 1.59 | 1.63/1.16; 1.92/1.65 | 1.39 / 2.13 | 6% | 1.02 (5) / 0.25, from 09:35 0.46 |
+| #451 | control: raised again | 0.55 (1.9) | 0.91/0.24 | 0.17 | 5% | 0.45 |
+| **#452** | first raise less repeated, close | **1.64 (5.7)** | 1.61/1.70 | 2.04 | 6% | 1.33 (5) |
+| **#453** | same, open | **2.08 (7.0)**, 09:35-10:00 1.93 | 1.91/2.24 | 2.76 | 6% | 0.43; from 09:35 0.66 |
+| #454 | headline above the estimate, long only, close | 1.07 (3.9) | 1.04/1.10 | 1.01 | 6% | 0.74 (10) |
+| **#455** | sum of #452 and #454, close | **1.70 (6.0)** | 1.79/1.68 | 1.84 | 5% | 1.25 (0) |
+| **#456** | same, open | **2.17 (7.4)**, 09:35-10:00 1.97 | 2.23/2.17 | 2.30 | 5% | 0.65; from 09:35 0.76 |
+
+**Meaning.** All five within 0.35 of what I wrote (1.3, 0.2, 1.5, 1.0, 1.6). #452 and #455 are positive in every one of the 12 years; after styles 1.78 and 1.96; long and short side earn the same; in the liquid third 0.68 and 0.95. Honest discount: "first" and "until the next release" were picked with the event table of the same years in sight, #446 (1.28) is the version written before that look. I would count on 1.2 to 1.3 at the close.
+
+## Cycle 9: other words of the first lines, and silence
+
+**Question.** Is "the turn counts, the habit does not" a rule for other words too? Fourteen groups of plain words in the first 1,500 characters of a release, each split in: new (not in the last release), again, gone (in the last one, not in this). And silence: the last release named an outlook anywhere, this one does not.
+**Expected.** New good words (record, strong, above guidance, backlog) +20 to 30 bp in days 22-63, again 0, gone -20. New bad words (challenging, despite, impairment) nothing, as bad news is taken in at once. Silence on the outlook -40. With 14 x 3 rows one or two at |t| 2.5 come by luck, so only the pattern over the good group counts, or a |t| over 3.5.
+
+**Seen (own; 48 event rows, 12 books).** bp in days 22-63, "new / again / gone":
+
+| Good words | new | again | gone | | Bad words | new | again | gone |
+|---|---|---|---|---|---|---|---|---|
+| record ... revenue | 20 | 23 | -4 | | challenging, headwind, weak | 20 | 10 | 7 |
+| strong | 12 | 12 | 2 | | despite | 8 | 93 (2.5) | 3 |
+| above guidance | 44 (1.7) | 53 (1.8) | -7 | | restructuring | 20 | 21 | -11 |
+| backlog, orders | 34 (1.6) | -9 | -20 | | impairment | 22 | -5 | -9 |
+| accelerat- | **71 (3.9)**, 56/80/88 | 40 | 20 | | decline | -1 | -14 | 8 |
+| double-digit | 19 | -2 | 29 | | **Others:** dividend up | -12 | 5 | 23 |
+| margins up | 34 (2.2) | 32 (2.0) | -1 | | buyback | 15 | 10 | -5 |
+| **mean of the good** | **33** | **21** | **3** | | outlook named at all | 31 | 7 | **2 (silence)** |
+
+Books: count of good words 0.97 (1.16/0.89; 2020-23 0.96; turnover 2.6%; net 0.76), change of the count 0.94 (0.73/1.13), new ones 0.78; bad words count -0.18, change 0.04; single new words -0.24 to 0.75.
+
+**Meaning.** All seven good groups are positive when new, as expected (33 against 20 to 30). But "again" pays 21 as well, so for ordinary words level and change are about equal: the turn rule is particular to the raise. Bad words say nothing in any form, as expected, and this is the fourth time (news tone, lowered outlook, outlook below the estimate, words of the first lines): **at the close only good words pay later.** Silence on the outlook gives 2 bp instead of -40: **wrong**. The exception on the bad side is the friendly word for "no news" (repeated).
+
+## Cycle 10: the slow word scores together
+
+**Question.** Good words of the first lines, the promise (#455), the buyback headline (#409) and the unchanged report (#417) have different stories and hardly any correlation. What do they give as a plain mean (each over its own spread across stocks, equal weights, nothing fitted)?
+**Expected.** Good words count 0.95 and its change 0.9 at the close, each 0.3 to 0.4 like the promise. The mean of four 2.2 at the close, net 1.7, 2.6 at the open; without the promise 1.6.
+
+| Test | What | Sharpe (t) | 12-17 / 18-23 | 2020-23 | Turnover | Net $1M, best half-life |
+|---|---|---|---|---|---|---|
+| #457 / #458 | count of good words, close / open | 0.98 (3.8) / 1.31 (4.9) | 1.13/0.91; 1.41/1.28 | 1.01 / 1.38 | 4% | 0.48 / -0.38 |
+| #459 | change of the count, close | 0.94 (3.3) | 0.71/1.13 | 1.31 | 6% | 0.23 |
+| #460 | mean of good words, buyback, unchanged | 1.77 (6.1) | 1.94/1.70 | 1.70 | 5% | 1.20 (0) |
+| **#461** | the same with the promise, close | **2.11 (7.3)** | 2.45/2.00 | 2.04 | 5% | **1.59 (0)** |
+| **#462** | same, open | **2.65 (8.8)**, 09:35-10:00 2.43 | 3.02/2.52 | 2.51 | 5% | 0.79; from 09:35 0.90 |
+
+**Meaning.** As expected (0.95, 0.9, 1.6, 2.2, 2.6). #461 is positive in all 12 years, 2.27 after styles, both sides earn (2.09 long, 1.55 short), liquid third 1.05. Level (0.61 after styles, tied to profit growth) and change (0.98 after styles, tied to nothing) of the good words are 0.44 alike: the level is half known from the numbers, the change is the cleaner one.
+
+## Cycle 11: trying to break it
+
+**Questions and expectations.** (1) Are texts missing for companies that later vanished? Then "no good word" would mark the dead. Expected: same coverage within 3 points. (2) The mean of four one and five sessions late: 2.0 and 1.9, since it is slow; a large fall would mean the gain is really the first day. (3) Buyback headline, holds 21 / 42 / 126, size over 3 and 7%: all between 0.8 and 1.2. (4) Promotional headlines (partnership, unusual options) as a slow negative, held 21: 0.5. (5) The four parts only where a release exists: no change.
+
+**Seen (own copy of the book, close; coverage table and 21 books).**
+
+| Form | Gross | 12-17 / 18-23 / 2020-23 | Net $1M |
+|---|---|---|---|
+| mean of four (#461: 2.11) | 2.13 | 2.50/2.00/2.00 | 1.84 |
+| one / five / 21 sessions later | 1.95 / 1.80 / 1.52 | 18-23: 1.81/1.61/1.41 | 1.65/1.50/1.22 |
+| only stocks with a release in 110 sessions | 2.18 | 2.49/2.08/2.15 | 1.88 |
+| without good words / promise / buyback / unchanged | 2.13 / 1.78 / 1.81 / 1.95 | | 1.81/1.46/1.54/1.69 |
+| buyback headline, hold 21 / 42 / 63 / 126 | 0.94 / 1.01 / 1.15 / 0.90 | | 0.05/0.55/0.85/0.72 |
+| buyback over 3 / 5 / 7 / 10% of the cap | 0.90 / 1.07 / 1.07 / 0.54 | 2020-23: 0.49/0.53/0.67/0.08 | |
+| promotional: partnership / unusual options / three kinds, 21; 63 | 0.75 / 0.14 / 0.39; 0.34 | | 0.10/-0.36/-0.19; 0.06 |
+
+(My copy uses simpler costs than the lab: net 1.84 here is 1.59 there. Take the lab's.)
+
+**Meaning.** (1) My expectation on coverage was wrong: a release within 110 sessions is there for 90 to 92% of the stock-days of companies that stay, and 81 to 89% of those that later vanish. But the mean of four without the stocks that lack one is as good (2.18), so this is not where the gain comes from. (2) It is slow: three quarters of it are left one month late. (3) The buyback has no lucky hold; over size it breaks at 10%, which the story does not explain. (4) Promotional headlines: 0.34 to 0.39 as a group instead of 0.5, closed; partnership alone 0.75 is the best of three and not to be used. (5) The good words add nothing to the mean once the promise is in it: three parts (promise, buyback, unchanged) are enough.
+
+## Look-ahead checks (2027-01-02, about 09:20)
+
+Pass on real data: #409 to #412, #417, #423 to #427, #442 to #444, #446, #447, #450, #452, #453, #455 to #458, #460 to #462. Still waiting: #445, #449, #454, #459 (#449 has passed as its open twin #450; #454 and #445 are parts of #455, which passed). The second check, on made-up data, is "not possible" for all of them, since made-up data has no texts: so each rests on one check and not two. Under the bar and unchecked: #415, #416, #428, #429 and the controls.
+
+## How often I looked
+
+About 1,660 cells of event tables and own books over all cycles (376 in cycle 0 alone), and 47 lab results (9 more failed for a fault in my code). The lab's luck bar of 0.87 counts only the lab's own tests. Against 1,660 looks, mostly alike, a t of about 3.5 is what luck gives; #446 (4.6), #452 (5.7), #455 (6.0), #461 (7.3) and the open twins are over it, #409 (3.8) and #417 (3.8) only just, #426 (3.2) is not by itself.
+
+## Next questions
+
+1. Read the outlook as numbers from the release itself (range now against the range of the last release, for the same year). It gives the size of the raise, needs no news vendor, and says whether "repeated" after a beaten quarter is a hidden cut. Expected: size adds to the first raise; repeated after a beat is the worst.
+2. Does the raise of one company speak for its peers that have not reported, and does a repeat count more when the peers raise? Peers by words or industry, first raises of the last 21 sessions.
+3. What is rewritten in the risk factors: new paragraphs found one by one (customer, debt, cash, court), and the same quarter of last year as the yardstick instead of the last report.
+
+---
+
+# Round 2
+
+**Disclosure.** In round 1 I printed the first 9 KB or so of `docs/alpha_research/daily1/book.md` by mistake, a file on the closed list (content 2012-2023 only). The coordinator knows; I do not build towards that book. A search over `docs/` also showed me one line each of `PROJECT_CONTEXT.md` and `audit_2026-12-23.md`; nothing about 2024 or later.
+
+## Cycle 12: the simple version of the mean
+
+Good words added nothing in my own copy, so the mean is registered with three parts: promise, unchanged report, buyback headline, equal weights as before. **Expected:** 2.1 at the close (net 1.6), 2.6 at the open. This is a simplification after the fact, not a new test.
+
+**Seen.** #484 close 2.12 (t 7.1; 2.42/2.02; 2020-23 2.05; turnover 5%; net 1.54 at half-life 0; 2.35 after styles; liquid third 1.02; every year positive), #485 open 2.51 (t 8.3; 2.82/2.40; 2020-23 2.39; net 0.53, from 09:35-10:00 0.73). As expected, and as good as #461 with one part less. **Use #484 instead of #461.**
+
+## Cycle 13: the outlook as numbers, read from the release
+
+**What can be read (no returns looked at).** The table of release lines is no help: of about 60,000 "guidance" lines a year most are phone numbers, people and results of the quarter; 1,000 to 1,500 releases a year have a line on profit per share there and the headings settle under a tenth. The running text is better: a pattern for ranges ("$a to $b", with unit, loss, brackets), the metric named last before it, the period named last before it (quarter or year), adjusted or GAAP, and whether the text calls it the earlier range (`words/gn.py`, 20 seconds a year). 4,400 to 5,100 of about 10,800 releases a year have a range; 1,100 to 2,100 one for the year's profit per share, 1,200 to 2,200 for the year's sales.
+- **By hand**, 54 windows in three years: numbers right in all but two or three, metric in about nine of ten, period wrong in eight of the first 40 (mostly "third quarter of 2018" read as the year; repaired, then one or two of 14).
+- **By machine**, the better check: where a release itself names the earlier range (5,753 cases), it is exactly the one I read in the release before in 87% for profit, 86% for sales, 94% for EBITDA. A mistake in either reading breaks this.
+- Matched with the last release (same metric, same kind, same fiscal year, within 35%): about 2,200 releases a year, 46% up, 32% the same to the cent, 22% down. Median raise 4 to 5% of the year's profit, 2% of its sales. 34% of those up say "raised" in the first lines and 7% of the same; of those that say "repeated" nearly all are the same. So numbers find about twice as many raises as words, and quiet ones above all.
+
+**Expected, before the look** (bp in days 22-63, close).
+1. Up 45, same -25, down 0. Raised in numbers but not in words 30 (a quiet raise is a smaller one); raised in both 70.
+2. **Size**: up by less than 2% / 2 to 6% / more than 6% of the year's profit: 25 / 45 / 80. Wrong if flat.
+3. **Hidden cut**: the year's range is the same though the quarter beat the estimate, so the rest of the year was cut by as much: -50; the same without a beat -10. And in general, the change of the year less the beat of the quarter ("the rest of the year") orders the returns better than the change of the year alone.
+4. First raise in numbers against a raise again: 65 against 20, as for the words.
+
+**Seen** (own, close, 41 event rows x 5; bp in days 22-63 (t), then 12-17 / 18-23 / 2020-23):
+
+| Event | a year | 22-63 | halves | expected |
+|---|---|---|---|---|
+| numbers up / same / down | 834 / 558 / 401 | 57 (4.0) / -39 (-2.5) / -29 (-1.4) | 99/23/34; -40/-37/-76; -29/-28/-36 | 45 / -25 / 0 |
+| up and raised in words | 293 | 69 (3.2) | 96/50/83 | 70 |
+| up, **not in words** | 541 | 51 (2.9) | 101/**8/4** | 30 |
+| raised in words, no numbers read | 202 | 46 (2.1) | 75/25/51 | |
+| same and repeated in words / silent about it | 178 / 338 | -70 (-2.4) / -30 (-1.5) | -21/-120/-213; -63/6/5 | |
+| profit up under 2% / 2-6% / over 6% | 183/180/252 | 26 / 42 / 57 (1.2, 1.8, 2.6) | 18-23: 2/0/30 | 25/45/80 |
+| sales up under 1% / 1-3% / over 3% | 114/132/121 | 83 / 122 / 44 | | |
+| same range, **quarter beat** / no beat | 214 / 114 | -29 (-1.8) / **-84 (-2.9)** | | -50 / -10 |
+| rest of the year over price, fifths 1 to 5 | 230 each | 7 / 8 / -9 / 5 / 19 | | in order |
+| change of the year over price, fifths 1, 3, 4, 5 | 250 each | -2 / -23 / 46 / 46 | | |
+| up after an up / after none or other | 392 / 443 | 56 (2.8) / 58 (3.2) | 107/19; 93/28 | 20 / 65 |
+
+**Meaning.** (1) Numbers confirm the raise and the repeat by a second, independent reading, so the finding is about outlooks and not about a turn of phrase. (2) **Size**: the order is as expected for profit but flat within its error, and there is none for sales. A raise is a yes or no. (3) **The hidden cut is wrong**: the same range after a beat is no worse, if anything better than after none, and what the change implies for the rest of the year orders nothing. (4) The surprise: since 2018 a raise that the company does not put into its first lines gives 8 bp, and one that it does 50; and a repeat that is not said gives 6, a said one -120. **It is what the company chooses to say, more than what the numbers do.** (5) "First against again" does not hold in numbers (58 and 56). So either the first *mention* is the news, or the first-raise result of cycle 8 was partly luck. This must be cut open.
+
+## Cycle 14: is it the first raise or the first time it is said?
+
+**Expected, before the look.** Raised in words for the first time, though the numbers had gone up last time already: 70. Raised in words again, numbers up again: 25. If instead the first one is weak (under 40) where the numbers were up before, the turn is what counts and numbers are too noisy. Books: numbers up less same, to the next release 1.1 (1.5/0.8), worse than words (1.64); numbers only where words say nothing 0.6; mean of words and numbers 1.7, no real gain. If so numbers are closed as an alpha and stay as a proof.
+
+**Seen** (own, close, 11 event rows, 12 books).
+
+| Event, bp in days 22-63 | a year | | 12-17 / 18-23 / 20-23 |
+|---|---|---|---|
+| first raise in words | 343 | 85 (4.3) | 99/74/117 |
+| - numbers had gone up last time already | 61 | 64 (1.5) | 104/32/102 |
+| - numbers had not | 84 | **119 (3.3)** | 110/126/170 |
+| again in words, numbers up | 124 | 46 (1.8) | 94/16/12 |
+| numbers up, words silent, last time said | 64 | 14 (0.3) | 159/-79/-26 |
+| numbers up, words silent, last time not said | 477 | 55 (3.2) | 94/21/9 |
+| repeated in words, numbers up last / not | 60 / 112 | -56 / -65 | 25/-146; -34/-103 |
+
+| Book, until the next release | Gross | 12-17 / 18-23 / 20-23 | After the words: all, 18-23 |
+|---|---|---|---|
+| words (#452) | 1.66 | 1.65/1.70/2.02 | |
+| numbers: up less same | 1.43 | **2.14/0.95**/1.06 | 0.84, 0.30 |
+| numbers: first up less same | 1.35 | 1.97/0.92/1.04 | 0.81, 0.33 |
+| numbers only where words are silent | 1.09 | 1.83/0.55/0.42 | 0.85, 0.30 |
+| words + numbers | 1.80 | 2.39/1.42/1.56 | 0.93, 0.41 |
+| words with which the numbers agree | 1.57 | 1.66/1.54/1.91 | 0.01 |
+| change of profit / of sales outlook, by size | 0.83 / 0.75 | 1.04/0.67; 1.17/0.43 | 0.46 / 0.39 |
+
+**Meaning.** The turn is real where both readings can be had: a first raise in words that is also a turn in the numbers pays 119 bp, in both halves, with t 3.3 on 84 a year. Said again or up again pays less, above all since 2018. Where the words are silent, the numbers were worth 1.83 until 2017 and 0.55 since: programs that read numbers came, and what is left sits in what the company puts in front. My expected 1.1 for numbers was too low, 1.7 for both about right (1.80), but since 2018 both together are worse than the words alone (1.42 against 1.70). Size makes it worse, not better. **Numbers are closed as an alpha: they prove the words and add nothing lately.** Not sent to the lab (reading the ranges takes 4 to 5 minutes, over its limit of 180 seconds).
+
+# Peers' words
+
+## Cycle 15: does one company's first raise speak for those that have not reported yet?
+
+**Question.** A company turns because its customers do, and its peers sell to the same ones. Peers: the 20 nearest 10-K texts, and the form of the researcher of peers (#395: nearness times how much larger the peer is). What the peers' *prices* did is his; I ask what their *words* add to it.
+**Expected, before the look.** He found that everything else a group says is in the peers' prices already, so I start sceptical. Mean of the peers' states (first raise less repeated, to their next release): 0.7 gross, 0.4 after #395 and #232. Only fresh words (21 sessions) for followers that have not reported for 42 sessions: 0.6; for followers that just did: 0. Random companies of the same two-digit industry: 0.2. **Wrong if** random does as well, or nothing is left after #395.
+**And for the own word:** a repeat while many peers raise -90 in days 22-63, while few do -40; a raise among raising peers 60, alone 100 (nobody else says it).

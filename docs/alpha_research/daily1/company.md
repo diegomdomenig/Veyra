@@ -15,6 +15,9 @@ Researcher "company". Simple English, newest cycle last. All numbers are gross, 
 9. **Away from the report date the figures say little** in 2012-23. Value is nothing, asset growth nothing. Four slow ones together have 1.3, in a few good years.
 10. Foreseeing the next cash flow from the accounts works for the accounts, not for the price.
 
+11. **It is cash, not the page** (round 2): six other lines of the late pages together have 0.63 at the close, less than gross profit and operating income from the front page (0.91). None of them is read slowly the way cash is.
+12. Read from the table of release lines the cash alphas are a little better and pass both look-ahead checks: #476 takes the place of #207 (closing auction, 2.97, net 1.45 at $1M, 1.58 before costs in 2020-23).
+
 ## Cycle 1: level, change, surprise or freshness?
 
 **Question.** The same four profit lines (gross profit, operating income, net income, operating cash flow) in four forms. Which one forecasts?
@@ -275,3 +278,89 @@ Looks of this cycle: 16 books at $1M, 8 at $100,000, 16 with the limit, and 16 o
 | last two sessions only (#211) | open | 4.09 | 2.1 | 3.67 | -1.48 | -0.27 |
 
 The expensive hour takes the whole advantage of the open. After costs close and open are equal, and the slowest book of the open is its best.
+
+**The look-ahead check.** With the mended line the error is gone, but the check on made-up data now runs over its 300 seconds (my reading of the release texts is slow and is done again for every made-up world), and then the real-data check is not run either. So: the first versions (#193 to #211) passed on real data and failed to run on made-up data; the mended ones give the same Sharpe ratios to the last digit but have no check of their own. Next step if one of them is kept: read the cash line once into a table of its own (number, time of acceptance), which makes the alpha fast and the check possible.
+
+# Round 2
+
+## Step 1: a table of the lines of the releases
+
+`sec/release_lines.py` (branch release-lines) reads the tables of all results releases once: 20 files, 2004 to 2023, 218 MB, about 35 seconds a year. A morning with 528 releases takes 8 seconds. It holds only what the release itself says. `research/released.py` does the check when a number is used: last year's number beside it must be the one on file.
+
+Against my old reader, cash flow, 2011 to 2023 (by stock and session): the old one found 32,804, the new one 38,235; 32,636 are in both, of these 99% have the same value. Where they differ (422) the new one is right a little more often (82% against 79%), because it takes the most exact line of a release and not the first. Right means equal to the report that follows to 1%: 93.5% of those in both, 91% of the 5,599 only the new one finds, 80% of the 168 only the old one found.
+
+So #207 with the table will not give exactly the same numbers: one in six readings is new.
+
+## Cycle 8: other things first seen on the late pages (written down before any look)
+
+**Question.** Is it cash that prices read slowly, or the late pages? If it is the pages, other lines there must behave alike.
+
+**The family.** One form for all: the change against the same period of last year, as the release itself prints it, over assets (or over last year's number, where assets make no sense), ranked among the stocks, full size on the first session and half each day after, at least a tenth; decided for the closing auction. Judged by net at $1M, in 2018-23 and 2020-23 by themselves.
+
+| | Line | Sign | I expect, closing auction, before costs |
+|---|---|---|---|
+| a | deferred revenue and customer deposits | + | 0.8: cash that came before the sale |
+| b | order backlog | + | 0.5: the companies that have one say it on the front page |
+| c | segments: share of the segments whose result grew, less what the total says | + | 0.8: takes work to read |
+| d | diluted shares (fewer is good) | - | 0.5 |
+| e | adjusted less reported profit (the larger the adjustments, the worse) | - | 0.8 |
+| f | banks: bad loans, charge-offs, provisions | - | 1.0 among banks alone: for them this is what cash is for the others |
+| g | acquisitions, stock pay, buybacks | -, -, + | 0.3 each |
+
+**Controls.** Gross profit and operating income from the same releases: front-page numbers, which must show nothing beyond the first hour. And each line that works once more dated by the 10-Q.
+
+**Wrong if** the mean of a to f is below 0.5 or no better than the front-page controls: then it is cash, not the page.
+
+**Luck.** Seven lines and two controls, each in one form; I will look at each first with my own event table, which counts as nine looks.
+
+## Step 3: the cash alphas again with the table
+
+Gross Sharpe, in brackets net at $1M in the auction. All eight passed both look-ahead checks, on real and on made-up data (the made-up companies have no releases, so that one says little about the reader; the real one does).
+
+| Alpha | Auction | Old test | Old | New test | New | 2018-23 old, new | 2020-23 old, new |
+|---|---|---|---|---|---|---|---|
+| three readings | close | #355 (=#207) | 2.86 (1.35) | **#476** | 2.97 (1.45) | 2.09, 2.18 | 1.53, 1.58 |
+| three readings | open | #357 | 5.32 (0.60) | #477 | 5.47 (0.78) | 4.44, 4.58 | 3.42, 3.56 |
+| sharp | close | #360 | 3.46 (1.07) | #478 | 3.61 (1.21) | 2.56, 2.69 | 1.81, 1.90 |
+| sharp | open | #363 | 5.85 (-0.82) | #479 | 6.00 (-0.63) | 5.00, 5.16 | 3.95, 4.12 |
+| surprise alone | close | #356 | 2.50 (1.07) | #480 | 2.57 (1.14) | 1.58, 1.60 | 1.31, 1.30 |
+| surprise alone | open | #358 | 5.01 (0.55) | #481 | 5.18 (0.76) | 3.96, 4.11 | 2.99, 3.10 |
+| fresh only from a release | close | #359 | 1.48 (0.82) | #482 | 1.56 (0.86) | 1.08, 1.11 | 1.04, 1.00 |
+| fresh only from a release | open | #361 | 3.57 (1.15) | #483 | 3.84 (1.27) | 2.78, 3.00 | 2.20, 2.35 |
+
+One reading in seven more, and every number a little better before costs over all years. #476 takes the place of #207.
+
+### Cycle 8, the look (own study, before any lab test)
+
+Bps on the first session per unit of position, t by days; nothing in the plan was changed after it. For comparison, cash in the same measure: 22 at the close, 58 at the open.
+
+| | Line | Events a year | Close | 2018-23 | 2020-23 | Open | 2018-23 | 2020-23 |
+|---|---|---|---|---|---|---|---|---|
+| a | deferred revenue | 2,621 | 1.4 (0.7) | 1.1 | 3.3 | 3.9 (1.2) | 4.1 | 2.8 |
+| b | backlog | 90 | 11.2 (1.1) | 28.2 (1.9) | 19.4 | 5.4 (0.3) | 6.7 | 10.4 |
+| c | segments that grew | 1,774 | 1.4 (0.7) | 1.4 | 3.0 | -0.9 (-0.3) | -1.6 | 2.8 |
+| d | fewer shares | 2,180 | 1.0 (0.5) | 1.5 | 2.3 | 1.2 (0.4) | 1.3 | 3.8 |
+| e | smaller adjustments | 683 | 2.0 (0.6) | -0.7 | -3.7 | **19.0 (3.0)** | 21.2 (2.6) | 19.2 (2.0) |
+| f | fewer bad loans (banks) | 393 | 4.6 (1.4) | 4.3 | 8.1 | 2.1 (0.3) | 6.0 | 1.6 |
+| g | acquisitions, stock pay, buybacks | 7,987 | 3.8 (3.8) | 2.4 | 1.0 | 6.5 (4.2) | 7.8 (3.4) | 4.4 |
+| | control: gross profit | 4,783 | 5.0 (2.9) | 4.2 | 3.6 | 2.2 (0.9) | -1.1 | -3.3 |
+| | control: operating income | 6,066 | 5.5 (3.4) | -1.4 | -6.4 | 15.5 (6.8) | 12.7 (3.6) | 3.5 |
+
+**It is cash, not the page.** At the close no late line is better than the front-page controls. None is near cash. Backlog can't be judged: 90 events a year.
+
+One line stands out at the open, the adjustments (e). It is one of 18 numbers, and I had planned for the close, so t 3.0 is about what the best of 18 may be by luck once in twenty times. A fair test: the same number in releases that my strict check left out (it wants last year's release to have the same line), now checked by the net income on file. Those events I have not seen. Expected if real: about 20 bps at the open; if luck: 0.
+
+**The lab** (closing auction):
+
+| Test | What | Sharpe | t | 2012-17 | 2018-23 | 2020-23 | Turnover | $1M, best half-life |
+|---|---|---|---|---|---|---|---|---|
+| 489 | a to f together | 0.63 | 2.1 | 0.37 | 0.85 | 0.83 | 16% | 0.21 |
+| 490 | control: gross profit and operating income | 0.91 | 3.1 | 1.30 | 0.69 | 0.92 | 16% | 0.29 |
+
+The luck bar stands at 0.88. My line was "below 0.5 or no better than the control": it is above 0.5, but below the control and below the bar, so **the family has failed**. In 2018-23 alone it is a little ahead of the control (0.85 against 0.69), which is no difference with these errors. (#489 had no look-ahead check, being below the bar.)
+
+**The adjustments on events I had not seen** (285 a year): 11.3 bps at the open (t 1.1), 32 in 2012-17 and -1.8 in 2018-23. Expected were 20 if real. All events with the second check: 11.0 (t 1.6). Not confirmed: dropped.
+
+**What the test can't say.** My strict check finds 90 backlogs, about 400 banks' and 700 adjustments' events a year; for these an effect of 10 bps would not have been seen for certain, one like that of cash at the open (58) would, but for backlog. The table of texts has only the first exhibit, and many banks put their tables in the second.
+
+Looks of this round: 9 lines at 2 auctions (18), 6 for the adjustments, 2 lab tests, and 8 tests of cash that repeat old ones.
