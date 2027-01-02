@@ -5,8 +5,10 @@ others then find them) and looks at them several times a second:
 
 - a worker over the time limit of its stage is stopped and the alpha it was on marked failed;
 - a worker that died is replaced, its alpha marked failed with the exit code;
-- a new worker starts only when there is room for it (``KEEP_FREE`` + ``ROOM`` GB); with no
-  room at all the queue waits.
+- a new worker starts only when there is room for it (``KEEP_FREE`` + ``ROOM`` GB) beside what
+  those at work may still take (``GROW``), else they take it from each other and none gets a job
+  done; with no room at all the queue waits. After a worker ran out of memory there is one only for
+  ``ALONE`` seconds.
 
 A thread of its own, which never waits for the database, keeps ``KEEP_FREE`` GB of the PC's
 memory free (``_guard``): it tells Windows every ``TICK`` seconds how much the workers may hold
@@ -53,10 +55,12 @@ KEEP_FREE = 3.0  # GB of the PC's memory that stay free, whatever waits
 MARGIN = 0.5  # GB more that the workers may not take: others' memory may grow within a tick
 SLACK = 0.5  # GB of a worker's memory that is reserved but never used (0.2 to 0.4 measured)
 TICK = 0.05  # seconds between two looks at the memory
-ROOM = 3.0  # GB a new worker needs beyond KEEP_FREE
-HOLD = 0.5  # GB below which, beyond KEEP_FREE + MARGIN, the workers begin no job
+ROOM = 3.5  # GB a new worker needs beyond KEEP_FREE (2.7 when fundamentals are laid anew)
+GROW = 3.0  # GB a worker comes to hold (the look-ahead check on real data; 1.5 before it)
+HOLD = 1.0  # GB below which, beyond KEEP_FREE + MARGIN, the workers begin no job
 IDLE = 60.0  # seconds without room for a job after which a worker that has none is ended
 PAUSE = 20.0  # seconds without a new worker after one was stopped for want of memory
+ALONE = 300.0  # seconds without a second worker after one ran out of memory
 NO_START = 60.0  # the same after a start that Windows refused, or three workers that died in it
 POLL = 0.2
 GAP = 5.0  # seconds the loop stood still (the PC slept) that do not count against a time limit
@@ -142,6 +146,7 @@ class Service:
         self.resting = 0.0  # since when the lab rests, or 0
         self.procs: list[multiprocessing.process.BaseProcess] = []
         self.paused_until, self.paused_for = 0.0, ""
+        self.alone_until = 0.0  # one worker only until then: memory ran out
         self.failures = 0  # workers in a row that died before they were ready
         self.held_back = 0.0  # since when the workers begin no job for want of memory, or 0
         self.short: dict[int, float] = {}  # stopped by ``_guard``: process, GB it held
@@ -271,6 +276,8 @@ class Service:
                                only_if=r["since"])  # fmt: skip
                 continue
             code, held = p.exitcode, self.short.get(p.pid)
+            if held is not None or code in SHORT:
+                self.alone_until = time.time() + ALONE
             if held is not None:
                 self._bury(p, f"the PC ran short of memory; its worker held {held:.1f} GB",
                            only_if=-1, blame=held > memory.BIG, wait=True)  # fmt: skip
@@ -352,11 +359,12 @@ class Service:
             log.info("too little memory for a job for %.0f s: an idle worker is ended", IDLE)
             self._bury(idle[0], "the PC is short of memory", only_if=-1)
             self.held_back = time.monotonic()  # its memory may be enough for the others
-        missing = len(self.procs) < self.target
+        missing = len(self.procs) < (1 if time.time() < self.alone_until else self.target)
         starting = any(rows.get(p.pid, {"stage": "start"})["stage"] == "start" for p in self.procs)
         if missing and not starting:
             paused = time.time() < self.paused_until
-            if not paused and self.free() >= KEEP_FREE + ROOM:
+            growth = sum(max(GROW - memory.private_gb(p.pid), 0) for p in self.procs)
+            if not paused and self.free() >= KEEP_FREE + ROOM + growth:
                 self._start()
             else:
                 why = self.paused_for if paused else "short of memory"

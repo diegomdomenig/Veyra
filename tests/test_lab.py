@@ -1487,6 +1487,35 @@ def test_an_idle_worker_makes_room_for_the_others(tmp_path, monkeypatch):
     assert [p.pid for p in s.procs] == [4]
 
 
+def test_a_further_worker_starts_only_when_those_at_work_can_still_grow(tmp_path, monkeypatch):
+    """Else they take the memory from each other, and none gets a job done. After one ran out of
+    memory there is a single worker for a while."""
+    free, started = [0.0], []
+    st = store.Store(tmp_path / "lab.sqlite")
+    s = service.Service(2, st.path, free=lambda: free[0])
+    monkeypatch.setattr(s, "_start", lambda: started.append(1))
+    monkeypatch.setattr(service.memory, "private_gb", lambda pid: 1.5)
+    s.store, s.procs = st, [Gone(1)]
+    st.stage(1, "score")
+
+    def starts(gb):
+        free[0], n = gb, len(started)
+        s._staff({r["pid"]: r for r in st.rows("SELECT * FROM workers")})
+        return len(started) > n
+
+    room = service.KEEP_FREE + service.ROOM
+    assert not starts(room + 0.1) and starts(room + service.GROW - 1.5)
+    s.procs = []
+    assert not starts(room - 0.1) and starts(room)
+    s.procs = [Gone(1), Gone(2)]
+    st.stage(2, "score")
+    s.procs[1].exitcode = service.memory.SHORT
+    s._watch({r["pid"]: r for r in st.rows("SELECT * FROM workers")}, time.time())
+    assert [p.pid for p in s.procs] == [1] and not starts(99.0)
+    s.alone_until = 0.0
+    assert starts(99.0)
+
+
 def test_a_worker_that_cannot_load_its_code_says_why(tmp_path):
     code = ("import sys; sys.modules['veyra.lab.worker'] = None; from veyra.lab import service; "
             f"service._worker({str(tmp_path / 'lab.sqlite')!r}, 'a:b', 1)")  # fmt: skip
@@ -1641,6 +1670,46 @@ def test_tables_of_events_only_with_ctx_events(tmp_path, monkeypatch):
         run("pl.scan_parquet(D / 'clean/finra/short_volume/*.parquet')")
     for rel in names[8:]:
         assert run(f"pl.read_parquet(D / '{rel}.parquet')").height == 1
+
+
+def test_the_librarys_loaders_are_cut_at_the_seal_too(tmp_path, monkeypatch):
+    """A loader goes by the last session of the panel it is given, and an idea can give it one with
+    later dates."""
+    from types import SimpleNamespace
+
+    from veyra.research.alphas.dx import _fl_data
+
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(_fl_data, "FINRA_DIR", tmp_path / "clean/finra/short_volume")
+    days = [date(2023, 12, 28), date(2023, 12, 29), date(2024, 1, 2), date(2025, 1, 2)]
+    for rel, rows in (("finra/short_volume/2023", days[:3]), ("finra/short_volume/2025", days[3:]),
+                      ("plain", days), ("late/2024", days[2:3])):  # fmt: skip
+        f = tmp_path / f"clean/{rel}.parquet"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        n = len(rows)
+        pl.DataFrame({"security_id": ["A"] * n, "date": rows, "known": rows, "short_volume": [1.0] * n,
+                      "short_exempt_volume": [1.0] * n, "total_volume": [1.0] * n}).write_parquet(f)  # fmt: skip
+    pl.DataFrame({"security_id": ["A", "B"], "name": ["x", "y"]}).write_parquet(tmp_path / "clean/names.parquet")
+    p = SimpleNamespace(dates=np.array(days, "datetime64[D]"), ids=["A"], T=4, N=1)
+
+    def loader(body):
+        """``body`` as code of the library, called by an idea."""
+        ns = {"__name__": "veyra.research.alphas.dx._made_up", "pl": pl, "D": tmp_path / "clean"}
+        exec(f"def f(): return {body}", ns)
+        return ns["f"]
+
+    with guard.fence():
+        monkeypatch.setattr(guard, "_by_the_idea", lambda: False)
+        assert _fl_data._finra_frame(p)["date"].to_list() == days[:2]
+        for body, n in (("pl.scan_parquet(D / 'plain.parquet').collect()", 2),
+                        ("pl.read_parquet(D / 'plain.parquet', columns=['security_id'])", 2),
+                        ("pl.read_parquet(D / 'plain.parquet', columns=[0], memory_map=False)", 2),
+                        ("pl.scan_parquet(D / 'finra/short_volume/*.parquet').collect()", 2),
+                        ("pl.read_parquet(D / 'late/2024.parquet')", 0),
+                        ("pl.read_parquet(D / 'names.parquet')", 2)):  # fmt: skip
+            got = loader(body)()
+            assert got.height == n, body
+            assert got.columns == ["security_id"] or "columns" not in body
 
 
 def test_what_an_idea_may_read(tmp_path, monkeypatch):

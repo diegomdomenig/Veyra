@@ -812,6 +812,52 @@ DATED = (
 PATENTS = {"": 11_856_880, "D": 1_009_401, "PP": 35_565, "RE": 49_770}
 
 
+def _dated(schema, rel: str) -> tuple[object, list[str]]:
+    """The look-ahead check's rule for a table, and the columns that date its rows."""
+    import polars as pl
+
+    from veyra.research import real_leak
+
+    rule = real_leak.rule_of(rel, schema.names())
+    own = [rule.col] if rule and rule.col and rule.kind != "via" else []
+    dated = [c for c in (*own, *DATED) if schema.get(c) in (pl.Date, pl.Datetime)
+             or (schema.get(c) == pl.String and c not in ("first", "start", "on", "day"))]  # fmt: skip
+    return rule, dated[:1] if dated and dated[0] in (*own, *DATED[:8]) else dated
+
+
+def _early(schema, c: str):
+    """Whether column ``c`` says a day up to ``LAST``; null where it says none."""
+    import polars as pl
+
+    x = pl.col(c)
+    if schema[c] == pl.String:  # 2023-12-31, whatever comes behind it, or 20231231
+        x = x.str.replace_all("-", "")
+        return pl.when(x != "").then(x <= f"{LAST:%Y%m%d}~")
+    return x.cast(pl.Date) <= LAST
+
+
+def _sealed(scan, source, *a, **kw):
+    """A table for one of the library's loaders. They end with the last session of the panel they
+    are given, and an idea can give them one with later dates: so the rows after ``LAST`` are not
+    there for them either. The rest of a row stays as it is, unlike in ``_until``."""
+    import polars as pl
+
+    sources = list(source) if isinstance(source, (list, tuple)) else [source]
+    files = [f for x in sources for f in _files(x)]
+    rel = _data(_norm(files[0])) if files else None
+    if rel is None:
+        return scan(source, *a, **kw)
+    early = [f for f in files if not _later(f)]
+    lf = scan(source if len(early) == len(files) else early or files, *a, **kw)
+    if not early:
+        return lf.head(0)
+    schema = lf.collect_schema()
+    _, dated = _dated(schema, rel)
+    if not dated:
+        return lf
+    return lf.filter(pl.coalesce(_early(schema, c) for c in dated).fill_null(True))
+
+
 def _until(lf, rel: str):
     """A table up to ``LAST``, by the date on which its rows are known, or else happened. Where
     no column says it, the number of a filing (its year) or of a patent does; a dividend without
@@ -822,23 +868,11 @@ def _until(lf, rel: str):
     ``later`` and ``blank`` columns of the look-ahead check's rules)."""
     import polars as pl
 
-    from veyra.research import real_leak
-
     schema = lf.collect_schema()
-    rule = real_leak.rule_of(rel, schema.names())
-    own = [rule.col] if rule and rule.col and rule.kind != "via" else []
-    dated = [c for c in (*own, *DATED) if schema.get(c) in (pl.Date, pl.Datetime)
-             or (schema.get(c) == pl.String and c not in ("first", "start", "on", "day"))]  # fmt: skip
-    if dated and dated[0] in (*own, *DATED[:8]):
-        dated = dated[:1]
+    rule, dated = _dated(schema, rel)
 
     def early(c):
-        """Null where the row does not say."""
-        x = pl.col(c)
-        if schema[c] == pl.String:  # 2023-12-31, whatever comes behind it, or 20231231
-            x = x.str.replace_all("-", "")
-            return pl.when(x != "").then(x <= f"{LAST:%Y%m%d}~")
-        return x.cast(pl.Date) <= LAST
+        return _early(schema, c)
 
     told = {}
     alt = ("end", "valid_to", "near_to") if rel.startswith("clean/alt/") else ()
@@ -906,6 +940,12 @@ def _and_later(sources: list) -> list:
     return [*sources, *(x for x in more if x not in map(Path, sources) and _files(x))]
 
 
+def _named(source) -> bool:
+    """Whether a table is asked for by the path of its file or files."""
+    sources = source if isinstance(source, (list, tuple)) else [source]
+    return bool(sources) and all(isinstance(x, (str, os.PathLike)) for x in sources)
+
+
 def _readers(scan, read):
     """``pl.scan_parquet`` and ``pl.read_parquet`` for the time an idea runs, on top of those
     in place (``real_leak`` puts its own there)."""
@@ -916,7 +956,7 @@ def _readers(scan, read):
         _note(sources)
         if not _by_the_idea():  # one of the library's loaders
             if sys._getframe(1).f_globals.get("__name__") not in WHOLE:
-                return scan(_kept_at(source), *a, **kw)
+                return library(source, *a, **kw)
             first = _data(_norm(sources[0])) or ""
             more = _and_later(sources)
             return _until(scan(source if more == sources else more, *a, **kw), first)
@@ -933,10 +973,21 @@ def _readers(scan, read):
     def read_parquet(source, *a, columns=None, **kw):
         if not _by_the_idea():
             _note(list(source) if isinstance(source, (list, tuple)) else [source])
-            return read(_kept_at(source), *a, columns=columns, **kw)
-        kw = {k: v for k, v in kw.items()
+            if config.HOLDOUT_OPEN or not _named(source):
+                return read(_kept_at(source), *a, columns=columns, **kw)
+            return chosen(library(source, *a, **plain(kw)), columns)
+        return chosen(scan_parquet(source, *a, **plain(kw)), columns)
+
+    def library(source, *a, **kw):
+        if config.HOLDOUT_OPEN or not _named(source):
+            return scan(_kept_at(source), *a, **kw)
+        return _sealed(scan, _kept_at(source), *a, **kw)
+
+    def plain(kw):
+        return {k: v for k, v in kw.items()
               if k not in ("use_pyarrow", "memory_map", "pyarrow_options")}  # fmt: skip
-        lf = scan_parquet(source, *a, **kw)
+
+    def chosen(lf, columns):
         if columns is not None:
             names = lf.collect_schema().names()
             lf = lf.select([names[c] if isinstance(c, int) else c for c in columns])

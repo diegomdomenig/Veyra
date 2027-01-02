@@ -37,7 +37,7 @@ import re
 import sqlite3
 import time
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 
 from veyra import config
@@ -107,7 +107,7 @@ def lab_dir() -> Path:
 
 
 def now() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds")
+    return datetime.now(config.NY).isoformat(timespec="seconds")
 
 
 def clean(x):
