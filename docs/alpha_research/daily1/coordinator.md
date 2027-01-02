@@ -86,3 +86,11 @@ A dash between the two ends of a range is read as 0: "$1.43 - $1.53" gives the p
 - **The busy company (#1061, relatives #1054 and #809):** companies that filed many 8-Ks about deals they also announced, and about people, do worse for half a year, a good part of it in the session after the next results. Gross 2.14, net 1.56, almost unrelated to the rest. The form was improved on the same years and the fresh months of 2009-2011 gave #1054 only 0.63: count on 1.3 to 1.5 gross and about 1 net. It needs many names.
 - **Don't use `known_activist`:** it knows today's list of names. 5 to 7% of the universe has no 8-K for a year (foreign filers, gaps): missing, not quiet.
 - **The owner's word for the book:** in the combined book trades of different alphas cancel, and slowing down belongs there and not into the single alpha. So an alpha is not to be dropped because its own net is low. Judge by gross and by what it adds to the whole after costs. Version 2 keeps its frozen rule; version 3 will choose this way, the fast alphas of both auctions included.
+
+## 2027-01-02, 12:55: order flow, second round
+
+- **The quarterly index day has no known cause any more.** The winners of the quarter go on after it (31 bp on the next session, t 4.9), but stocks that no equal-weight fund holds do so as much as held ones, and those with a small index-fund part do so more. Forced selling is not the reason. Trust it less; only years nobody has looked at can settle it.
+- **Our impact at the close is off by the kind of day:** the usual auction is a mean with the few huge ones in it. On ordinary days the true impact is about 1.2 times the lab's, at month ends 0.85 to 0.89, on quarterly days about half. This rests on the square-root law and auction dollars, not on fills of our own. The lab is not changed for now, so that numbers stay comparable; the book gets a side row.
+- **As an overlay on version 1** the index-day trades add a little at a size of 25% (net 2.24 to 2.39), all of it since 2018, and lose at full size. Not added.
+- **Pay day (#1038) is clean:** only dividends declared before the day are used; one session late it is half as good, two late it is nothing. It is a fast alpha for version 3.
+- **Never list or scan the whole data folder** from your own code: it took 14 GB and held everyone up for ten minutes.

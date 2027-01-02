@@ -3,20 +3,21 @@
 Gross Sharpe, 2012-2023, unless said. "Own analysis": a script of mine with a quick copy of the lab's book (rank book, neutral to industry, beta, volatility, size) or an event table of residual returns. Looks there don't count in the lab; I count them here.
 Top-K book: 150 stocks long and 150 short at equal weight out of the more liquid two thirds, costs of the closing auction for $1 million (the owner's size since 2027-01-02, 11:00; before that the assignment said $100,000).
 
-## What I believe now (2027-01-02, after six cycles; 27 tests in the lab, about 700 looks of my own)
+## What I believe now (2027-01-02, after nine cycles; 27 tests in the lab, about 900 looks of my own)
 
-1. **Forced trades on a known day leave a mark; flow in general does not.** What worked has three things together: a rule everybody can read, a day known long before, and one large side in the closing auction. Signed flow as such, in any cut, says nothing that the price does not say.
-2. **The quarterly index day is the best place** (third Friday of March, June, September, December). Before it companies with new shares rise, on it the moves of the week are pushed too far, after it the winners of the quarter come back. One book of the three: **#1027, 1.80**, every year above zero, controls at or below zero. For the winners I saw the sale itself in the trades: this one I am sure of. For the share counts half to fairly sure.
-3. **Reversal is paid on few days.** Plain 5-day reversal makes 45% of its P&L on 7% of the days. On the 202 known days the fade earns 1.5, on the others almost nothing. It is over after one day and two thirds of it sits in the least liquid stocks.
-4. **The moves of the last 15 minutes, summed over two months, come back** (#1028, 1.37, 2020-23 1.51). Alike in both halves, and unrelated to our other reversal alphas. Three of my four explanations were wrong, so I know that it works and not why.
-5. **Dividends move the stock around the pay day** (#1038, 1.62), up before and down after, but by less than the trade costs.
-6. Money: the cheapest forms of the index days make about 0.8 after costs at $1M, 1.3 to 1.7% a year, because they are in the market on 20 to 57 days a year only. They are pieces for a larger book, none is a business of its own. These net numbers are from my own copy of the lab's book and were looked for among 30 variants; the lab's own net for all 2000 stocks is 0.33 to 0.67.
+1. **The days around the quarterly index day (third Friday of March, June, September, December) are special; why, I do not know.** Before it companies with new shares rise, on it the moves of the day and the week go too far, and on the next session the winners of the quarter rise by 31 bp against the losers (t 4.9). One book of the three: **#1027, 1.80**, every year above zero, controls at or below zero.
+2. **My explanation for it failed the test I had set for it** (cycle 7). Equal-weight funds do sell winners on that day, but stocks that no such fund holds come back just as much, more money did not mean more flow, and new shares count more where index houses hold little. An earlier version of this page said "I am sure". I was not entitled to that. The pattern is no known reversal, no rebound and not the week's fade in disguise.
+3. **Signed flow as such says nothing that the price does not say**, in any cut.
+4. **Reversal is paid on few days.** Plain 5-day reversal makes 45% of its P&L on 7% of the days. On the 202 known days the fade earns 1.5, on the others almost nothing; over after one day, and mostly in the least liquid stocks.
+5. **The moves of the last 15 minutes, summed over two months, come back** (#1028, 1.37, 2020-23 1.51). Alike in both halves. Here too I know that, not why.
+6. **Dividends move the stock around the pay day** (#1038, 1.62), by less than the trade costs, and only on the exact days.
+7. **What it is worth:** the index-day round as an overlay of a quarter of the capital lifts the frozen book from 2.24 to 2.39 net (executable) and from 2.36 to 2.56 (auction), about half a percent a year, all of it since 2018.
 
-**Not proven yet:** the lab's look-ahead check is pending for every one of these. I checked the calendar shifts by hand (days, counters, delay of share counts, end of today's move at 15:45); nobody has rebuilt the results independently.
+**Not proven:** the lab's look-ahead check was pending for all of these when I last asked. Calendar shifts and the pay-day alpha are checked by hand, the pay-day alpha also rebuilt a second way; nobody else has rebuilt anything.
 
-**Next questions:** (a) S&P additions for size fall 141 bp between the first day after the news and the day the funds buy (64 cases, t -3.4): does that hold for S&P 400 and 600 changes, where there are many more? (b) Who buys some stocks for months in the last 15 minutes: compare with funds' holdings or flows into funds; without an answer #1028 stays a pattern. (c) The sale of the winners: does it grow with the money in equal-weight funds, and does the weight really needed (from the price since the last change) beat the plain return?
+**Next questions:** (a) What else happens on the quarterly day, in all stocks? Expiry of index futures and options comes only then; that needs open interest, which we do not have. (b) Does the winners' day after it hold in a sample I have not seen? With no reason known, this is the only real test. (c) Who buys some stocks for months in the last 15 minutes?
 
-**Faults:** my own kit called the liquid third "liquid two thirds" in the tables of cycles 1 to 3 (marked there). The lab's look-ahead check can't judge alphas on the 15-minute table with no date column (#506, #507: "untestable"). The cost model takes an ordinary auction; on index days it is 1.6 to 6 times larger, so the cost there is overstated.
+**Faults:** the lab's impact is about twice too high on quarterly days and a fifth too low on ordinary ones (cycle 8). The quote sample has no quarterly day. My kit called the liquid third "liquid two thirds" in cycles 1 to 3 (marked there). The look-ahead check can't judge alphas on the 15-minute table with no date column (#506, #507). S&P 400 and 600 changes: no dated table of ours, so not tested.
 
 ## Plan of questions, written before the first look (2027-01-02)
 
@@ -135,7 +136,7 @@ Winners +32 (t 4.9), losers -26 (t -3.1); 11 of 12 years; half of it (31, t 4.9)
 | quarterly day (47) | -16 (-2.6) | -4.7 (-3.6) | -5.3 (-4.5) | -0.5 (-2.2) | **+8.5 (4.1)** | **+22 (4.5)** | **-47 (-6.2)** |
 | other third Fridays (95) | 5 (1.2) | -0.1 | 0.5 | 0.1 | 2 (1.2) | 5 (1.3) | -5 (-2.3) |
 
-On this day, and only on this day, somebody sells the winners and buys the losers, above all in the last minutes; the price gives way by about 22 bp and has it back a day later. That is the mechanism itself, not only its result. I am sure of this one. (Most of the way back is made in the session of Monday, not in the night, so it is slower than I thought.)
+On this day, and only on this day, somebody sells the winners and buys the losers, above all in the last minutes; the price gives way by about 22 bp and has it back a day later. That is the mechanism itself, not only its result. I am sure of this one. [**Wrong, see cycle 7**: stocks that no such fund holds show the same.] (Most of the way back is made in the session of Monday, not in the night, so it is slower than I thought.)
 For the share counts the flow of the day shows nothing (11 bp of a day's volume, t 1.2). That story stands on the returns alone: half sure.
 
 **Three more flows with a known day** (`a15`, 45 looks, expectations in the script):
@@ -195,3 +196,98 @@ Own analysis (`a19`, 41,000 dividends, 17 looks). Return beyond the usual factor
 | the same 21 / 42 sessions later (controls) | -0.30 / 0.29 | | | | | |
 
 A true pattern that is smaller than its cost. Good for an input of a model and for the timing of trades in payers that are made anyway (buy before session -5 or after +3, sell on the last day before the pay day), not for a book.
+
+# Second assignment (2027-01-02, 12:15): need, cost, overlay, and the shifts of the pay day
+
+## Cycle 7: does the real need of the funds say more than the plain return?
+
+**Written before the looks.**
+- *Equal weight.* A fund of money A with N stocks at equal weight must trade A/N x (1 - growth of the stock / mean growth of the fund's stocks since the last third Friday). Members from the funds' holdings (N-PORT) as known on the day, so 2020-2023 only, 16 times; for all years the S&P 500 members with the money of the S&P 500 equal-weight fund as 13F filers show it (from 2013). If the story is right: (1) the signed flow of 15:45 to 16:00 follows the need, also beside the plain return; (2) winners less losers after the day is larger among stocks such funds hold than among others; (3) need over the usual auction sorts better than the return; (4) the effect grows with the money. Wrong if stocks no such fund holds show as much: then it is something else about winners on this day.
+- *Share counts.* Need = change of the shares x the part of the company that index houses hold (13F of the four large ones, as known) over the usual auction. Should beat the plain change. I am less sure: measured in days of volume it did not before.
+- With 16 quarters only large differences can be seen. Years with more money are also the later years, so (4) can't be told from "later" for sure.
+
+## Cycle 8: what does the auction of an index day cost?
+
+**Written before the looks.** The lab takes the spread from volatility and volume and the impact from the usual auction. On index days I expect: the last-minute spread as usual or a little wider; the impact of our own order much smaller for the auction is larger (square root of 1.6 to 6: 0.4 to 0.8 of it); and the price of the whole auction further from fair: the move from 15:59 into the auction and back to the next morning larger than usual. That last one is a cost only for those who trade with the crowd; our round trades against it on the day, and with nobody in the days before and after.
+
+## Cycle 9: the index-day round on top of the frozen book
+
+**Written before the looks.** Book: P6, version 1, $1 million, settings as frozen. Overlay: the three parts in 300 cheap stocks as in cycle 5 (`a17`), not changed, at 25, 50 and 100% of the capital on its days; the orders of both are netted. Two ways to trade, as on the page of the book: auction, and executable (decided 15:30, filled 15:50 to 16:00; no stock that is hard to borrow).
+- The two are nearly strangers (correlation 0.1 to 0.2; the slow scores earn more after the known days too). P6 makes net 2.36 in the auction with 1.7% volatility, the overlay 0.79 with about 2.1% at 100%. Strangers add up to 2.49 at best, near a quarter to a third of the capital. So I expect +0.1 in Sharpe and 0.4 to 0.9% a year at 25 to 50%; at 100% no gain in Sharpe.
+- Netting saves little, for P6 trades 4% a day.
+- In the executable way less: the day's fade lives from the last quarter of an hour, and the whole half spread is paid. The overlay may be worth nothing there.
+
+## Cycle 7, results: the pattern stands, my explanation of it falls (`e4`, about 75 looks)
+
+38 to 40 equal-weight funds (S&P 500 and its sectors, Nasdaq-100, the State Street industry funds) hold 1,570 stocks with 33 bn in 2020 and 83 bn in 2023; on a quarterly day they trade 2.2 to 4.6 bn. That is 0.15 of a usual auction for the median stock, over 2 for every tenth.
+
+**Equal weight, 2020-2023, 16 days.** Slope on the past return of 63 sessions, neutral to industry and styles, bp for 10% more (t):
+
+| | signed flow 15:45-16:00 | next session | five sessions |
+|---|---|---|---|
+| held by such funds | -5.9 (-2.3) | 15.1 (5.0) | 17 (1.8) |
+| **held by none of them** | -0.9 (-0.3) | **17.8 (5.3)** | **28 (3.0)** |
+| held by none, liquid two thirds | -3.6 (-1.1) | 21.1 (4.9) | 24 (2.0) |
+| other third Fridays, held / not held | -3.1 / -2.8 | -1.2 / 1.3 | -7 / -8 |
+
+All 47 days: S&P 500 members 10.8 (4.6), all others 8.2 (4.4) on the next session.
+- I had written: wrong if stocks that no such fund holds show as much. They do. The funds are visible in the trades (the late flow against winners is larger where they hold, and largest in S&P 500 members: -23, t -7.4), but the price comes back where they do not trade as well. **So they are not the reason for the return, and "I am sure of this one" in cycle 5 was wrong:** I had shown that somebody sells and that the price comes back, not that the one causes the other.
+- Need over the usual auction does not sort better than the plain return: flow -41 (t -2.1) for the return and -6 (-0.4) for the need when both are in; the five sessions 32 (0.8) and 41 (1.7). 16 days can't decide this.
+
+**Share counts, 41 days from 2013** (sessions -5 to 0, bp): change over 1%: 49 (t 3.2). Stocks of which the four index houses hold much 10 (0.7), little **59 (3.4)**; need over one usual auction 31 (2.5), over three 34 (2.4); both in one regression: change 145 (2.6), need -68 (-1.4). The contrary of what index demand would do. This story is down too; the pattern (nothing at other third Fridays) is as good as before, but without a reason it deserves less trust.
+
+## The shifts of the pay-day alpha #1038 by hand (`h1`, `h2`)
+
+- Nine days between 2012 and 2023: the row of a day is the same to the last value when only dividends declared before that day are given.
+- 2,158 of 368,673 rows may be used on or before their declaration date. Those are rows whose declaration date is later than the ex-day (an error in the source); all are first used on or after the ex-day, when everybody knows. And the alpha opens a position only after the ex-day.
+- Rebuilt in a second way, by counting sessions from the raw table: 1.97 against 1.99 in the same quick book, correlation 0.987.
+- Read by eye, e.g. pay day 2014-10-22: long at the closes of 14 to 20 October, nothing on the 21st, short from the close of the 22nd to the 28th. The last long position is closed a session before the pay day.
+- **It hangs on the exact day:** one session later 0.89, two later 0.0. That fits the profile by sessions.
+- Not checked: whether the source corrects pay dates afterwards.
+
+## Cycle 7, second part: money over time, and is it something else? (`e6`, `e7`, about 45 looks)
+
+**Money** (13F filers' shares of the S&P 500 fund and six industry funds, 42 quarters, known 46 days after the quarter's end): from about 4 bn in 2013 to 41 bn in 2023. The return after the day rises with it a little (27 bp for a standard deviation, t 1.7), no better than with the calendar (25, t 1.6); with little money 38, with much 73. But the **flow against the winners became smaller, not larger**: -78 bp of a day's volume with little money, -31 with much. And quarters with more flow don't have more return after (correlation 0.06). Against the story once more. (My first run took values instead of shares and gave 200 bn: filers mix dollars and thousands. Thrown away.)
+
+**Is it something we know already? No.** Bp per standard deviation, neutral, 47 quarterly days (t):
+
+| | next session: alone | beside the other three | five sessions, beside |
+|---|---|---|---|
+| return of 63 sessions | 13.2 (4.4) | **12.5 (4.4)** | 21.9 (3.7) |
+| today's move | -5.8 (-2.2) | -5.0 (-2.2) | -9.2 (-1.7) |
+| the week before | -7.3 (-2.7) | -6.3 (-2.6) | -25.7 (-2.0) |
+| 15:45 to 16:00 | -6.2 (-3.5) | -5.7 (-3.6) | -11.1 (-2.5) |
+
+Four separate sources on one day; at other third Fridays all four are near 0 on the next session. When winners fall by 10 to 60 bp on an ordinary day, they make +1 the next day (829 days), not +31. And on quarterly days it does not matter whether they fell before (+31.0) or rose (+31.8). So it is no rebound either: **the day after the quarterly day is a good day for winners, and I do not know why.** Session by session: day itself -21 (t -2.9), next +31 (t 4.9), then 0, 6, 2, 10: two thirds sit in one session.
+
+## Cycle 8, results: what the auction of an index day costs (`e5`, about 50 looks)
+
+| | auction over the mean of 21 days, liquid / middle / least | impact, times the lab's | last trade to auction, bp | of it back in the night |
+|---|---|---|---|---|
+| quarterly day | 4.0 / 5.1 / 6.0 | **0.53 / 0.49 / 0.46** | 4.5 / 5.4 / 8.6 | 25 to 29% |
+| Russell day | 2.7 / 4.1 / 5.2 | 0.65 / 0.55 / 0.51 | 4.2 / 5.2 / 7.8 | 42 to 59% |
+| month end | 1.5 / 1.4 / 1.5 | 0.85 / 0.89 / 0.88 | 3.3 / 4.3 / 6.9 | 22 to 39% |
+| all ordinary days | 0.75 / 0.72 / 0.73 | **1.21 / 1.24 / 1.24** | 2.7 / 4.0 / 6.3 | 19 to 27% |
+
+- **The lab overstates the impact on quarterly days by about two (stable in every year, 0.45 to 0.56), on month ends by an eighth. On ordinary days it understates it by a fifth**, because its usual auction is a mean that contains the few huge ones; a median would be right for most days. This rests on the square root law; I measured auction dollars, not our own fills.
+- **Spread of the last five minutes: no difference that I can see.** But of the 144 days with quotes 8 are month ends, one is a Russell day and none is a quarterly day. Month ends: 1.5 / 2.8 / 5.5 bp against 1.6 / 2.7 / 4.9 on other days; the one Russell day 1.5 / 3.1 / 7.0.
+- **The price of the auction itself is further off**, by 1.3 to 1.7 times, and a quarter of that is gone by the morning. For us that is noise with no sign, unless we trade with the crowd: who buys with the last flow (outer tenth) on a quarterly day loses 8.5 bp in the night (t -10) and 5.9 in the session, on ordinary days 2.3 and gains 3.0. The round's fade stands on the other side.
+
+## Cycle 9, results: the round on top of the frozen book (`o1`, 32 books)
+
+P6 alone comes out as on its page (2.84 > 2.36 and 2.76 > 2.24). $1M, net of costs and borrowing, orders netted:
+
+| | auction: net | 12-17 / 18-23 / 20-23 | % a year | executable: net | 12-17 / 18-23 / 20-23 | % a year |
+|---|---|---|---|---|---|---|
+| P6 | 2.36 | 2.58 / 2.34 / 2.59 | 4.1 | 2.24 | 2.59 / 2.11 / 2.46 | 3.7 |
+| overlay alone, 100% of the capital | 0.67 | -0.45 / 1.29 / 1.32 | 1.4 | 0.59 | -0.42 / 1.17 / 1.23 | 1.2 |
+| **P6 + 25%** | **2.56** | 2.56 / 2.70 / 2.92 | 4.7 | **2.39** | 2.51 / 2.41 / 2.74 | 4.2 |
+| P6 + 50% | 2.45 | 2.25 / 2.71 / 2.91 | 5.1 | 2.27 | 2.21 / 2.42 / 2.72 | 4.5 |
+| P6 + 100% | 1.99 | 1.46 / 2.41 / 2.58 | 5.6 | 1.83 | 1.46 / 2.15 / 2.39 | 4.9 |
+| P6 + 50%, impact as measured in cycle 8 | 2.48 | 2.30 / 2.74 / 2.93 | 5.2 | 2.30 | 2.25 / 2.45 / 2.74 | 4.6 |
+
+- As written: strangers (correlation 0.04 and 0.05; 0.1 on the overlay's days), best near a quarter of the capital, +0.15 to +0.20 in Sharpe and 0.5 to 0.6% a year. A quarter was not chosen from a flat region: I tried three sizes and one is the best.
+- **Everything it adds comes from 2018 on.** In 2012-17 the overlay loses after costs, and the book with it is no better than without. By year at 50%, executable, %: 0.3, -0.4, -1.0, 1.3, 0.2, -0.9, 2.2, 0.1, 2.8, 2.0, 3.0, 0.3. I do not know if that is the growth of the effect or luck.
+- Netting saves nothing (1.10 against 1.11% a year): P6 trades too little. The executable way costs the overlay less than I feared (gross 1.58 against 1.60).
+- The measured impact adds only 0.03: most of what the round pays is half spread, and it pays much of it on days that are not quarterly days.
+- The day's fade is the weakest part after costs (0.22 and 0.15 alone): without it 6 to 7% traded a day in place of 18%, and at 50% the same Sharpe (2.42 and 2.27).
