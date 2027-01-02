@@ -80,3 +80,9 @@ A dash between the two ends of a range is read as 0: "$1.43 - $1.53" gives the p
 - **The quarterly index day** is the one place where forced trades leave a mark: companies with new shares rise before it, the week's moves go too far on it, the quarter's winners go on after it. #1027 holds all three (gross 1.80, net 0.33); invested 40 to 57 days a year, so a piece for a book and no book. The cost model takes an ordinary auction for these days, whose auctions are 1.6 to 6 times larger: impact is probably overstated.
 - **Plain 5-day reversal makes 45% of its profit on 7% of the days.** Signed order flow says nothing beyond the price.
 - **Order of the look-ahead checks:** code that never passed goes first, repeats afterwards.
+
+## 2027-01-02, 12:30: events, first round; how we choose from now on
+
+- **The busy company (#1061, relatives #1054 and #809):** companies that filed many 8-Ks about deals they also announced, and about people, do worse for half a year, a good part of it in the session after the next results. Gross 2.14, net 1.56, almost unrelated to the rest. The form was improved on the same years and the fresh months of 2009-2011 gave #1054 only 0.63: count on 1.3 to 1.5 gross and about 1 net. It needs many names.
+- **Don't use `known_activist`:** it knows today's list of names. 5 to 7% of the universe has no 8-K for a year (foreign filers, gaps): missing, not quiet.
+- **The owner's word for the book:** in the combined book trades of different alphas cancel, and slowing down belongs there and not into the single alpha. So an alpha is not to be dropped because its own net is low. Judge by gross and by what it adds to the whole after costs. Version 2 keeps its frozen rule; version 3 will choose this way, the fast alphas of both auctions included.

@@ -5,7 +5,12 @@ Time of a table row: "day 0" is the session of the first closing decision that m
 
 ## What I believe now
 
-(empty: nothing tested yet)
+1. **One thing here is worth keeping: the busy company.** Companies that filed many 8-Ks about deals (and told them in a press release) and about changes of people in the last half year do worse than quiet ones. #1061: gross 2.14, net 1.56 at $1 million, turnover 6% a day, both halves and 2020-2023 alike. The form with fewer choices is #809 (deals told alone, styles left in): gross 1.47, net 1.03.
+2. **It is not proven.** My one prediction for fresh years (October 2009 to 2011, form #1054) failed: 0.63 where I had said above 1. I guess 1.3 to 1.5 gross and about 1 net. The lab's look-ahead checks are still waiting; my own rebuild from the raw filings, a day later, gives the same.
+3. **A good part of the bill comes with the next results**, in the session after the release and not in the night before. That fits "holders believe the story until the numbers come", but I have not shown which number disappoints.
+4. **Single events are weak as alphas.** In the lab, sales of shares, private sales, shelves, trouble, takeover buyers and activists gave between -0.6 and 0.7 gross. Trading a filing on its day does not pay its costs.
+5. **Long event tables mislead.** -79 bp in days 22-63 after news of a sale of shares became 0.17 in the lab. Beyond the first week believe the book, not the table.
+6. Takeover targets pay what merger arbitrage pays, with its bad months (cash deals: 2.5% a year, worst month -2.9%; deals in shares: 5.4%, worst -11.7%).
 
 ## Cycle 1: every kind of filing once
 
@@ -112,3 +117,97 @@ It holds in every third by liquidity (38 to 46 bp in the lower two, 20 in the li
 | #836 control: new debt | -0.59 | | |
 
 **What it means.** The gain sits on the release day, but it can't be picked out: 38 bp between the extremes is too little for two trades in the morning. One has to hold the slow score through the release. And the sale of shares, the event everybody writes about, is nothing after momentum and value (the -79 bp of the event table were mostly these). Dropped.
+
+## Cycle 5: three kinds of busy, one bill or a kind of company?
+
+**Questions and expectations, before the tests.** (a) Deals, changes of people and other news hardly move together (0.13 to 0.46), so their mean should be steadier than each. (b) If the loss is the surprise over what a deal costs, it is paid once, at the first release after it: deals told since the last release carry all, older ones nothing. (c) Published: prices overreact to good news in 8-Ks; so a jump of 5% on a filing should be given back in months 2 and 3 (my table `c7`: -81 bp, t 3), a jump without a filing not.
+
+A paper on this exists (Zhao, Management Science 2017: companies with many 8-Ks earn less later; he reads it as less pay for less uncertainty). So the direction is not my discovery, and was in the world before my years.
+
+| Test (close) | Gross | 12-17 / 18-23 / 20-23 | after styles | turnover | net $1M |
+|---|---|---|---|---|---|
+| **#1032 busy mix**: deals told, other news, people, 126 days | **1.56** (t 4.9) | 1.51 / 1.63 / 1.65 | **2.17** | 5% | 1.12 |
+| #1033 the same at the open | 1.57 (10:00: 1.57) | 1.45 / 1.70 / 1.74 | 2.18 | 5% | 0.3 to 0.5 |
+| #1034 quarter, #1035 year | 1.37, 0.98 | 1.47 / 1.33 / 1.04, 0.89 / 1.08 / 1.08 | 1.83, 1.65 | 7%, 4% | 0.83, 0.65 |
+| #1036 without the other news | 1.61 (t 5.1) | 1.66 / 1.60 / 1.56 | 2.09 | 5% | 1.12 |
+| #1048 deals told since the last release | 1.11 | 1.34 / 0.97 / 0.45 | 1.52 | 9% | 0.88 |
+| #1049 deals told before it | 1.20 | 1.51 / 0.94 / 0.87 | 1.58 | 4% | 0.77 |
+| #1050, #1051 deals told in 63, 252 days (126: 1.47) | 1.42, 1.04 | 1.77 / 1.18 / 0.82, 1.30 / 0.85 / 0.71 | 1.88, 1.79 | | |
+| #1037 trouble with the books (late filing, amended report, S-3, listing at risk, impairment) | 0.81 | 0.38 / 1.11 / 1.04 | 0.71 | 4% | 0.82 |
+| #1045 jumped 5% on a filing; #1046 without one; #1047 fell on a filing | -0.35; 0.55; 0.67 | | -0.50; 0.00; 0.59 | | |
+
+**What it means.** (a) Yes. (b) **No**: old deals tell as much as new ones. So part of it is the kind of company, not the surprise over one deal. The release is where it shows, for both. (c) **No**: the -81 bp of my table did not survive the lab's book. Once more a mean over events with few large numbers and no styles in it misled me: **for horizons beyond a week I trust the book, not the event table.**
+
+## Cycle 6: how a filing is made, and who buys 5% (own tables `c6` to `c8`, 380 cells)
+
+- **Late, in the evening, on a Friday**: nothing. Filings at the legal limit of 4 days, after 17:00, or on Friday after 16:00 are followed by the same as others. Companies don't hide in the calendar, or nobody is fooled.
+- **Reaction of the day to a deal**: deals that were liked and deals that were not both lose later (fell 2%: -87 bp in days 22-63, t 2.6; rose a little: -41, t 3.2).
+- **Changes of people**: with an exhibit (a press release) -19 bp in days 22-63 (t 2.2), without -2, together with the yearly vote nothing.
+- **13D**: the list "known activist" in the table is written today (hindsight). Counted from what was known then (3 or more other targets in the 3 years before, 35 a year): about +67 bp from open to close, +35 from 10:00 (t 3.5), +33 on the next day, then nothing firm. Too few to earn anything: at $20,000 a position about $4,000 a year.
+- **Takeovers**: terms are known for 26 targets and 41 buyers a year in our universe, until 2021. Targets for cash, equally weighted, returned 2.5% a year with a worst month of -2.9%, targets for shares 5.4% with a worst month of -11.7% (-7.3, -7.1 next). No merger-arbitrage book in this data. Buyers: no t of 2.
+- **Can the busy ones be borrowed?** Yes, as others: 14% are dear by short interest (2018-23) in all groups. They are no dwarfs: median market value $4 to 5 billion, $45 to 57 million traded a day.
+
+## Cycle 7: is it real? Gaps in the table, styles, and years nobody has looked at
+
+**Doubt 1: companies that are missing, not quiet.** 5 to 7% of the universe have no 8-K of any kind for a year: foreign companies with other forms, and gaps. In #1032 they stood on the long side. **Doubt 2: styles.** Busy companies are cheaper, more in debt and less liquid than quiet ones, which is another bet. Expectation: leaving the missing out and taking 15 styles out of the score makes it better, if the story is about filings; the missing alone earn nothing.
+
+| Test (close) | Gross | 12-17 / 18-23 / 20-23 | turnover | net $1M | low / mid / liquid third |
+|---|---|---|---|---|---|
+| #1052 busy mix, only companies with an 8-K in the last year | 1.73 (t 5.4) | 1.87 / 1.68 / 1.68 | 5% | 1.29 | 1.84 / 0.74 / 0.06 |
+| #1053 control: the missing | -0.09 | | | | |
+| **#1054 and without 15 styles** | **2.22** (t 7.1) | 2.17 / 2.30 / 2.47 | 6% | **1.64** | 1.61 / 1.11 / 0.78 |
+| #1055 the same, only the more traded two thirds | 1.53 | 1.46 / 1.62 / 1.77 | 6% | 1.07 | |
+| #1056 deals told alone, same treatment | 1.77 | 2.29 / 1.39 / 1.31 | 5% | 1.21 | 0.68 / 1.20 / 0.70 |
+
+No losing year (the weakest: 2019 0.6, 2014 1.1). The dose fits (own table `c9`, all unscheduled 8-Ks in 126 sessions, targets and missing out; residual a day):
+
+| Filings | 0 | 1-2 | 3-4 | 5-7 | 8 and more |
+|---|---|---|---|---|---|
+| names a day | 113 | 473 | 492 | 425 | 262 |
+| all days | +0.7 (t 1.9) | +0.7 (4.3) | +0.3 (2.1) | +0.1 (0.8) | -1.0 (3.6) |
+| session after the release | +27 (2.4) | +13 (2.6) | 0 | -4 | -18 (2.9) |
+
+**The fresh test, written down before I run it (12:25).** 8-Ks are complete from 2008, and prices before 2012 have not been looked at by me or shown by the lab. Prediction for October 2009 to 2011, own scorer, the form of #1054 unchanged: gross above 1, both sides positive, the release days earning several times the others. Below 0.5 it would be a product of 2012-2023.
+
+**What came out: the prediction failed.** October 2009 to 2011, the form of #1054: gross **0.63** (t 0.95), long side 0.80, short side 0.02. I had said above 1 with both sides positive. It is above the 0.5 that I had called the end of it, but two and a quarter years are too short to prove either. By part: deals told 1.14, people 0.76, talk alone -0.77. Counting all unscheduled filings alike: -0.16 there against 1.69 in 2012-2023. So how much of this belongs to 2012-2023 is open, and the size found there is too good.
+
+Neighbours of the look-back (all unscheduled filings, without styles, 2012-2023): 63 sessions 1.57, 126: 1.69, 189: 1.30, 252: 1.13. No lonely peak.
+
+## Cycle 8: the form I would hand on, and attempts to break it
+
+**Question.** Talk (7.01, 8.01) lost in the fresh years and has the weakest reason. Does the score need it? Warning: I ask this *after* seeing 2009-2011, so those years are no fresh test for the answer. Expectation: without talk about the same in 2012-2023; trouble with the books adds something.
+
+| Test (close, without 15 styles) | Gross | 12-17 / 18-23 / 20-23 | net $1M | low / mid / liquid third |
+|---|---|---|---|---|
+| **#1061 deals told + people** | **2.14** (t 6.9) | 2.14 / 2.16 / 2.29 | 1.56 (half-life 2) | 1.56 / 1.10 / 0.64 |
+| #1062 trouble with the books alone | 0.19 | | | |
+| #1063 deals, people and talk, equal thirds | 2.15 | | 1.57 (half-life 5) | |
+
+Talk is not needed; trouble with the books is a style bet and nothing else: dropped. #1061: turnover 6%, long side 2.04, short side 1.21, no losing year (weakest 2014 and 2019, 0.8 each). The lab calls it a copy of #1054: count them as one alpha.
+
+**Attempts to break it** (own scorer, `f12`, `f3`, `f4`; net here = 5 bp a side, no smoothing):
+
+| | 12-23 | 12-17 / 18-23 / 20-23 | 09-11 (not fresh) | net |
+|---|---|---|---|---|
+| as it is | 2.14 | 2.13 / 2.17 / 2.29 | 1.41 | 1.25 |
+| built again from the raw filings table, one session later, takeover targets left in | 2.18 | 2.23 / 2.18 / 2.28 | 1.30 | 1.30 |
+| one session late | 2.08 | 2.17 / 2.04 / 2.19 | 1.29 | 1.20 |
+| five sessions late | 2.14 | 2.27 / 2.07 / 2.28 | 0.90 | 1.26 |
+| 21 sessions late | 1.50 | 1.49 / 1.54 / 1.74 | 0.57 | 0.61 |
+| without shares that are dear to borrow | | - / 1.76 / 1.96 | | |
+| only 100 names a side | 1.12 | - / - / 1.22 | 0.75 | 0.90 |
+| only 250 names a side | 1.19 | - / - / 1.41 | 1.34 | 0.86 |
+
+- A mistake in the hour of publication cannot explain it: a week later it is as good. The lab's own look-ahead checks for #809, #1054 and #1061 were **still waiting** when I finished.
+- It is spread out: 46 of 65 industries earn; the largest gives 22% of the gain, the largest two 39%.
+- It needs breadth. With 100 or 250 names a side about half of the Sharpe is gone.
+- Size: the median company is worth $4 to 5 billion and trades $45 to 57 million a day. It is strongest in the least traded third and weak in the most traded (0.64).
+- Against #476, 488, 484, 395, 306, 604, 394 and 35 together, #1054 keeps 1.80 (1.60 / 1.98 / 2.20); every correlation is 0.1 or less. I did not run this for #1061.
+
+**Looks altogether:** about 1,400 cells in event tables, about 16 scores on the own scorer, and the lab tests listed above. #1054 and #1061 are the best of a line that I improved over several cycles on the same years, so 2.1 to 2.2 is too high. My guess for new years (a judgement, not a calculation) is a gross of 1.3 to 1.5 and a net of about 1; the fresh years alone would say less (0.63).
+
+## Next questions
+
+1. Why do busy companies disappoint in the session after the release: margins, cash or the share count? If it is cash or shares, the release line has it already.
+2. Which departures count: who leaves, and is it said with a press release or only in the filing? This needs the text of 8-Ks without results, which the clean tables do not hold.
+3. A true fresh test of #1061 exactly as it stands. Only 2024 onward is left for that, and the owner decides about those years.
