@@ -851,7 +851,8 @@ def _early(schema, c: str):
 def _sealed(scan, source, *a, **kw):
     """A table for one of the library's loaders. They end with the last session of the panel they
     are given, and an idea can give them one with later dates: so the rows after ``LAST`` are not
-    there for them either. The rest of a row stays as it is, unlike in ``_until``."""
+    there for them either. The rest of a row stays as it is, unlike in ``_until``, and so do lists of
+    names: the period of a company's number may begin in 2024 for a stock of 2017."""
     import polars as pl
 
     sources = list(source) if isinstance(source, (list, tuple)) else [source]
@@ -864,8 +865,8 @@ def _sealed(scan, source, *a, **kw):
     if not early:
         return lf.head(0)
     schema = lf.collect_schema()
-    _, dated = _dated(schema, rel)
-    if not dated:
+    rule, dated = _dated(schema, rel)
+    if not dated or (rule and rule.kind == "static"):
         return lf
     return lf.filter(pl.coalesce(_early(schema, c) for c in dated).fill_null(True))
 

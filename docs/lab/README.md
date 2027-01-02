@@ -12,6 +12,39 @@ An idea trades once a day, always at the same time of day. There are **two kinds
 
 `at="both"` makes one of each from one function. Each kind is a test of its own. **"The decision"** below is the time in the first row, for the kind in question. (The library's older alphas decide at 15:30, and many tables and names still carry that hour: `known`, `_1530`. `ctx.events`, `ctx.fund` and the names with `_now` know the difference.)
 
+## On one page
+
+**Commands**, from the repo folder (`veyra lab` stands for `.venv/Scripts/python -X utf8 -m veyra.cli lab`; [all of them](#commands)):
+
+```text
+veyra lab search momentum volume                  was it tested before, and what came out?
+veyra lab test my_idea.py --wait --author NAME    test every alpha of the file, print the answers
+veyra lab show 123                                the answer again (show j45: of a job)
+veyra lab top --at open                           the best so far, of one kind
+veyra lab note 123 "only small names" --author NAME
+```
+
+**An idea** is a file with a docstring (story, data, sign, horizon) and one or more functions `@alpha("lab_name", "PX", "-", "what it is", at="both")` of `(p, ctx)` that return sessions by stocks, high = buy: [an example](#an-idea-file).
+
+**Timing.** Row *t* of your score may use what was public at 15:45 (close) or 09:25 (open) of day *t*:
+
+| You want | Take | Shift? |
+|---|---|---|
+| today's move and price so far, market cap | `ctx.r_now`, `ctx.logp_now`, `ctx.mcap_now` | no |
+| filings, news, earnings, insiders, short sales | `ctx.events(path, columns)`: `_t` and `_i` say where each row goes ([more](#events-ctxevents)) | no |
+| figures of the reports, now and quarters ago | `ctx.fund(item)`, `figures.figure(ctx, item, ago=4)` ([more](#company-figures-figures)) | no |
+| factor exposures, a stock's own part of its return | `factors.model(ctx, ["beta", "size"], own={"mine": x})`, `factors.pca(ctx)`, then `m.residual(5)`, `m.s_score(60)`, `m.specific_risk()`, `m.fit(x).resid` ([more](#factor-models-factors)) | no, but names with `day_` yes |
+| whole days: `p.ret`, `p.close`, `p.volume`, `ctx.lr`, `ctx.vol63`, `ctx.beta`, `ctx.dv_mean(21)` | `ops.delay(x, 1)` | **yes, always** |
+
+**Limits**
+
+- 2012 to 2023 only. Nothing later may be read, and some files are closed (next section).
+- At most 20 alphas in a file (each kind counts), 30 seconds to load it, 180 seconds for each alpha's score. A look back of 4 years at most.
+- numpy, polars, scipy, numba and the helpers above ([imports](#what-an-idea-may-not-do)). No writing, no network, no other files than the tables under `data/`.
+- What you are given is read-only: copy before you change it.
+- On trading days the lab rests from 05:15 to 16:15 New York, and a few minutes in the evening. Send ideas all the same: they wait.
+- Each distinct alpha counts as a try and raises the luck bar for all.
+
 ## Closed: what you must not open
 
 Ideas are judged on **2012 to 2023**. The years **2024-2026 are the final test**. Whoever has seen a result from these years can no longer have an unbiased idea, so don't look at them, not even by accident. Results of daily alphas for 2012-2023 are open to you: that is what the lab shows. Don't open:
@@ -23,8 +56,6 @@ Ideas are judged on **2012 to 2023**. The years **2024-2026 are the final test**
 - in any table: rows dated after 2023-12-31
 
 What you need of the rules is on this page. The lab's own answers and its search show 2012-2023 only. An idea that opens a closed place is refused.
-
-All commands run from the repo folder with `.venv/Scripts/python -X utf8 -m veyra.cli lab ...`, written `veyra lab ...` below.
 
 ## The way of working
 

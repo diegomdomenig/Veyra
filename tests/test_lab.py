@@ -1695,6 +1695,9 @@ def test_the_librarys_loaders_are_cut_at_the_seal_too(tmp_path, monkeypatch):
         pl.DataFrame({"security_id": ["A"] * n, "date": rows, "known": rows, "short_volume": [1.0] * n,
                       "short_exempt_volume": [1.0] * n, "total_volume": [1.0] * n}).write_parquet(f)  # fmt: skip
     pl.DataFrame({"security_id": ["A", "B"], "name": ["x", "y"]}).write_parquet(tmp_path / "clean/names.parquet")
+    (tmp_path / "clean/sec").mkdir()
+    pl.DataFrame({"security_id": ["A"], "cik": ["1"], "first": days[2:3], "last": days[3:]}).write_parquet(
+        tmp_path / "clean/sec/security_ciks.parquet")  # fmt: skip
     p = SimpleNamespace(dates=np.array(days, "datetime64[D]"), ids=["A"], T=4, N=1)
 
     def loader(body):
@@ -1711,6 +1714,7 @@ def test_the_librarys_loaders_are_cut_at_the_seal_too(tmp_path, monkeypatch):
                         ("pl.read_parquet(D / 'plain.parquet', columns=[0], memory_map=False)", 2),
                         ("pl.scan_parquet(D / 'finra/short_volume/*.parquet').collect()", 2),
                         ("pl.read_parquet(D / 'late/2024.parquet')", 0),
+                        ("pl.read_parquet(D / 'sec/security_ciks.parquet')", 1),
                         ("pl.read_parquet(D / 'names.parquet')", 2)):  # fmt: skip
             got = loader(body)()
             assert got.height == n, body
