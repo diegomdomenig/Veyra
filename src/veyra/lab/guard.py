@@ -6,7 +6,8 @@ as a private module and hands back its alphas without leaving them in the librar
 ``fence`` watches the process while the idea's code runs and refuses writes, network and
 changes of the environment that the scan could not see.
 
-An idea reads tables one way: ``pl.scan_parquet`` or ``pl.read_parquet`` on files under
+An idea reads tables of events with ``ctx.events``, which knows from which session each row counts;
+bars, features by session and lists of names also with ``pl.scan_parquet`` or ``pl.read_parquet`` on files under
 ``data/``. Those the look-ahead check on real data can cut at a chosen day; ``fence`` refuses
 the closed places among them, SQL and every other reader of polars, whatever name it is called
 by, and ends every table with the last session of the window (``LAST``). ``again`` runs the
@@ -39,8 +40,8 @@ import tempfile
 import time
 import types
 import warnings
+from collections.abc import Iterator
 from dataclasses import replace
-from datetime import date
 from pathlib import Path
 
 from veyra import config
@@ -48,26 +49,40 @@ from veyra import config
 MODULE = "veyra.lab._idea"  # an idea's module name while its job runs (one job at a time)
 FILE = "<idea>"
 MAX_ALPHAS = 20  # a file is an idea with its variants, not a grid search
-LAST = date(2021, 12, 31)  # later sessions are closed: 2022-23 for later checks, then the holdout
+# The last day an idea sees: later sessions are the holdout. (A holdout run, ``lab.holdout``, is a
+# process of its own in which everything is open.)
+LAST = config.RESEARCH_END
 
 IMPORTS = {
     "__future__", "bisect", "calendar", "collections", "dataclasses", "datetime", "enum",
     "functools", "itertools", "math", "numba", "numpy", "operator", "polars", "re", "scipy",
     "statistics", "typing", "veyra", "warnings",
 }  # fmt: skip
-CLOSED = (  # evaluation, results, downloads: not an alpha's business
+# modules that ours and others hold as attributes: the way to the settings of the process
+# (one text: ``real_leak`` takes a file that names one of them on its own for one that uses it)
+SYSTEM = frozenset("os sys builtins importlib ctypes shutil subprocess gc inspect".split())  # noqa: SIM905
+CLOSED = (  # evaluation, results, downloads: no idea reaches them, and ``Library`` skips them
     "veyra.lab", "veyra.cli", "veyra.dashboard", "veyra.ingest", "veyra.massive", "veyra.llm",
     *(f"veyra.research.{m}" for m in (
         "ahead", "backtest", "evaluate", "fast_eval", "fast_kernels", "leak", "library", "ph",
         "real_leak", "shared_inputs", "slots", "views",
     )),
 )  # fmt: skip
+# what an idea may import of ours: what these give ends with the panel (``WHOLE``: is cut)
+HELPERS = ("veyra.config", "veyra.macro.asof", "veyra.qa.nyse_calendar", *(f"veyra.research.{m}" for m in (
+    "alphas", "factors", "figures", "fund", "ops", "relations", "timing",
+)))  # fmt: skip
+WHOLE = ("veyra.macro.asof", "veyra.research.timing")  # modules that hand out whole tables, not arrays on the panel
+# of ``factors``, ``figures`` and ``fund_ontime``: what fills and clears the disk, and the observations
+# of all days with no regard to the decision
+INSIDE = {"build", "folder", "observations", "on_disk", "prune", "_rows", "_FOLDERS"}
+EVALUATES = {"screen", "log_screen", "session"}  # of ``relations``
 CALLS = {"open", "eval", "exec", "compile", "__import__", "input", "breakpoint", "exit", "quit",
          "globals", "vars", "setattr", "delattr"}  # fmt: skip
 METHODS = {
     "save", "savez", "savez_compressed", "savetxt", "tofile", "memmap", "to_csv", "to_parquet",
     "to_pickle", "dump", "write_text", "write_bytes", "unlink", "rmtree", "mkdir", "makedirs",
-    "touch", "putenv", "environ", "setflags", "seterr", "seterrcall", "set_num_threads", "seed", "set_state",
+    "touch", "putenv", "environ", "environb", "getenv", "getenvb", "unsetenv", "setflags", "seterr", "seterrcall", "set_num_threads", "seed", "set_state",
     "Config", "set_random_seed", "enable_string_cache", "disable_string_cache", "setfirstweekday",
     "use_store", "evict",
 }  # fmt: skip
@@ -75,20 +90,26 @@ RANDOM = {"default_rng", "Generator", "SeedSequence", "PCG64"}  # of numpy.rando
 # helpers of the library that keep what a function returns under a bare name, on the disk or in
 # memory: two ideas with the same name would share it. (``ctx.get`` keeps them apart.)
 KEEPERS = {"cached", "_cached", "disk_cached", "memo", "load_or_build", "cached_graph", "cache_dir",
-           "_place", "_laid", "_lay_frame", "_peer"}  # fmt: skip
+           "_place", "_laid", "_lay_frame", "_peer", "_kept"}  # fmt: skip
 COMPILERS = {"njit", "jit", "vectorize", "guvectorize", "cfunc", "stencil"}  # of numba
 CLOSED_PATH = re.compile(
-    r"holdout|live_trading|data[/\\]live|cf_views|summary_(cf|is)|2022_2023|^registry$|\.env$"
+    r"(?<!parts_)holdout|live_trading|data[/\\]live|cf_views|summary_(ex|cf|is|ho)|2022_2023"
+    r"|^registry$|\.env$"
     r"|ho_root|ho_book|strategy1|research[/\\]strategies"
     r"|(^|[/\\])(registry|reports|scores)[/\\]", re.I,
 )  # fmt: skip
+# calls whose texts are paths, whatever they look like; elsewhere only what looks like one
+OPENS = {"Path", "joinpath", "with_name", "with_stem", "glob", "rglob", "scan_parquet", "read_parquet",
+         "events"}  # fmt: skip
+LIKE_A_PATH = re.compile(r"[/\\]|\.(parquet|np[yz]|json|csv|md|txt|sqlite|py|env)$", re.I)
+SPECIAL = re.compile(r"(?<!\w)__\w+__(?!\w)")  # Python's own names, which lead everywhere
 
 
 # results and later years under ``data/``, by path from there
 CLOSED_DATA = re.compile(
     r"(live|ho_root|ho_book|dashboard|audit_live[^/]*"
-    r"|research/(u\d+/)?(registry|scores|strategies|strategy1|lab)"
-    r"|research/intraday/(.*/)?(ph|runs|book|judged|checked|early)([_.][^/]*)?)(/.*)?", re.I,
+    r"|research/(u\d+/)?(registry|scores|strategies|strategy1|lab|lab_holdout)"
+    r"|research/intraday/(?!bars5/)(.*/)?(ph|runs|book|judged|checked|early)([_.][^/]*)?)(/.*)?", re.I,
 )  # fmt: skip
 # where the idea's own code may read: tables, not what evaluations and other jobs wrote
 OPEN_DATA = re.compile(
@@ -97,8 +118,11 @@ OPEN_DATA = re.compile(
 )
 # what lies there and is no table for an idea: older versions, parts of a build, lists of downloads
 NO_TABLE = re.compile(r"_before_|stage/|manifest|_days/", re.I)
-# a closed year in the name of a file or folder, or the file of the holdout
-LATER = re.compile(r"(?<!\d)20(2[2-9]|[3-9]\d)(?!\d)|holdout", re.I)
+# a closed year in the name of a file or folder, or the file of the holdout (the folders
+# ``parts_holdout`` begin with 2022, which is open)
+# what a helper keeps of a panel that goes on after 2023 says so in its name
+KEPT_LATER = re.compile(r"research/.*(20(2[4-9]|[3-9]\d)-\d\d-\d\d|panel_v\d+_[\d-]+_all_)", re.I)
+LATER = re.compile(r"(?<!\d)20(2[4-9]|[3-9]\d)(?!\d)|(?<!parts_)holdout", re.I)
 
 
 # --------------------------------------------------------------------------- the file as text
@@ -154,8 +178,10 @@ def scan(code: str) -> list[str]:
         if isinstance(n, ast.FunctionDef):  # descriptions in decorators are text, not paths
             docs |= {id(c) for d in n.decorator_list for c in ast.walk(d)}
     packages = _packages(tree)
+    paths = {id(c) for n in ast.walk(tree) for c in _paths(n)}
+    called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
     for n in ast.walk(tree):
-        bad = _refused(n, docs, packages)
+        bad = _refused(n, docs, packages, paths, called)
         if bad:
             out.append(f"line {n.lineno}: {bad}")
     return sorted(set(out), key=lambda s: int(re.search(r"\d+", s).group()))
@@ -164,11 +190,52 @@ def scan(code: str) -> list[str]:
 ONE_WAY = ("read tables with pl.scan_parquet or pl.read_parquet, from files under data/: the "
            "look-ahead check sees no others")  # fmt: skip
 
+NOT_FOR_IDEAS = "it looks after the files behind the helpers, and is not for ideas"
 NO_KEEPER = ("it keeps results under a name all ideas share: use ctx.get(name, lambda: ...), whose "
              "names are your own")  # fmt: skip
 
 
-def _refused(n: ast.AST, docs: set[int], packages: dict[str, str]) -> str | None:
+def _paths(n: ast.AST) -> Iterator[ast.Constant]:
+    """The texts of a path that is put together here: ``a / "b"``, ``Path("a", "b")``."""
+    parts = []
+    if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Div):
+        parts = [n.left, n.right]
+    elif isinstance(n, ast.Call):
+        f = n.func
+        if (f.id if isinstance(f, ast.Name) else getattr(f, "attr", "")) in OPENS:
+            parts = list(n.args[:1] if getattr(f, "attr", "") == "events" else n.args)
+    while parts:
+        x = parts.pop()
+        if isinstance(x, ast.Constant) and isinstance(x.value, str):
+            yield x
+        elif isinstance(x, ast.BinOp):
+            parts += [x.left, x.right]
+        elif isinstance(x, (ast.JoinedStr, ast.List, ast.Tuple)):
+            parts += getattr(x, "values", None) or getattr(x, "elts", [])
+        elif isinstance(x, ast.IfExp):
+            parts += [x.body, x.orelse]
+
+
+BY_NAME = ("getattr", "attrgetter", "methodcaller")
+
+
+def _by_name(n: ast.Call, called: str, packages: dict[str, str]) -> str | None:
+    """Why this ``getattr`` (or one of its relatives) is refused: what it asks for must be there to
+    read, and be something the file may ask for with a dot."""
+    given = n.args[1:2] if called == "getattr" else n.args[:1] if called == "methodcaller" else n.args
+    for a in given:
+        if not (isinstance(a, ast.Constant) and isinstance(a.value, str)):
+            return f"{called} with a name that is made as it runs: write the name itself"
+        for name in a.value.split("."):
+            package = packages.get(_root(n.args[0]), "") if called == "getattr" else ""
+            if (name.startswith("_") or _no_use(name) or name in KEEPERS or name in SYSTEM
+                    or _reads(package, name) or (package == "veyra" and name in INSIDE)):  # fmt: skip
+                return f"{called} of {a.value!r}"
+    return None
+
+
+def _refused(n: ast.AST, docs: set[int], packages: dict[str, str], paths: set[int],
+             calls: set[int]) -> str | None:  # fmt: skip
     if isinstance(n, (ast.Import, ast.ImportFrom)):
         if isinstance(n, ast.ImportFrom) and n.level:
             return "relative import"
@@ -178,13 +245,18 @@ def _refused(n: ast.AST, docs: set[int], packages: dict[str, str]) -> str | None
         for name in names:
             if name.split(".")[0] not in IMPORTS:
                 return f"import of {name} (allowed: {', '.join(sorted(IMPORTS))})"
-            if any(name == c or name.startswith(c + ".") for c in CLOSED):
-                return f"import of {name}: evaluation, results and downloads are closed to ideas"
             last = name.rsplit(".", 1)[-1]
             if isinstance(n, ast.ImportFrom) and _no_use(last):
                 return f"import of {name}: an idea writes nothing and changes no setting"
             if isinstance(n, ast.ImportFrom) and name.startswith("veyra.") and last in KEEPERS:
                 return f"import of {name}: {NO_KEEPER}"
+            if name.startswith("veyra") and (
+                not any(name == h or name.startswith(h + ".") for h in HELPERS) or last in EVALUATES
+            ):
+                return (f"import of {name}: evaluation, results and downloads are closed to ideas; "
+                        f"open are {', '.join(HELPERS)}")  # fmt: skip
+            if isinstance(n, ast.ImportFrom) and name.startswith("veyra.") and last in INSIDE:
+                return f"import of {name}: {NOT_FOR_IDEAS}"
             package, *parts = name.split(".")
             if any(_reads(package, x) for x in parts):
                 return f"import of {name}: {ONE_WAY}"
@@ -201,28 +273,36 @@ def _refused(n: ast.AST, docs: set[int], packages: dict[str, str]) -> str | None
             return (
                 f"{called}(cache=...): an idea's compiled loops are not kept on disk; leave it out"
             )
-        if called == "getattr" and any(
-            isinstance(a, ast.Constant) and isinstance(a.value, str)
-            and (a.value.startswith("_") or _no_use(a.value)
-                 or a.value in KEEPERS
-                 or _reads(packages.get(_root(n.args[0]), ""), a.value)) for a in n.args[1:2]
-        ):  # fmt: skip
-            return f"getattr of {n.args[1].value!r}"
+        if called in BY_NAME:
+            return _by_name(n, called, packages)
+    elif isinstance(n, ast.Name):
+        if n.id in BY_NAME and id(n) not in calls:
+            return f"{n.id} without the name it is to ask for"
     elif isinstance(n, ast.Attribute):
         if isinstance(n.ctx, (ast.Store, ast.Del)) and _root(n) != "self":
             return f"changes the attribute .{n.attr} of an object it does not own"
+        if n.attr in BY_NAME and id(n) not in calls:
+            return f"{n.attr} without the name it is to ask for"
+        if n.attr in SYSTEM:
+            return f"use of .{n.attr}: an idea needs nothing of the process it runs in"
         if _no_use(n.attr):
             return f"use of .{n.attr}: an idea writes nothing and changes no setting"
         if _reads(packages.get(_root(n), ""), n.attr):
             return f"use of .{n.attr}: {ONE_WAY}"
         if n.attr in KEEPERS and _root(n) != "self":
             return f"use of .{n.attr}: {NO_KEEPER}"
+        if n.attr in INSIDE and packages.get(_root(n)) == "veyra":
+            return f"use of .{n.attr}: {NOT_FOR_IDEAS}"
         helper = isinstance(n.value, ast.Name) and packages.get(n.value.id) == "veyra"
+        if helper and n.attr in EVALUATES:
+            return f"use of .{n.attr}: the lab evaluates"
         if n.attr.startswith("__" if helper else "_") and _root(n) != "self":
             return f"use of the private name .{n.attr}"
-    elif (isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs
-          and CLOSED_PATH.search(n.value)):  # fmt: skip
-        return f"names a closed place: {n.value[:60]!r}"
+    elif isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs:
+        if CLOSED_PATH.search(n.value) and (id(n) in paths or LIKE_A_PATH.search(n.value)):
+            return f"names a closed place: {n.value[:60]!r}"
+        if m := SPECIAL.search(n.value):
+            return f"names {m[0]}, a part of Python an idea has no use for"
     return None
 
 
@@ -253,7 +333,7 @@ def uses_library(code: str) -> bool:
 
 def describe(code: str) -> tuple[str, str]:
     """(thesis, data): the file's docstring, and the data it uses: its "Data:" line and the
-    inputs its code names (``p.close``, ``ctx.r_1530``, ``fund:mcap``)."""
+    inputs its code names (``p.close``, ``ctx.r_now``, ``fund:mcap``)."""
     try:
         tree = ast.parse(code)
     except (SyntaxError, ValueError):
@@ -363,7 +443,14 @@ def fingerprint(a, code: str) -> str:
 
     Any other alpha (a lambda, a closure, a method, a ``partial``, a function made in a loop) may
     hold values that no hash of the function shows: it is the whole file, comments and
-    docstrings apart, and its name there."""
+    docstrings apart, and its name there.
+
+    The auction is part of it: behind the identity of an idea traded at the open stands ``OPEN``,
+    and what comes before is that of the same idea at the close (``twin``)."""
+    from veyra.research.alphas.base import TWIN
+
+    if a.at == "open":
+        return fingerprint(replace(a, name=a.name.removesuffix(TWIN), at="close"), code) + OPEN
     from veyra.research import evaluate
 
     if not code:  # an alpha of the library
@@ -383,6 +470,14 @@ def fingerprint(a, code: str) -> str:
     fn.__module__, fn.__qualname__ = MODULE, "alpha"
     evaluate._MODULE_SRC[MODULE] = hashlib.sha1(text.encode()).hexdigest()
     return evaluate.config_hash(replace(a, fn=fn), evaluate.HALFLIVES)
+
+
+OPEN = "@open"
+
+
+def twin(conf: str) -> str:
+    """The identity (``fingerprint``) of the same idea traded at the other auction."""
+    return conf.removesuffix(OPEN) if conf.endswith(OPEN) else conf + OPEN
 
 
 def _plain(fn, tree: ast.Module) -> types.CodeType | None:
@@ -437,6 +532,16 @@ def where(e: BaseException, code: str) -> str:
     text = f"{type(e).__name__}: {' '.join(said(e).split())}"[:600]
     src = code.splitlines()
     return f"{text} (line {line}: {src[line - 1].strip()[:120]})" if 0 < line <= len(src) else text
+
+
+KEYS = re.compile(r"KEY|SECRET|TOKEN|PASSW|CREDENTIAL|USER_AGENT", re.I)
+
+
+def no_keys() -> None:
+    """Take the keys of the data suppliers out of this process's environment before an idea runs:
+    what is not there gets into no error text and no log. Nothing here downloads."""
+    for name in [k for k in os.environ if KEYS.search(k)]:
+        del os.environ[name]
 
 
 # --------------------------------------------------------------------------- the library's memory
@@ -536,11 +641,31 @@ def _same(was, now) -> bool:
     return was is now or (len(was) == len(now) and all(map(_same, was, now)))
 
 
+def _switches() -> dict:
+    """The constants that say what is open and what counts: plain values in capitals, of the
+    settings, of the lab and of all the library's modules, those closed to ideas too."""
+    import datetime
+
+    plain = (int, float, str, tuple, frozenset, datetime.date, Path, re.Pattern, type(None))
+    return {(name, k): v for name, m in list(sys.modules.items())
+            if m is not None and name.startswith("veyra.")
+            for k, v in vars(m).items() if k.isupper() and isinstance(v, plain)}  # fmt: skip
+
+
 class Library:
-    """The functions and constant containers of the library's modules as they were."""
+    """The functions and constants of the library's modules as they were, and the switches
+    (``_switches``): an idea that got past the scan and opened the holdout must not be followed
+    by another one in the same process."""
 
     def __init__(self):
         self.was = {k: _kept(v) for k, v in self._look().items()}
+        self.switches = _switches()
+
+    def switched(self) -> list[str]:
+        """The switches that are no longer as they were."""
+        now = _switches()
+        return [".".join(k) for k, v in self.switches.items()
+                if type(now.get(k)) is not type(v) or now[k] != v]  # fmt: skip
 
     def _look(self) -> dict:
         out = {}
@@ -555,7 +680,8 @@ class Library:
     def changed(self) -> list[str]:
         """What is no longer as it was (a module loaded since then is not judged)."""
         now = self._look()
-        return [".".join(k) for k, v in self.was.items() if not _same(v, now.get(k))]
+        was = [".".join(k) for k, v in self.was.items() if not _same(v, now.get(k))]
+        return self.switched() + was
 
 
 # --------------------------------------------------------------------------- the fence
@@ -608,6 +734,8 @@ def _check(path, by_idea: bool) -> None:
         full == c or full.startswith(c + os.sep) for c in _closed
     ):
         raise PermissionError(f"an idea must not open {path}: results and live data are closed")
+    if not config.HOLDOUT_OPEN and KEPT_LATER.match(rel or ""):
+        raise PermissionError(f"an idea must not open {path}: sessions after {LAST} are closed")
     if by_idea and rel is None:
         raise PermissionError(f"an idea must not open {path}: {ONE_WAY}")
     if by_idea and (not OPEN_DATA.fullmatch(rel) or NO_TABLE.search(rel)):
@@ -617,7 +745,7 @@ def _check(path, by_idea: bool) -> None:
 
 def _later(file: str) -> bool:
     """Whether a file under ``data/`` is one of the closed years."""
-    return bool(LATER.search(_data(_norm(file)) or ""))
+    return not config.HOLDOUT_OPEN and bool(LATER.search(_data(_norm(file)) or ""))
 
 
 @contextlib.contextmanager
@@ -692,53 +820,143 @@ DATED = (
     "first_date", "start_date", "valid_from", "from_period", "first", "start", "on", "day",
     "event_date", "ex_dividend_date",
 )  # fmt: skip
-# the last patents granted by ``LAST``, by the letters before the number
-PATENTS = {"": 11_212_951, "D": 939_805, "PP": 33_801, "RE": 48_868}
+# the last patents granted by the end of 2023, by the letters before the number
+PATENTS = {"": 11_856_880, "D": 1_009_401, "PP": 35_565, "RE": 49_770}
+
+
+def _dated(schema, rel: str) -> tuple[object, list[str]]:
+    """The look-ahead check's rule for a table, and the columns that date its rows."""
+    import polars as pl
+
+    from veyra.research import real_leak
+
+    rule = real_leak.rule_of(rel, schema.names())
+    own = [rule.col] if rule and rule.col and rule.kind != "via" else []
+    dated = [c for c in (*own, *DATED) if schema.get(c) in (pl.Date, pl.Datetime)
+             or (schema.get(c) == pl.String and c not in ("first", "start", "on", "day"))]  # fmt: skip
+    return rule, dated[:1] if dated and dated[0] in (*own, *DATED[:8]) else dated
+
+
+def _early(schema, c: str):
+    """Whether column ``c`` says a day up to ``LAST``; null where it says none."""
+    import polars as pl
+
+    x = pl.col(c)
+    if schema[c] == pl.String:  # 2023-12-31, whatever comes behind it, or 20231231
+        x = x.str.replace_all("-", "")
+        return pl.when(x != "").then(x <= f"{LAST:%Y%m%d}~")
+    return x.cast(pl.Date) <= LAST
+
+
+def _sealed(scan, source, *a, **kw):
+    """A table for one of the library's loaders. They end with the last session of the panel they
+    are given, and an idea can give them one with later dates: so the rows after ``LAST`` are not
+    there for them either. The rest of a row stays as it is, unlike in ``_until``, and so do lists of
+    names: the period of a company's number may begin in 2024 for a stock of 2017."""
+    import polars as pl
+
+    sources = list(source) if isinstance(source, (list, tuple)) else [source]
+    files = [f for x in sources for f in _files(x)]
+    rel = _data(_norm(files[0])) if files else None
+    if rel is None:
+        return scan(source, *a, **kw)
+    early = [f for f in files if not _later(f)]
+    lf = scan(source if len(early) == len(files) else early or files, *a, **kw)
+    if not early:
+        return lf.head(0)
+    schema = lf.collect_schema()
+    rule, dated = _dated(schema, rel)
+    if not dated or (rule and rule.kind == "static"):
+        return lf
+    return lf.filter(pl.coalesce(_early(schema, c) for c in dated).fill_null(True))
 
 
 def _until(lf, rel: str):
     """A table up to ``LAST``, by the date on which its rows are known, or else happened. Where
     no column says it, the number of a filing (its year) or of a patent does; a dividend without
-    a day of declaration counts from its ex-date. Ends that lie later are not told either."""
+    a day of declaration counts from its ex-date.
+
+    Within a row, what belongs to a later day is not told either: ends after ``LAST`` are set to
+    it, and values that came later, or that the table holds as they are today, are empty (the
+    ``later`` and ``blank`` columns of the look-ahead check's rules)."""
     import polars as pl
 
-    from veyra.research import real_leak
-
     schema = lf.collect_schema()
-    rule = real_leak.rule_of(rel, schema.names())
-    own = [rule.col] if rule and rule.col and rule.kind != "via" else []
-    dated = [c for c in (*own, *DATED) if schema.get(c) in (pl.Date, pl.Datetime)
-             or (schema.get(c) == pl.String and c not in ("first", "start", "on", "day"))]  # fmt: skip
-    if dated and dated[0] in (*own, *DATED[:8]):
-        dated = dated[:1]
+    rule, dated = _dated(schema, rel)
 
     def early(c):
-        """Null where the row does not say."""
-        x = pl.col(c)
-        if schema[c] == pl.String:  # 2021-12-31, whatever comes behind it, or 20211231
-            x = x.str.replace_all("-", "")
-            return pl.when(x != "").then(x <= f"{LAST:%Y%m%d}~")
-        return x.cast(pl.Date) <= LAST
+        return _early(schema, c)
 
-    for c in rule.clip if rule else ():
+    told = {}
+    alt = ("end", "valid_to", "near_to") if rel.startswith("clean/alt/") else ()
+    for c in (*(rule.clip if rule else ()), "known_end", *alt):
         if schema.get(c) == pl.Date:
-            lf = lf.with_columns(pl.when(early(c).not_()).then(LAST).otherwise(pl.col(c)).alias(c))
+            told[c] = pl.when(early(c).not_()).then(LAST).otherwise(pl.col(c)).alias(c)
+    for c, day, _ in rule.later if rule else ():
+        if c in schema and day in schema:
+            told[c] = pl.when(early(day)).then(pl.col(c)).alias(c)
+    for c in rule.blank if rule else ():
+        if c in schema:
+            told[c] = pl.lit(None, dtype=schema[c]).alias(c)
     if dated:
         static = rule is not None and rule.kind == "static"  # (no beginning: from the start)
         lf = lf.filter(pl.coalesce(early(c) for c in dated).fill_null(static))
-    elif number := next((c for c in ("patent_id", "citing_id") if c in schema), None):
+    elif not config.HOLDOUT_OPEN and (  # (by numbers only the end of 2023 can be told)
+        number := next((c for c in ("patent_id", "citing_id") if c in schema), None)
+    ):
         x = pl.col(number).cast(pl.String)
         n = x.str.extract("([0-9]+)$").cast(pl.Int64)
         lf = lf.filter(n <= x.str.extract("^([A-Z]*)").replace_strict(PATENTS, default=2**40))
-    elif "accn" in schema:  # 0001234567-21-000123
-        lf = lf.filter(
-            pl.col("accn").str.slice(11, 2).is_between(pl.lit("22"), pl.lit("89")).not_()
-        )
+    elif "accn" in schema:  # 0001234567-23-000123
+        later = pl.lit(f"{LAST.year - 1999:02}")
+        lf = lf.filter(pl.col("accn").str.slice(11, 2).is_between(later, pl.lit("89")).not_())
     elif "year" in schema and schema["year"].is_integer():
         lf = lf.filter(pl.col("year") <= LAST.year)
     elif "congress" in schema:  # two years each, the first from 1789
         lf = lf.filter(pl.col("congress") * 2 + 1787 <= LAST.year)
-    return lf
+    return lf.with_columns(told.values()) if told else lf
+
+
+def _not_by_hand(source, files: list[str], names: list[str]) -> None:
+    """Refuse a table that says when its rows were known: an idea takes it from ``ctx.events``, which
+    gives each row the session that may use it. By its ``known`` or a date of publication an idea is
+    easily a day early, and the check on real data sees that only where something came out late on a
+    day it looks at. Bars and features by session stay open, they have rows for every day; and so do
+    lists of names and calendars that are published ahead."""
+    from veyra.research import real_leak, timing
+
+    for rel in files:
+        t = timing.table_of(rel, names)
+        if t is None or t.rule == "day" or (t.known or t.stamp) not in names:
+            continue
+        if (rule := real_leak.rule_of(rel, names)) and rule.kind in ("static", "fomc"):
+            continue
+        own = [c for c in names if c not in (t.known, t.stamp, "security_id", "src_id", "dst_id")][:2]
+        raise PermissionError(
+            f"an idea must not open {source} by itself: its rows became known at different times. Take "
+            f'ctx.events("{_data(_norm(source)) or rel}", {own!r}): each row with the session that may use it '
+            "(_t) and its stock (_i); where=pl.col(...) == ... filters while it is read (docs/lab/README.md)")  # fmt: skip
+
+
+# tables whose rows from 2024 on lie in a file or folder of their own
+APART = {"clean/intraday/daily_features.parquet": "daily_features_holdout.parquet",
+         "clean/intraday/premarket/*.parquet": "../premarket_holdout/*.parquet",
+         "clean/intraday/preclose/*.parquet": "../preclose_holdout/*.parquet"}  # fmt: skip
+
+
+def _and_later(sources: list) -> list:
+    """In a holdout run: with a table that is split at 2024, its second part too."""
+    if not config.HOLDOUT_OPEN:
+        return sources
+    more = [Path(os.path.normpath(Path(x).parent / other)) for x in sources for rel, other in APART.items()
+            if Path(x) == config.DATA_DIR / rel]  # fmt: skip
+    return [*sources, *(x for x in more if x not in map(Path, sources) and _files(x))]
+
+
+def _named(source) -> bool:
+    """Whether a table is asked for by the path of its file or files."""
+    sources = source if isinstance(source, (list, tuple)) else [source]
+    return bool(sources) and all(isinstance(x, (str, os.PathLike)) for x in sources)
 
 
 def _readers(scan, read):
@@ -750,22 +968,39 @@ def _readers(scan, read):
         sources = list(source) if isinstance(source, (list, tuple)) else [source]
         _note(sources)
         if not _by_the_idea():  # one of the library's loaders
-            return scan(_kept_at(source), *a, **kw)
-        mine = _allowed(sources)
-        first = _data(_norm(_files(mine[0])[0])) if mine and _files(mine[0]) else ""
+            if sys._getframe(1).f_globals.get("__name__") not in WHOLE:
+                return library(source, *a, **kw)
+            first = _data(_norm(sources[0])) or ""
+            more = _and_later(sources)
+            return _until(scan(source if more == sources else more, *a, **kw), first)
+        mine = _allowed(_and_later(sources))
+        files = [_data(_norm(f)) for x in mine for f in _files(x)]
         through, _through = _through, True
         try:
-            return _until(scan(source if mine == sources else mine, *a, **kw), first)
+            lf = scan(source if mine == sources else mine, *a, **kw)
+            _not_by_hand(sources[0], files, lf.collect_schema().names())
+            return _until(lf, files[0] if files else "")
         finally:
             _through = through
 
     def read_parquet(source, *a, columns=None, **kw):
         if not _by_the_idea():
             _note(list(source) if isinstance(source, (list, tuple)) else [source])
-            return read(_kept_at(source), *a, columns=columns, **kw)
-        kw = {k: v for k, v in kw.items()
+            if config.HOLDOUT_OPEN or not _named(source):
+                return read(_kept_at(source), *a, columns=columns, **kw)
+            return chosen(library(source, *a, **plain(kw)), columns)
+        return chosen(scan_parquet(source, *a, **plain(kw)), columns)
+
+    def library(source, *a, **kw):
+        if config.HOLDOUT_OPEN or not _named(source):
+            return scan(_kept_at(source), *a, **kw)
+        return _sealed(scan, _kept_at(source), *a, **kw)
+
+    def plain(kw):
+        return {k: v for k, v in kw.items()
               if k not in ("use_pyarrow", "memory_map", "pyarrow_options")}  # fmt: skip
-        lf = scan_parquet(source, *a, **kw)
+
+    def chosen(lf, columns):
         if columns is not None:
             names = lf.collect_schema().names()
             lf = lf.select([names[c] if isinstance(c, int) else c for c in columns])

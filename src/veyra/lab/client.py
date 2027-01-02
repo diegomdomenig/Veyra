@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 POLL = 0.25
+RESTS = "paused until"  # how the state of a service begins that gives way to live trading
 
 
 def add_parser(sub) -> None:
@@ -26,10 +27,15 @@ def add_parser(sub) -> None:
             c.add_argument("--json", action="store_true", help="the answer as JSON")
         if "limit" in flags:
             c.add_argument("--limit", type=number, default=20)
+        if "at" in flags:
+            c.add_argument("--at", default="", choices=("close", "open"),
+                           help="only those traded at this auction")  # fmt: skip
         return c
 
     c = cmd("serve", "run the service (one per PC) until 'veyra lab stop'")
     c.add_argument("--workers", type=int, default=3)
+    c.add_argument("--always", action="store_true",
+                   help="work on while live trading needs the PC (without it the lab rests then)")  # fmt: skip
     cmd("stop", "stop the service: running tests finish first")
     cmd("status", "the service, its workers and the queue")
     for name, what, text in (
@@ -42,18 +48,23 @@ def add_parser(sub) -> None:
         c.add_argument("--leak", action="store_true", help="run the look-ahead checks in any case")
         c.add_argument("--again", action="store_true", help="test again even if tested before")
     c = cmd("search", "find earlier ideas, of the lab and the library, by words", "json",
-            "limit")  # fmt: skip
+            "limit", "at")  # fmt: skip
     c.add_argument("words", nargs="+")
     c = cmd("show", "the answer of a test (12) or of everything in a job (j12)", "json")
     c.add_argument("id")
     c.add_argument("--code", action="store_true", help="print the idea file too")
-    c = cmd("top", "the best tests by gross Sharpe", "json", "limit")
+    c = cmd("top", "the best tests by gross Sharpe", "json", "limit", "at")
     c.add_argument("--family", default="")
     c.add_argument("--data", default="", help="only ideas whose data contain this text")
     c = cmd("note", "add a note to a test", "author")
     c.add_argument("id", type=number)
     c.add_argument("text", nargs="+")
     cmd("count", "how many tests so far, and the luck bar", "json")
+    c = cmd("holdout", "chosen tests on the sealed years 2024-2026: one look, which is logged")
+    c.add_argument("tests", type=number, nargs="+")
+    c.add_argument("--yes", action="store_true", help="the holdout is to be opened for this")
+    c.add_argument("--approved", default="", metavar="TEXT",
+                   help="by whom, and when or in which words (required, it goes into the log)")  # fmt: skip
 
 
 def number(text: str) -> int:
@@ -65,7 +76,7 @@ def number(text: str) -> int:
 
 def run(args: argparse.Namespace) -> None:
     if args.action == "serve":
-        return _serve(args.workers)
+        return _serve(args.workers, args.always)
     from veyra.lab.store import Store
 
     st = Store()
@@ -77,9 +88,10 @@ def run(args: argparse.Namespace) -> None:
         _send(st, args)
     elif args.action == "search":
         text = " ".join(args.words)
-        _list(st.search(text, args.limit) + st.search_library(text, args.limit), args.json)
+        found = st.search(text, args.limit, args.at)
+        _list(found + st.search_library(text, args.limit, args.at), args.json)
     elif args.action == "top":
-        _list(st.top(args.family, args.data, args.limit), args.json)
+        _list(st.top(args.family, args.data, args.limit, args.at), args.json)
     elif args.action == "show":
         _show(st, args)
     elif args.action == "note":
@@ -88,23 +100,26 @@ def run(args: argparse.Namespace) -> None:
         except KeyError as e:
             sys.exit(e.args[0])
         print("noted")
+    elif args.action == "holdout":
+        _holdout(st, args)
     elif args.action == "count":
         _count(st, args.json)
 
 
-def _serve(workers: int) -> None:
+def _serve(workers: int, always: bool) -> None:
     import logging
 
-    from veyra.lab import service, store
+    from veyra.lab import memory, service, store
 
     folder = store.lab_dir()
     folder.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(message)s", force=True,
-        handlers=[logging.StreamHandler(), logging.FileHandler(folder / "service.log")],
+        handlers=[logging.StreamHandler(), service.Log(folder / "service.log")],
     )  # fmt: skip
+    memory.give_way()
     try:
-        service.Service(workers).run()
+        service.Service(workers, always=always).run()
     except service.Busy as e:
         sys.exit(str(e))
 
@@ -156,11 +171,18 @@ def _send(st, args) -> None:
     if not s or not s["alive"]:
         _unanswered(f"job j{job} is queued, but the service is not running (veyra lab serve)")
     if not args.wait:
-        print(json.dumps({"job": job}) if args.json else f"queued: veyra lab show j{job}")
+        rests = f" (the lab is {s['state']})" if s["state"].startswith(RESTS) else ""
+        print(json.dumps({"job": job}) if args.json else f"queued: veyra lab show j{job}{rests}")
         return
+    told = ""
     while (j := st.job(job))["state"] in ("queued", "running"):
-        if not st.service()["alive"]:
+        s = st.service()
+        if not s["alive"]:
             _unanswered(f"the service stopped; the answer will be at: veyra lab show j{job}")
+        if s["state"] != told and s["state"].startswith(RESTS):
+            told = s["state"]
+            print(f"the lab is {told}; the job waits (later: veyra lab show j{job})",
+                  file=sys.stderr, flush=True)  # fmt: skip
         time.sleep(POLL)
     _print_job(st, j, args.json)
     if j["state"] == "failed":
@@ -222,32 +244,45 @@ def _list(rows: list[dict], as_json: bool) -> None:
     if not rows:
         print("nothing found")
     for r in rows:
+        at = f" [{r['at']}]" if r["at"] else ""  # (none: the file could not be read)
         num = "" if r["sharpe"] is None else f"  Sharpe {r['sharpe']:.2f}"
         num += "" if r["t"] is None else f" (t {r['t']:.1f})"
         if r["id"]:
             who = f"  {r['verdict']}  [{r['author']}, {r['created'][:10]}]"
-            print(f"#{r['id']} {r['name']}{num}{who}")
+            print(f"#{r['id']} {r['name']}{at}{num}{who}")
         else:
-            print(f"library: {r['name']}{num}")
+            print(f"library: {r['name']}{at}{num}")
         about = r["error"] or r["thesis"]
         print(f"    {' '.join(about.split())[:150]}")
 
 
-def _count(st, as_json: bool) -> None:
-    from veyra.lab.answer import luck_bar
+def _holdout(st, args) -> None:
+    from veyra import config
+    from veyra.lab import holdout
 
-    c = st.count()
-    n = c["ideas"] + c["library"]
-    c["bar"] = luck_bar(n, c["sessions"])
-    c["bar_lab"] = luck_bar(c["ideas"], c["sessions"])
+    tests = list(dict.fromkeys(args.tests))
+    if bad := holdout.problems(st, tests):
+        sys.exit("\n".join(bad))
+    if not (args.yes and args.approved.strip()):
+        names = ", ".join(f"#{i} {st.test(i)['name']}" for i in tests)
+        sys.exit(f"this opens the sealed years 2024-2026 for {names}. Each look makes the next one "
+                 f"worth less, and is written in {holdout.LOG.name}. Add --yes and --approved TEXT (by "
+                 "whom, when) to go on.")  # fmt: skip
+    if code := holdout.start(st, tests, args.approved, config.DATA_DIR / holdout.ROOT):
+        sys.exit(code)
+
+
+def _count(st, as_json: bool) -> None:
+    from veyra.lab.answer import AT_LEAST
+
+    c = st.count() | st.luck()
+    n = max(c["ideas"] + c["library"], AT_LEAST)
     if as_json:
         print(json.dumps(c))
         return
     print(
         f"{c['tests']:,} tests stored, {c['failed']:,} of them failed; {c['queued']} jobs waiting"
     )
-    print(
-        f"{c['ideas']:,} distinct ideas of the lab and {c['library']:,} of the library gave a result"
-    )
-    print(f"luck bar: gross Sharpe {c['bar']:.2f} is what the best of {n:,} worthless ideas would show "
-          f"({c['bar_lab']:.2f} for the lab's own)")  # fmt: skip
+    print(f"{c['ideas']:,} distinct ideas gave a result: {c['close']:,} at the close and {c['open']:,} "
+          f"at the open" + (f"; {c['library']:,} more of the library" if c["library"] else ""))  # fmt: skip
+    print(f"luck bar: gross Sharpe {c['bar']:.2f} is what the best of {n:,} worthless ideas would show")

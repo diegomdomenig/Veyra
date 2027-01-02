@@ -19,6 +19,10 @@ the number of the test when only its look-ahead checks are missing. It changes i
 transaction that stores a test, so a worker may end at any moment: whoever takes the job next
 goes on where it stopped, and nothing is tested twice or forgotten.
 
+What is stored of a test are facts. Its verdict rests on the luck bar too, which rises with every
+idea, and on whether its neighbours have turned out to see the future: so it is made when somebody
+asks (``_judge``), and the first test and the last are held against the same bar.
+
 Imports nothing heavy: ``veyra lab search`` must answer in well under a second.
 """
 
@@ -28,31 +32,36 @@ import contextlib
 import hashlib
 import json
 import logging
+import os
 import re
 import sqlite3
 import time
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 
 from veyra import config
-from veyra.lab import guard
+from veyra.lab import answer, guard
 from veyra.research import slots
 
 log = logging.getLogger("veyra.lab.store")
 
 BUSY = 60.0  # seconds a write waits for its turn
-VERSION = 2
+VERSION = 4  # of the tables below: a database of another layout is refused
 MAX_ATTEMPTS = 3  # tries of a job that may have brought down its worker or the memory
 MAX_RETURNS = 10  # times a job may come back that did nothing wrong
 WAIT = 60.0  # seconds before a job that ran short of memory is tried again; then four times that
 ALIVE = 15.0  # seconds without a sign of life after which we ask whether the service exists
 LOCK = "lab_service.lock"  # held by the service as long as it lives
 WAL_LIMIT = 64 << 20  # bytes the write-ahead log keeps on disk once it is empty again
+ERROR = 2000  # characters of an error that are kept
 
-# what a list of tests shows of each
-LINE = "t.id, t.source, t.name, t.author, t.created, t.verdict, t.sharpe, t.t, t.error, t.thesis"
-_LIBRARY = "CREATE VIRTUAL TABLE library USING fts5 (name, family, thesis, sharpe UNINDEXED)"
+# what a list of tests shows of each (``result`` only for the verdict)
+LINE = ("t.id, t.source, t.name, t.author, t.created, t.at, t.sharpe, t.t, t.error, t.thesis, "
+        "t.status, t.result")  # fmt: skip
+# ``n`` is a repeat of ``t``: the same configuration, from whatever file, or the same alpha of a file
+REPEAT = "(n.config = t.config OR (n.idea IS t.idea AND n.name = t.name))"
+NEWEST = f"NOT EXISTS (SELECT 1 FROM tests n WHERE n.id > t.id AND {REPEAT})"
 
 SCHEMA = """
 CREATE TABLE ideas (
@@ -61,14 +70,17 @@ CREATE TABLE jobs (
   id INTEGER PRIMARY KEY, created TEXT, author TEXT, idea INTEGER, alpha TEXT,
   leak INTEGER, again INTEGER, state TEXT DEFAULT 'queued', worker INTEGER,
   started REAL, finished REAL, attempts INTEGER DEFAULT 0, tests TEXT DEFAULT '[]', error TEXT,
-  left TEXT, after REAL DEFAULT 0, returns INTEGER DEFAULT 0);
+  left TEXT, kinds TEXT, after REAL DEFAULT 0, returns INTEGER DEFAULT 0);
 CREATE INDEX jobs_state ON jobs (state, id);
 CREATE TABLE tests (
   id INTEGER PRIMARY KEY, job INTEGER, idea INTEGER, source TEXT, created TEXT, author TEXT,
-  name TEXT, family TEXT DEFAULT '', thesis TEXT DEFAULT '', data TEXT DEFAULT '', status TEXT,
+  name TEXT, at TEXT, family TEXT DEFAULT '', thesis TEXT DEFAULT '', data TEXT DEFAULT '', status TEXT,
   error TEXT,
-  config TEXT, panel TEXT, verdict TEXT, sharpe REAL, t REAL, sharpe_best REAL, result TEXT);
+  config TEXT, panel TEXT, suspect INTEGER DEFAULT 0, sharpe REAL, t REAL, sharpe_best REAL,
+  result TEXT);
 CREATE INDEX tests_config ON tests (config, status);
+CREATE INDEX tests_idea ON tests (idea, name);
+CREATE INDEX tests_suspect ON tests (suspect) WHERE suspect;
 CREATE TABLE pnl (test INTEGER PRIMARY KEY, axis TEXT, gross_h0 BLOB, gross_best BLOB);
 CREATE TABLE axes (axis TEXT PRIMARY KEY, days BLOB);
 CREATE TABLE notes (id INTEGER PRIMARY KEY, test INTEGER, created TEXT, author TEXT, text TEXT);
@@ -79,31 +91,33 @@ CREATE TABLE workers (
 CREATE TABLE service (
   id INTEGER PRIMARY KEY CHECK (id = 1), pid INTEGER, started REAL, seen REAL, target INTEGER,
   state TEXT, stop INTEGER DEFAULT 0, hold INTEGER DEFAULT 0);
-CREATE VIRTUAL TABLE words USING fts5 (name, thesis, data, notes, verdict);
-""" + _LIBRARY  # fmt: skip
-UPGRADE = {  # layout -> what makes the next one of it
-    1: "ALTER TABLE jobs ADD COLUMN left TEXT;\n"
-    "ALTER TABLE jobs ADD COLUMN after REAL DEFAULT 0;\n"
-    "ALTER TABLE jobs ADD COLUMN returns INTEGER DEFAULT 0;\n"
-    f"ALTER TABLE service ADD COLUMN hold INTEGER DEFAULT 0;\n{_LIBRARY}",
-}
+CREATE VIRTUAL TABLE words USING fts5 (name, thesis, data, notes, more);
+CREATE VIRTUAL TABLE library USING fts5 (name, family, thesis, at UNINDEXED, sharpe UNINDEXED);
+"""
 
 
 def lab_dir() -> Path:
     """``lab/`` under ``panel.research_dir()``, computed here because importing the panel
-    module takes longer than a client may take."""
+    module takes longer than a client may take; ``VEYRA_LAB_DIR`` names another folder."""
+    if other := os.environ.get("VEYRA_LAB_DIR"):
+        return Path(other)
     base = config.DATA_DIR / "research"
     size = config.UNIVERSE_SIZE
     return (base if size == 1000 else base / f"u{size}") / "lab"
 
 
 def now() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds")
+    return datetime.now(config.NY).isoformat(timespec="seconds")
 
 
 def clean(x):
     """Text that the database can hold: half of an emoji (a lone surrogate) becomes "?"."""
     return x.encode("utf-8", "replace").decode() if isinstance(x, str) else x
+
+
+def short(error: str | None) -> str | None:
+    """The beginning of an error that is too long to keep."""
+    return f"{error[:ERROR]} ..." if error and len(error) > ERROR else error
 
 
 class Store:
@@ -135,12 +149,11 @@ class Store:
         with self.write():
             if (v := self._version()) == VERSION:
                 return  # another process made it meanwhile
-            if v > VERSION:
+            if v:
                 raise RuntimeError(f"{self.path} has layout {v}, this code expects {VERSION}")
-            for script in [UPGRADE[k] for k in range(v, VERSION)] if v else [SCHEMA]:
-                for statement in script.split(";\n"):
-                    if statement.strip():
-                        self.db.execute(statement)
+            for statement in SCHEMA.split(";\n"):
+                if statement.strip():
+                    self.db.execute(statement)
             # which database this is: files derived from it carry the number in their name
             self.db.execute("INSERT OR IGNORE INTO counters VALUES ('born', ?)", (time.time_ns(),))
             self.db.execute(f"PRAGMA user_version = {VERSION}")
@@ -211,14 +224,15 @@ class Store:
             )
         return job
 
-    def loaded(self, job: int, names: list[str]) -> dict[str, int | None]:
-        """The alphas of the job's file still to do, as said at the top; all of ``names`` when
-        the job is new."""
+    def loaded(self, job: int, kinds: dict[str, str]) -> dict[str, int | None]:
+        """The alphas of the job's file still to do, as said at the top; all of ``kinds`` (name:
+        auction) when the job is new."""
         with self.write():
             left = self.row("SELECT left FROM jobs WHERE id = ?", job)["left"]
             if left is None:
-                left = json.dumps(dict.fromkeys(names))
-                self.db.execute("UPDATE jobs SET left = ? WHERE id = ?", (left, job))
+                left = json.dumps(dict.fromkeys(kinds))
+                self.db.execute("UPDATE jobs SET left = ?, kinds = ? WHERE id = ?",
+                                (left, json.dumps(kinds), job))  # fmt: skip
         return json.loads(left)
 
     def tested(self, job: int, name: str, test: int, check: bool = False) -> None:
@@ -247,7 +261,7 @@ class Store:
             "UPDATE jobs SET finished = ?, error = ?, state = CASE WHEN EXISTS ("
             "SELECT 1 FROM tests WHERE status = 'ok' AND id IN (SELECT value FROM json_each(jobs.tests))"
             ") THEN 'done' ELSE 'failed' END WHERE id = ?",
-            (time.time(), clean(error), job),
+            (time.time(), clean(short(error)), job),
         )
         self.db.execute(
             "UPDATE workers SET job = NULL, alpha = NULL, stage = 'idle', since = ?, "
@@ -257,9 +271,10 @@ class Store:
     def requeue(self, job: int, why: str, blame: bool = False, wait: bool = False,
                 forget: int | None = None) -> None:  # fmt: skip
         """Back to the queue: its worker ended and the job is not known to be the cause. With
-        ``blame`` it may be, and after ``MAX_ATTEMPTS`` of these it fails after all; without,
-        only after ``MAX_RETURNS``. ``wait``: not at once, the PC is short of memory. ``forget``:
-        a test of the job that is to be done anew; until then its check counts as stopped."""
+        ``blame`` it may be, and after ``MAX_ATTEMPTS`` of these the alpha it was on fails, and the
+        others of the file are tried without it; without, the job fails after ``MAX_RETURNS``.
+        ``wait``: not at once, the PC is short of memory. ``forget``: a test of the job that is to be
+        done anew; until then its check counts as stopped."""
         with self.write():
             j = self.row("SELECT * FROM jobs WHERE id = ? AND state = 'running'", job)
             if j is None:
@@ -273,13 +288,27 @@ class Store:
                 self.db.execute("UPDATE jobs SET left = ?, tests = ? WHERE id = ?",
                                 (j["left"], j["tests"], job))  # fmt: skip
             if blame and j["attempts"] >= MAX_ATTEMPTS:
-                self._give_up(j, f"{why} ({j['attempts']} attempts)")
+                self._blame(j, f"{why} ({j['attempts']} attempts)")
             elif not blame and j["returns"] >= MAX_RETURNS:
                 self._give_up(j, f"{why} (for the {MAX_RETURNS + 1}th time)")
             else:
                 delay = wait * WAIT * 4 ** (j["attempts"] - 1)
                 self._back(j, delay, attempts=j["attempts"] - (not blame),
                            returns=j["returns"] + (not blame))  # fmt: skip
+
+    def _blame(self, j: dict, why: str) -> None:
+        """The alpha that the job's worker was on fails; the rest of the file goes back to the
+        queue as if new. While the file was loaded, all of it fails."""
+        left = json.loads(j["left"] or "{}")
+        on = (self.row("SELECT alpha FROM workers WHERE job = ?", j["id"]) or {}).get("alpha")
+        if on not in left:
+            self._give_up(j, why)
+            return
+        self._close(j, on, left.pop(on), why)
+        if left:
+            self._back(j, attempts=0)
+        else:
+            self._finish(j["id"], why)
 
     def _back(self, j: dict, delay: float = 0.0, **changes: int) -> None:
         new = {"state": "queued", "worker": None, "after": time.time() + delay} | changes
@@ -322,7 +351,8 @@ class Store:
             self._failed(j, name, why)
             return
         r = json.loads(self.row("SELECT result FROM tests WHERE id = ?", test)["result"])
-        r["lookahead"]["stopped"] = clean(why)
+        r["lookahead"]["stopped"] = clean(short(why))
+        r["lookahead"].pop("pending", None)
         self._judged(test, r)
         self._tested(j["id"], name, test, check=False)
 
@@ -330,7 +360,7 @@ class Store:
         """End a job whose failure cannot even be recorded, so that nobody waits for it."""
         with self.write():
             self.db.execute("UPDATE jobs SET state = 'failed', finished = ?, error = ? WHERE id = ?",
-                            (time.time(), clean(why), job))  # fmt: skip
+                            (time.time(), clean(short(why)), job))  # fmt: skip
 
     def orphans(self) -> int:
         """Jobs left running by a service that is gone go back to the queue (call it holding
@@ -366,11 +396,12 @@ class Store:
             thesis, data = guard.describe(idea["code"])
         except Exception:  # whatever is wrong with the file: its failure must be recorded
             thesis = data = ""
+        kinds = json.loads(self.row("SELECT kinds FROM jobs WHERE id = ?", job["id"])["kinds"] or "{}")
         i = self._insert(
-            {"job": job["id"], "idea": job["idea"], "author": job["author"],
+            {"job": job["id"], "idea": job["idea"], "author": job["author"], "at": kinds.get(alpha),
              "name": alpha or job["alpha"] or idea["file"] or f"job {job['id']}",
              "source": "library" if job["alpha"] else "lab", "thesis": thesis, "data": data,
-             "status": "failed", "error": error, "verdict": "failed"}
+             "status": "failed", "error": short(error)}
         )  # fmt: skip
         self._tested(job["id"], alpha, i, check=False)
         return i
@@ -381,10 +412,12 @@ class Store:
             f"INSERT INTO tests ({', '.join(test)}) VALUES ({', '.join('?' * len(test))})",
             tuple(test.values()),
         ).lastrowid
-        words = f"{test['verdict']} {test.get('error') or ''} {test.get('family') or ''}"
+        failed = "failed" if test["status"] == "failed" else ""
+        words = f"{failed} {test.get('error') or ''} {test.get('family') or ''}"
+        notes = " ".join(n["text"] for n in self._notes(i))  # of earlier tests of the same
         self.db.execute(
-            "INSERT INTO words (rowid, name, thesis, data, notes, verdict) VALUES (?,?,?,?,'',?)",
-            (i, test["name"], test["thesis"], test["data"], words),
+            "INSERT INTO words (rowid, name, thesis, data, notes, more) VALUES (?,?,?,?,?,?)",
+            (i, test["name"], test["thesis"], test["data"], notes, words),
         )
         return i
 
@@ -410,35 +443,78 @@ class Store:
             self._judged(test, result)
 
     def _judged(self, test: int, result: dict) -> None:
-        """No check is pending any more: the verdict is that of the result."""
-        v = result["verdict"]
-        self.db.execute("UPDATE tests SET result = ?, verdict = ? WHERE id = ?",
-                        (json.dumps(result), v, test))  # fmt: skip
-        self.db.execute("UPDATE words SET verdict = ? WHERE rowid = ?", (v, test))
+        found = answer.suspected(result)
+        self.db.execute("UPDATE tests SET result = ?, suspect = ? WHERE id = ?",
+                        (json.dumps(result), found, test))  # fmt: skip
+        if found:
+            self.db.execute("UPDATE words SET more = more || ' look-ahead suspected' "
+                            "WHERE rowid = ?", (test,))  # fmt: skip
 
-    def pnl(self, days, after: int = 0, limit: int = 1000) -> tuple[list[int], object]:
+    def pnl(self, days, at: str = "close", after: int = 0, limit: int = 1000
+            ) -> tuple[list[int], object]:  # fmt: skip
         """(tests, matrix): the daily gross P&L (float32, one row per test, no smoothing) of
-        the lab's own ideas numbered above ``after``, on the sessions ``days``; the first
-        ``limit`` of them."""
+        the lab's own ideas traded at the auction ``at`` and numbered above ``after``, on the
+        sessions ``days``; the first ``limit`` of them."""
         import numpy as np
 
         d = days.astype("datetime64[D]").astype("int64").tobytes()
         axis = hashlib.sha1(d).hexdigest()[:12]
         got = self.rows(
             "SELECT t.id, p.gross_h0 FROM pnl p JOIN tests t ON t.id = p.test WHERE p.test > ? "
-            "AND p.axis = ? AND t.source = 'lab' ORDER BY p.test LIMIT ?", after, axis, limit,
+            "AND p.axis = ? AND t.at = ? AND t.source = 'lab' ORDER BY p.test LIMIT ?",
+            after, axis, at, limit,
         )  # fmt: skip
         x = np.frombuffer(b"".join(r["gross_h0"] for r in got), dtype=np.float32)
         return [r["id"] for r in got], x.reshape(len(got), len(days))
 
     def test(self, i: int) -> dict | None:
-        """A test with its code and notes; ``result`` decoded."""
+        """A test with its code, its ``verdict`` of today and the ``luck`` it rests on, the notes on it
+        and its repeats, and its ``twin``, the last test of the same idea at the other auction (None
+        without one); ``result`` decoded."""
         t = self.row("SELECT t.*, i.code, i.file FROM tests t LEFT JOIN ideas i "
                      "ON i.id = t.idea WHERE t.id = ?", i)  # fmt: skip
         if t is not None:
-            t["result"] = json.loads(t["result"]) if t["result"] else None
-            t["notes"] = self.rows("SELECT created, author, text FROM notes WHERE test = ?", i)
+            twin = self.rows(
+                f"SELECT {LINE} FROM tests t WHERE t.config = ? AND t.status = 'ok' "
+                "ORDER BY t.id DESC LIMIT 1", guard.twin(t["config"]),
+            ) if t["config"] else []  # fmt: skip
+            t["luck"] = self.luck()
+            self._judge([t, *twin], t["luck"])
+            t["twin"] = self._lines(twin)[0] if twin else None
+            t["notes"] = self._notes(i)
         return t
+
+    def _notes(self, i: int) -> list[dict]:
+        return self.rows("SELECT o.created, o.author, o.text FROM notes o JOIN tests n ON n.id = o.test "
+                         f"JOIN tests t ON t.id = ? WHERE {REPEAT} ORDER BY o.id", i)  # fmt: skip
+
+    def luck(self) -> dict:
+        """Today's luck bar, for the ideas of the lab and the library together (``bar``) and for the
+        lab's alone (``bar_lab``), with the numbers behind it."""
+        c = self.count()
+        return {k: c[k] for k in ("ideas", "library")} | {
+            "bar": answer.luck_bar(c["ideas"] + c["library"], c["sessions"]),
+            "bar_lab": answer.luck_bar(c["ideas"], c["sessions"]),
+        }
+
+    def _judge(self, tests: list[dict], luck: dict | None = None) -> None:
+        """Decode the results and put the ``verdict`` of today beside them."""
+        luck = luck or self.luck()
+        near = set()
+        for t in tests:
+            t["result"] = json.loads(t["result"]) if t["result"] else None
+            near |= {n["id"] for n in (t["result"] or {}).get("nearest", ()) if n["id"]}
+        ids = ", ".join(map(str, sorted(near)))
+        bad = {r["id"] for r in self.rows(f"SELECT id FROM tests WHERE suspect AND id IN ({ids})")}
+        for t in tests:
+            for n in (t["result"] or {}).get("nearest", ()):
+                n["suspect"] = n["id"] in bad
+            t["verdict"] = (answer.verdict(t["result"], luck["bar"]) if t["result"]
+                            else "failed" if t["status"] == "failed" else "")  # fmt: skip
+
+    def _lines(self, rows: list[dict]) -> list[dict]:
+        """Judged tests as lines of a list: without their results."""
+        return [{k: v for k, v in r.items() if k not in ("result", "status")} for r in rows]
 
     def job(self, i: int) -> dict | None:
         j = self.row("SELECT * FROM jobs WHERE id = ?", i)
@@ -455,63 +531,72 @@ class Store:
             self.db.execute("INSERT INTO notes (test, created, author, text) VALUES (?,?,?,?)",
                             (test, now(), clean(author), clean(text)))  # fmt: skip
             self.db.execute(
-                "UPDATE words SET notes = notes || ' ' || ? WHERE rowid = ?", (clean(text), test)
-            )
+                "UPDATE words SET notes = notes || ' ' || ? WHERE rowid IN (SELECT n.id FROM tests n "
+                f"JOIN tests t ON t.id = ? WHERE {REPEAT})", (clean(text), test),
+            )  # fmt: skip
 
-    def search(self, text: str, limit: int = 20) -> list[dict]:
-        """Tests whose name, thesis, data, notes or verdict hold all the words (word beginnings
-        count), best match first; when none holds them all, those that hold some."""
-        return self._match(
+    def search(self, text: str, limit: int = 20, at: str = "") -> list[dict]:
+        """Tests whose name, thesis, data, notes, family or error hold all the words (word
+        beginnings count), best match first; when none holds them all, those that hold some. Of
+        repeats only the newest. ``at``: only those traded at this auction (so below)."""
+        found = self._match(
             f"SELECT {LINE} FROM words w JOIN tests t ON t.id = w.rowid WHERE words MATCH ? "
-            "ORDER BY bm25(words, 4, 2, 2, 2, 1), t.id DESC LIMIT ?", text, limit,
+            f"AND ? IN ('', t.at) AND {NEWEST} ORDER BY bm25(words, 4, 2, 2, 2, 1), t.id DESC LIMIT ?",
+            text, limit, at,
         )  # fmt: skip
+        self._judge(found)
+        return self._lines(found)
 
-    def search_library(self, text: str, limit: int = 20) -> list[dict]:
-        """The same among the alphas of the library: their Sharpe is that of 2012-2021."""
+    def search_library(self, text: str, limit: int = 20, at: str = "") -> list[dict]:
+        """The same among the alphas of the library: their Sharpe is that of the lab's window."""
         return self._match(
-            "SELECT NULL id, 'library' source, name, 'library' author, '' created, '' verdict, "
+            "SELECT NULL id, 'library' source, name, 'library' author, '' created, at, '' verdict, "
             "sharpe, NULL t, NULL error, thesis FROM library WHERE library MATCH ? "
-            "ORDER BY bm25(library, 4, 1, 2), name LIMIT ?", text, limit,
+            "AND ? IN ('', at) ORDER BY bm25(library, 4, 1, 2), name LIMIT ?", text, limit, at,
         )  # fmt: skip
 
-    def _match(self, sql: str, text: str, limit: int) -> list[dict]:
+    def _match(self, sql: str, text: str, limit: int, at: str) -> list[dict]:
         words = re.findall(r"\w+", clean(text))
         for how in (" ", " OR ") if words else ():
-            if hit := self.rows(sql, how.join(f'"{x}"*' for x in words), limit):
+            if hit := self.rows(sql, how.join(f'"{x}"*' for x in words), at, limit):
                 return hit
         return []
 
-    def set_library(self, alphas: list[tuple[str, str, str, float | None]]) -> None:
-        """(name, family, description, Sharpe) of every alpha of the library."""
+    def set_library(self, alphas: list[tuple[str, str, str, str, float | None]]) -> None:
+        """(name, family, description, auction, Sharpe) of every alpha of the library."""
         state = int(hashlib.sha1(json.dumps(alphas).encode()).hexdigest()[:12], 16)
         if self.counter("library_text") != state:
             with self.write():
                 self.db.execute("DELETE FROM library")
                 self.db.executemany(
-                    "INSERT INTO library (name, family, thesis, sharpe) VALUES (?,?,?,?)",
+                    "INSERT INTO library (name, family, thesis, at, sharpe) VALUES (?,?,?,?,?)",
                     [tuple(map(clean, x)) for x in alphas],
                 )
             self.set_counter("library_text", state)
 
-    def top(self, family: str = "", data: str = "", limit: int = 20) -> list[dict]:
+    def top(self, family: str = "", data: str = "", limit: int = 20, at: str = "") -> list[dict]:
         """The best tests by gross Sharpe without smoothing, the latest of each
         configuration, without those whose look-ahead check found something."""
-        return self.rows(
+        best = self.rows(
             f"SELECT {LINE} FROM tests t WHERE t.id IN (SELECT MAX(id) FROM tests "
-            "WHERE status = 'ok' GROUP BY config) AND t.verdict NOT LIKE 'look-ahead suspected%' "
+            "WHERE status = 'ok' GROUP BY config) AND NOT t.suspect "
             "AND (? = '' OR t.family = ? COLLATE NOCASE) AND instr(lower(t.data), lower(?)) > 0 "
-            "ORDER BY t.sharpe DESC LIMIT ?", family, family, data, limit,
+            "AND ? IN ('', t.at) ORDER BY t.sharpe DESC LIMIT ?", family, family, data, at, limit,
         )  # fmt: skip
+        self._judge(best)
+        return self._lines(best)
 
     def count(self) -> dict:
         """How many tests so far. ``ideas``: distinct configurations of the lab that gave a
-        result; ``library``: those of the library in its trial registry."""
-        one = lambda sql: self.db.execute(sql).fetchone()[0]  # noqa: E731
+        result, of which ``close`` and ``open`` at each auction; ``library``: those of the
+        library in its trial registry."""
+        one = lambda sql, *args: self.db.execute(sql, args).fetchone()[0]  # noqa: E731
+        ideas = {at: one("SELECT COUNT(DISTINCT config) FROM tests WHERE status = 'ok' "
+                         "AND source = 'lab' AND at = ?", at) for at in ("close", "open")}  # fmt: skip
         return {
             "tests": one("SELECT COUNT(*) FROM tests"),
             "failed": one("SELECT COUNT(*) FROM tests WHERE status = 'failed'"),
-            "ideas": one("SELECT COUNT(DISTINCT config) FROM tests "
-                         "WHERE status = 'ok' AND source = 'lab'"),
+            "ideas": sum(ideas.values()), **ideas,
             "library": self.counter("library"),
             "sessions": self.counter("sessions"),
             "queued": one("SELECT COUNT(*) FROM jobs WHERE state = 'queued'"),

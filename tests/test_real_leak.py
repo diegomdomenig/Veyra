@@ -123,6 +123,34 @@ def test_ranks_within_the_day_are_no_leak(data):
     assert _check(data, f) == []
 
 
+@pytest.mark.parametrize("order", ["C", "F"])
+def test_a_world_keeps_the_order_of_the_numbers_in_memory(data, order):
+    """A mean over a row of single precision rounds by the order in which its numbers are added."""
+    _, p, ctx = data
+    w = L.World(p, ctx(), 220, True)
+    for n in (T, 5000):  # (small arrays are copied, large ones go through a file)
+        x = np.asarray(np.ones((T, n), np.float32), order=order)
+        y = w.rows(x, "x")
+        assert y.flags[f"{order}_CONTIGUOUS"] and np.array_equal(y[:221], x[:221])
+    w.close()
+
+
+def test_rounding_of_single_precision_is_no_leak_and_a_small_leak_is():
+    """0.557536 against 0.557542 in one score of 7 million (auditor C); a millionth of tomorrow's
+    return on top of an industry code changes the order and counts."""
+    rng = np.random.default_rng(0)
+    full = rng.normal(0, 1, (50, 2000)).astype(np.float32)
+    cells = np.ones(full.shape, bool)
+    near = full * (1 + rng.normal(0, 1e-5, full.shape).astype(np.float32))
+    assert L.compare(full, near, cells) is None
+    codes = np.repeat(np.arange(100.0), 20)[None] + 1e-6 * rng.normal(0, 1, full.shape)
+    other = np.repeat(np.arange(100.0), 20)[None] + 1e-6 * rng.normal(0, 1, full.shape)
+    assert L.compare(codes, other, cells) is not None
+    moved = full.copy()
+    moved[30, 7] += 0.001  # a thousandth of the row's spread in one score
+    assert L.compare(full, moved, cells).cells == 1
+
+
 # ---- seeded faults
 
 
@@ -608,12 +636,68 @@ def test_share_classes_of_one_company_move_with_their_own_close(data, monkeypatc
     co[:, 1] = 0
     q = dataclasses.replace(p, company=co)
     mcap = np.ones((T, N), dtype=np.float32)
-    monkeypatch.setitem(L._MCAPS, id(q), (q, mcap))
+    monkeypatch.setitem(L._MCAPS, (id(q), False), (q, mcap))
     w = L.World(q, ctx(), 220, True)
     out = w.one_company(np.full((w.T, N), 7.0))
     assert np.allclose(out[220, :2], w.factor()[:2])
     assert (out[220, 2:] == 7).all() and (out[:220] == 7).all()
     w.close()
+
+
+@pytest.mark.parametrize("on_time", [False, True])
+def test_the_market_cap_of_a_cut_world_is_made_once(data, tmp_path, monkeypatch, on_time):
+    """Ideas for both auctions have six worlds and none is made twice; another process finds the
+    market caps in the shared folder, and the check says the same with them."""
+    from veyra.research import fund, fund_ontime
+
+    _, p, ctx = data
+    made = []
+
+    def load(q, items):
+        if items:
+            made.append(len(q.dates))
+        return {i: np.nan_to_num(np.asarray(q.close) * 1e6).astype(np.float32) for i in items}
+
+    def own(q, item, at):
+        made.append(len(q.dates))
+        x = np.nan_to_num(np.asarray(q.close) * 1e6).astype(np.float32)
+        return ops.delay(x, 1) if at == "open" else x
+
+    class Of(Ctx):
+        pass
+
+    Of.on_time = on_time
+    monkeypatch.setattr(fund, "load", load)
+    monkeypatch.setattr(fund_ontime, "load", own)
+    monkeypatch.setattr(L, "SHARED", tmp_path / "worlds")
+    L.close_worlds()
+    c = Of(p, snapshot=ctx()._snapshot)
+    cuts = [180, 230, 260]
+
+    def good(q, x):
+        return ops.delay(ops.ts_mean(q.ret, 5, 3), 1) * np.log(x.mcap_now)
+
+    def bad(q, x):
+        return np.log(x.fund("mcap")) if x.at == "close" else q.open / x.mcap_now
+
+    def answers():
+        return [L.check(f, p, c, cuts=cuts, same_day=True, at=at) for f in (good, bad) for at in ("close", "open")]
+
+    kept = "mcap_close" if on_time else "library_mcap"
+    (tmp_path / "worlds").mkdir()
+    old = tmp_path / "worlds" / f"{kept}_{p.dates[180]}_close_0123456789abcdef.npy"
+    old.write_bytes(b"of older tables")
+    first = answers()
+    worlds = len(made)
+    assert not old.exists()
+    assert [bool(x) for x in first] == [False, False, True, True], first
+    assert len(list((tmp_path / "worlds").glob("*mcap_*.npy"))) == 6
+    assert answers() == first
+    L.close_worlds()
+    del made[:]
+    assert answers() == first
+    assert sum(n < p.T for n in made) == 0 < worlds
+    L.close_worlds()
 
 
 def test_default_cuts_are_in_the_research_years(data):
@@ -623,7 +707,7 @@ def test_default_cuts_are_in_the_research_years(data):
         np.searchsorted(dates, np.datetime64(d), side="right")) - 1)  # fmt: skip
     for seed in range(5):
         a, b = (dates[c] for c in L.default_cuts(q, seed))
-        assert np.datetime64("2012-01-03") <= a < b <= np.datetime64("2021-12-31")
+        assert np.datetime64("2012-01-03") <= a < b <= np.datetime64("2023-12-31")
         assert dates[L.default_cuts(q, seed)[0] + 1].astype("datetime64[M]") != a.astype(
             "datetime64[M]"
         )
@@ -750,7 +834,7 @@ def test_a_declared_dividend_is_known_before_its_ex_day(data):
     raw.parent.mkdir(parents=True, exist_ok=True)
     pl.DataFrame({
         "ticker": ["A", "B", "C"], "ex_dividend_date": [ex.isoformat()] * 3,
-        "declaration_date": [day.isoformat(), (day + timedelta(days=1)).isoformat(), None],
+        "declaration_date": [(day - timedelta(days=1)).isoformat(), day.isoformat(), None],
     }).write_parquet(raw)  # fmt: skip
     bars = pl.DataFrame({
         "date": [day, day, ex, ex, ex], "security_id": ["S1", "S2", "S1", "S2", "S3"],
@@ -763,7 +847,7 @@ def test_a_declared_dividend_is_known_before_its_ex_day(data):
         raw.unlink()
     assert got.filter(pl.col("date") == day).height == 2
     later = got.filter(pl.col("date") > day)
-    assert later.rows() == [(ex, "S1", "A", None, 0.5)]  # not B (declared later), not C (unknown)
+    assert later.rows() == [(ex, "S1", "A", None, 0.5)]  # not B (declared today, no hour), not C (unknown)
 
 
 def test_identity_tables_do_not_tell_how_long_a_stock_lives(data):
@@ -847,13 +931,13 @@ def test_a_leak_inside_wide_groups_shows_by_the_order():
 
 
 def test_a_rule_for_january_alone_is_seen():
-    """Tomorrow's return in January, on Mondays or from 2020 on: only the third cut lies there."""
+    """Tomorrow's return in January, on Mondays or from 2023 on: only the third cut lies there."""
     dates = leak.sessions("2010-01-04", 3500)
     q = types.SimpleNamespace(dates=dates, T=len(dates), index=lambda d: int(
         np.searchsorted(dates, np.datetime64(d), side="right")) - 1)  # fmt: skip
     (k,) = L.january(q)
     d = dates[k].astype("datetime64[D]").astype(object)
-    assert (d.month, d.weekday()) == (1, 0) and d.year > 2019
+    assert (d.month, d.weekday()) == (1, 0) and d.year == 2023  # the years opened last
     q.primary = np.ones((q.T, 30), dtype=bool)
     x = np.random.default_rng(0).normal(0, 1, q.primary.shape)
     assert L.by_calendar(lambda p, c: p.dates.astype("datetime64[M]"))
@@ -916,3 +1000,32 @@ def test_an_article_edited_later_is_not_ruled_out(data):
         assert _check(data, lambda p, c: _place(p, news(), "known")) == []
     finally:
         f.unlink()
+
+
+def test_rounding_of_the_market_cap_is_no_look_ahead(data, monkeypatch):
+    """Another close rounds the market cap of the decision otherwise. Row c gets the full data's
+    digits back, and no more than the digits."""
+    from veyra.research import fund
+
+    _, p, ctx = data
+    shares = np.exp(np.random.default_rng(3).normal(16, 2, N))
+    monkeypatch.setattr(fund, "load", lambda q, items: {
+        i: (np.asarray(q.close) * shares).astype(np.float32) for i in items})  # fmt: skip
+    L.close_worlds()
+    p = dataclasses.replace(p)  # (the market caps are kept by panel: not another test's)
+    whole = Ctx(p, snapshot={**ctx()._snapshot, "q_1530": ctx().q_1530})
+    c, full = 180, whole.mcap_now
+    w = L.World(p, whole, c, True)
+
+    def seen(q, x):
+        seen.rows = np.array(x.mcap_now[c]), (x.fund("mcap") * x.q_1530)[c]
+        return x.mcap_now
+
+    w.score(seen)
+    now, plain = seen.rows
+    assert np.array_equal(now, full[c]) and not np.array_equal(plain, full[c])
+    assert np.allclose(plain, full[c], rtol=1e-6)
+    other = full.copy()
+    other[c, :3] *= 1 + 1e-5
+    assert np.array_equal(w.same_digits("mcap_1530", other), other, equal_nan=True)
+    w.close()
