@@ -53,7 +53,9 @@ from veyra.lab.store import Store
 from veyra.research import (
     closing,
     evaluate,
+    factors,
     fast_eval,
+    figures,
     fund,
     fund_ontime,
     leak,
@@ -143,8 +145,8 @@ def library_tests(path: Path) -> int:
 
 def tables() -> tuple[list[str], list[str], list[str]]:
     """The files behind the arrays that come ready made, so that no read of an idea shows them:
-    those of every answer (fundamentals and the snapshots of the two decisions; positions are
-    neutral to size), those of what the library's helpers keep on the disk, and those of every
+    those of every answer (fundamentals, which the factor models take as well, and the snapshots of the
+    two decisions; positions are neutral to size), those of what the library's helpers keep on the disk, and those of every
     idea at the open (the auction's prices)."""
     from veyra.intraday import preclose, premarket, trades
     from veyra.sec import filings, fundamentals
@@ -153,6 +155,7 @@ def tables() -> tuple[list[str], list[str], list[str]]:
     own = [f for f in fund._sources() if not f.is_relative_to(built)] + snapshot.features_paths()
     own += premarket.files() + preclose.files()
     own += [fundamentals.FACTS_PATH, filings.FILINGS_PATH, filings.FILING_CIKS_PATH]  # ``fund_ontime``
+    own += [config.DATA_DIR / figures.EXT]
     helpers = [config.DATA_DIR / q for q in sources.research_inputs()]
     return tuple([str(f) for f in x] for x in (own, helpers, [trades.OUT_DIR / "parts*/*/*.parquet"]))
 
@@ -210,6 +213,7 @@ def real_engine(threads: int) -> fast_eval.Engine:
     fund_ontime.build(ctx.p)  # (a few minutes after a change of the filings, else nothing)
     for hour in (closing, opening):  # the prices at 15:45 and 09:25, so that no idea has to write
         hour.snapshot_arrays(ctx.p)
+    factors.build(ctx)  # (1.5 minutes after a change of the tables or the code, else nothing)
     return trading.prepare(fast_eval.Engine(ctx.p, ctx, None, WINDOW, threads), "close")
 
 

@@ -68,7 +68,7 @@ REST_WAIT = 60.0  # seconds running jobs get to finish when the lab begins to re
 STOP_WAIT = 30.0  # seconds running jobs get to finish at a stop
 LOCK_WAIT = 2.0  # a service that has just said it stopped lets go of the lock a moment later
 LIMITS = {  # seconds a worker may stay in a stage
-    "start": 900, "load": 30, "prepare the opening auction": 900, "score": 180, "evaluate": 120, "compare": 120,
+    "start": 1800, "load": 30, "prepare the opening auction": 900, "score": 180, "evaluate": 120, "compare": 120,
     "look-ahead, synthetic data": 300, "look-ahead, real data": 900,
 }  # fmt: skip
 

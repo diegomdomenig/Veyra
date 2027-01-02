@@ -70,9 +70,12 @@ CLOSED = (  # evaluation, results, downloads: no idea reaches them, and ``Librar
 )  # fmt: skip
 # what an idea may import of ours: what these give ends with the panel (``WHOLE``: is cut)
 HELPERS = ("veyra.config", "veyra.macro.asof", "veyra.qa.nyse_calendar", *(f"veyra.research.{m}" for m in (
-    "alphas", "fund", "ops", "relations", "timing",
+    "alphas", "factors", "figures", "fund", "ops", "relations", "timing",
 )))  # fmt: skip
 WHOLE = ("veyra.macro.asof", "veyra.research.timing")  # modules that hand out whole tables, not arrays on the panel
+# of ``factors``, ``figures`` and ``fund_ontime``: what fills and clears the disk, and the observations
+# of all days with no regard to the decision
+INSIDE = {"build", "folder", "observations", "on_disk", "prune", "_rows", "_FOLDERS"}
 EVALUATES = {"screen", "log_screen", "session"}  # of ``relations``
 CALLS = {"open", "eval", "exec", "compile", "__import__", "input", "breakpoint", "exit", "quit",
          "globals", "vars", "setattr", "delattr"}  # fmt: skip
@@ -87,7 +90,7 @@ RANDOM = {"default_rng", "Generator", "SeedSequence", "PCG64"}  # of numpy.rando
 # helpers of the library that keep what a function returns under a bare name, on the disk or in
 # memory: two ideas with the same name would share it. (``ctx.get`` keeps them apart.)
 KEEPERS = {"cached", "_cached", "disk_cached", "memo", "load_or_build", "cached_graph", "cache_dir",
-           "_place", "_laid", "_lay_frame", "_peer"}  # fmt: skip
+           "_place", "_laid", "_lay_frame", "_peer", "_kept"}  # fmt: skip
 COMPILERS = {"njit", "jit", "vectorize", "guvectorize", "cfunc", "stencil"}  # of numba
 CLOSED_PATH = re.compile(
     r"(?<!parts_)holdout|live_trading|data[/\\]live|cf_views|summary_(ex|cf|is|ho)|2022_2023"
@@ -117,6 +120,8 @@ OPEN_DATA = re.compile(
 NO_TABLE = re.compile(r"_before_|stage/|manifest|_days/", re.I)
 # a closed year in the name of a file or folder, or the file of the holdout (the folders
 # ``parts_holdout`` begin with 2022, which is open)
+# what a helper keeps of a panel that goes on after 2023 says so in its name
+KEPT_LATER = re.compile(r"research/.*(20(2[4-9]|[3-9]\d)-\d\d-\d\d|panel_v\d+_[\d-]+_all_)", re.I)
 LATER = re.compile(r"(?<!\d)20(2[4-9]|[3-9]\d)(?!\d)|(?<!parts_)holdout", re.I)
 
 
@@ -185,6 +190,7 @@ def scan(code: str) -> list[str]:
 ONE_WAY = ("read tables with pl.scan_parquet or pl.read_parquet, from files under data/: the "
            "look-ahead check sees no others")  # fmt: skip
 
+NOT_FOR_IDEAS = "it looks after the files behind the helpers, and is not for ideas"
 NO_KEEPER = ("it keeps results under a name all ideas share: use ctx.get(name, lambda: ...), whose "
              "names are your own")  # fmt: skip
 
@@ -223,7 +229,7 @@ def _by_name(n: ast.Call, called: str, packages: dict[str, str]) -> str | None:
         for name in a.value.split("."):
             package = packages.get(_root(n.args[0]), "") if called == "getattr" else ""
             if (name.startswith("_") or _no_use(name) or name in KEEPERS or name in SYSTEM
-                    or _reads(package, name)):  # fmt: skip
+                    or _reads(package, name) or (package == "veyra" and name in INSIDE)):  # fmt: skip
                 return f"{called} of {a.value!r}"
     return None
 
@@ -249,6 +255,8 @@ def _refused(n: ast.AST, docs: set[int], packages: dict[str, str], paths: set[in
             ):
                 return (f"import of {name}: evaluation, results and downloads are closed to ideas; "
                         f"open are {', '.join(HELPERS)}")  # fmt: skip
+            if isinstance(n, ast.ImportFrom) and name.startswith("veyra.") and last in INSIDE:
+                return f"import of {name}: {NOT_FOR_IDEAS}"
             package, *parts = name.split(".")
             if any(_reads(package, x) for x in parts):
                 return f"import of {name}: {ONE_WAY}"
@@ -283,6 +291,8 @@ def _refused(n: ast.AST, docs: set[int], packages: dict[str, str], paths: set[in
             return f"use of .{n.attr}: {ONE_WAY}"
         if n.attr in KEEPERS and _root(n) != "self":
             return f"use of .{n.attr}: {NO_KEEPER}"
+        if n.attr in INSIDE and packages.get(_root(n)) == "veyra":
+            return f"use of .{n.attr}: {NOT_FOR_IDEAS}"
         helper = isinstance(n.value, ast.Name) and packages.get(n.value.id) == "veyra"
         if helper and n.attr in EVALUATES:
             return f"use of .{n.attr}: the lab evaluates"
@@ -724,6 +734,8 @@ def _check(path, by_idea: bool) -> None:
         full == c or full.startswith(c + os.sep) for c in _closed
     ):
         raise PermissionError(f"an idea must not open {path}: results and live data are closed")
+    if not config.HOLDOUT_OPEN and KEPT_LATER.match(rel or ""):
+        raise PermissionError(f"an idea must not open {path}: sessions after {LAST} are closed")
     if by_idea and rel is None:
         raise PermissionError(f"an idea must not open {path}: {ONE_WAY}")
     if by_idea and (not OPEN_DATA.fullmatch(rel) or NO_TABLE.search(rel)):

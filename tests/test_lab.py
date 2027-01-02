@@ -82,7 +82,7 @@ def bench(threads: int):
     """The engine of the test's workers. The file ``FUND`` plays the tables behind the arrays
     that come ready made."""
     from veyra.lab.worker import LabCtx
-    from veyra.research import evaluate, fast_eval, opening, panel
+    from veyra.research import evaluate, factors, fast_eval, opening, panel
 
     evaluate.WINDOWS["is"] = WINDOW
     opening.auctions = no_auctions
@@ -90,6 +90,11 @@ def bench(threads: int):
     worker.LOOK = 0.2
     p, snap, fund = made_up()
     ctx = LabCtx(p, start_row=60, fund=fund, snapshot=snap)
+    # the loops of the factor models: compiled once, which takes longer than ``SCORE_LIMIT``, and
+    # for arrays that are read-only, as the worker makes them
+    guard.freeze(vars(p))
+    factors.model(ctx, ["beta"]).residual(5), factors.pca(ctx, k=2).s_score(20)
+    ctx.evict(set())
     ctx.stamps = ({(f := str(config.DATA_DIR / FUND)): guard.stamp(f)}, {}, {})
     return trading.prepare(fast_eval.Engine(p, ctx, None, "is", threads), "close")
 
@@ -1712,6 +1717,38 @@ def test_the_librarys_loaders_are_cut_at_the_seal_too(tmp_path, monkeypatch):
             assert got.columns == ["security_id"] or "columns" not in body
 
 
+def test_factor_tools_are_open_and_what_keeps_their_files_is_not(tmp_path, monkeypatch):
+    head = "from veyra.research import factors, figures\nfrom veyra.research.factors import model\nLAG = 1"
+    use = idea("lab_x", "m = model(ctx, ['beta', 'size'], own={'x': ops.delay(ctx.lr, 1)})\n"
+               "f = figures.figure(ctx, 'assets', ago=4)\n"
+               "return m.residual(5) + 0 * factors.pca(ctx, k=3).resid_now + 0 * f").replace("LAG = 1", head)  # fmt: skip
+    assert guard.scan(use) == []
+    for body in ("figures.observations(p, 'assets', 'close')", "figures.prune(1, 0)", "figures.folder(p)",
+                 "factors.build(ctx)", "factors.figures.observations(p, 'assets', 'close')",
+                 "figures.save(1, p.ret)", "factors._kept(ctx, 'x', 1)", "factors.figures._rows(p, 'x', [], 'close')",
+                 "getattr(figures, 'observations')(p, 'assets', 'close')"):  # fmt: skip
+        assert guard.scan(idea("lab_x", f"return {body}").replace("LAG = 1", head)), body
+    assert guard.scan(use.replace("factors import model", "figures import observations as model"))
+
+    p, snap, fund = made_up()
+    ctx = worker.LabCtx(p, start_row=60, fund=fund, snapshot=snap)
+    with guard.private(use) as (a,):
+        library = guard.Library()
+        with guard.fence():
+            assert np.isfinite(a.fn(p, ctx)[-1]).any()
+        assert library.changed() == []
+    factors = importlib.import_module("veyra.research.factors")
+    monkeypatch.setitem(factors.SETS, "core", ((), "none"))
+    assert "veyra.research.factors.SETS" in library.changed()
+
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    for name in ("panel_v12_2008-01-02_2026-12-31_a54d1c76.npz", "panel_v12_2008-01-02_all_a54d1c76.npz",
+                 "factors/fund_v5_2008-01-02_2025-12-29_4548_1/x_beta.npy"):  # fmt: skip
+        with pytest.raises(PermissionError, match="are closed"):
+            guard._check(tmp_path / "research/u2000" / name, by_idea=False)
+    guard._check(tmp_path / "research/u2000/panel_v12_2008-01-02_2023-12-31_a2026.npz", by_idea=False)
+
+
 def test_what_an_idea_may_read(tmp_path, monkeypatch):
     data = world_of_files(tmp_path / "data")
     monkeypatch.setattr(config, "DATA_DIR", data)
@@ -2118,7 +2155,7 @@ def test_the_example_of_the_readme(lab):
     at_eight = [datetime(d.year, d.month, d.day, 13) for d in days]  # UTC
     filed.select("security_id", date="known", known_best="known", fiscal_period=pl.lit("Q1"),
                  known_best_source=pl.lit("sec"), announced_at=pl.Series(at_eight).dt.replace_time_zone("UTC"),
-                 sec_accepted=pl.Series(at_eight).dt.replace_time_zone("UTC")
+                 sec_accepted=pl.Series(at_eight).dt.replace_time_zone("UTC"), sec_known="known"
                  ).write_parquet(lab.root / "clean/benzinga/earnings.parquet")  # fmt: skip
     kinds = []
     for code in ideas:
@@ -2126,9 +2163,12 @@ def test_the_example_of_the_readme(lab):
         j = lab.ask(code.replace("FALL = -0.08", "FALL = -0.02"), leak=True)
         assert {t["status"] for t in j["tests"]} == {"ok"}, j
         assert {t["result"]["lookahead"]["synthetic"] for t in j["tests"]} == {"pass"}, j
-        assert not any("found" in t["result"]["lookahead"]["real"] for t in j["tests"]), j
+        for t in j["tests"]:
+            real = t["result"]["lookahead"]["real"]
+            assert real == "pass", (t["name"], real)
         kinds.append([t["at"] for t in j["tests"]])
-    assert kinds == [["close", "open"], ["open"], ["close", "close"]]
+    both = ["close", "open"]
+    assert kinds == [both, ["open"], ["close", "close"], both * 2, both]
 
 
 def test_the_readme_has_the_times_of_the_decisions():
