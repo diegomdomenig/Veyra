@@ -599,7 +599,13 @@ class Ctx:
 
     def _mcap_1530(self, own: bool) -> np.ndarray:
         key = "mcap_1530_on_time" if own else "mcap_1530"
-        return self.get(key, lambda: self._fund_of("mcap", own) * self.q_1530)
+        return self.get(key, lambda: self._cap_at(key, own, self.q_1530))
+
+    _digits = None  # ``real_leak`` puts the last digits right in its cut worlds
+
+    def _cap_at(self, key: str, own: bool, q: np.ndarray) -> np.ndarray:
+        cap = self._fund_of("mcap", own) * q
+        return cap if self._digits is None else self._digits(key, cap)
 
     @property
     def r_1545(self) -> np.ndarray:
@@ -653,7 +659,8 @@ class Ctx:
         with the share count known at 09:25 of t, moved with the price to 09:25 where there is
         one."""
         if self.at == "close" and self.on_time:
-            return self.get("mcap_1545", lambda: self._fund_of("mcap", True) * self.snap("q_1545"))
+            return self.get(
+                "mcap_1545", lambda: self._cap_at("mcap_1545", True, self.snap("q_1545")))
         if self.at == "close":
             return self._mcap_1530(False)
 

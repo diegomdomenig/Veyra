@@ -117,6 +117,10 @@ AlphaFn = Callable[[Panel, Ctx], np.ndarray]
 MOVE = 0.15  # row c's close moves by up to exp(+-MOVE)
 PAD = 25  # empty sessions kept after c: "the next session", "the last session of the month"
 RTOL = 1e-5  # differences below RTOL x the row's spread are rounding
+SAME_DIGITS = 1e-6  # relative: market caps this close are one value in single precision
+MCAP_NOW = {  # key of ``Ctx`` -> (the ideas' market cap, price over the close)
+    "mcap_1545": (True, "q_1545"), "mcap_1530_on_time": (True, "q_1530"), "mcap_1530": (False, "q_1530"),
+}  # fmt: skip
 FEW_CHANGES = 20  # a cut on whose session fewer scores change is replaced by a busier one
 NO_BAR = 0.05  # share of names without a bar on row c, in a world of 09:25
 # Worlds kept between calls (their caches are files in the scratch folder). An idea for both auctions
@@ -683,6 +687,24 @@ class World:
         mcap[self.c, cols] = np.asarray(base[self.c])[cols] * self.factor()[cols]
         return mcap
 
+    def same_digits(self, key: str, mcap: np.ndarray) -> np.ndarray:
+        """``mcap``, the market cap at a decision (``MCAP_NOW``), with the full data's digits on row
+        c where the two agree. It is the close times the price over the close: another close rounds
+        otherwise, and a yield less its own average shows that as a change of the score."""
+        own, q = MCAP_NOW[key]
+        if not (self.cut and self.same_day) or self.morning or self.base_ctx._fund is not None:
+            return mcap
+        src, base = self.base_ctx._snapshot, self.base_mcap(own)
+        if src is None:
+            src = self.base_snapshot() if q == "q_1530" else self.base_other(q[2:])
+        if base is None or q not in src:
+            return mcap
+        full = np.asarray(np.asarray(base[self.c], self.p.ret.dtype) * src[q][self.c], mcap.dtype)
+        mcap = np.array(mcap)
+        same = np.abs(mcap[self.c] - full) <= SAME_DIGITS * np.abs(full)
+        mcap[self.c, same] = full[same]
+        return mcap
+
     def _context(self) -> Ctx:
         b = self.base_ctx
         fund = None
@@ -700,6 +722,7 @@ class World:
         # of the same class: the lab's keeps what an idea stores under a name apart from others'
         out = type(b.view("close"))(self.p, b.start_row, fund=fund, persist=b._persist,
                                     snapshot=snap)  # fmt: skip
+        out._digits = self.same_digits
         return out.view(self.at)
 
     # ---- tables

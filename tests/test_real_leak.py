@@ -655,12 +655,13 @@ def test_the_market_cap_of_a_cut_world_is_made_once(data, tmp_path, monkeypatch,
     def answers():
         return [L.check(f, p, c, cuts=cuts, same_day=True, at=at) for f in (good, bad) for at in ("close", "open")]
 
+    kept = "mcap_close" if on_time else "library_mcap"
     (tmp_path / "worlds").mkdir()
-    old = tmp_path / "worlds" / f"library_mcap_{p.dates[180]}_close_0123456789abcdef.npy"
+    old = tmp_path / "worlds" / f"{kept}_{p.dates[180]}_close_0123456789abcdef.npy"
     old.write_bytes(b"of older tables")
     first = answers()
     worlds = len(made)
-    assert on_time or not old.exists()
+    assert not old.exists()
     assert [bool(x) for x in first] == [False, False, True, True], first
     assert len(list((tmp_path / "worlds").glob("*mcap_*.npy"))) == 6
     assert answers() == first
@@ -971,3 +972,32 @@ def test_an_article_edited_later_is_not_ruled_out(data):
         assert _check(data, lambda p, c: _place(p, news(), "known")) == []
     finally:
         f.unlink()
+
+
+def test_rounding_of_the_market_cap_is_no_look_ahead(data, monkeypatch):
+    """Another close rounds the market cap of the decision otherwise. Row c gets the full data's
+    digits back, and no more than the digits."""
+    from veyra.research import fund
+
+    _, p, ctx = data
+    shares = np.exp(np.random.default_rng(3).normal(16, 2, N))
+    monkeypatch.setattr(fund, "load", lambda q, items: {
+        i: (np.asarray(q.close) * shares).astype(np.float32) for i in items})  # fmt: skip
+    L.close_worlds()
+    p = dataclasses.replace(p)  # (the market caps are kept by panel: not another test's)
+    whole = Ctx(p, snapshot={**ctx()._snapshot, "q_1530": ctx().q_1530})
+    c, full = 180, whole.mcap_now
+    w = L.World(p, whole, c, True)
+
+    def seen(q, x):
+        seen.rows = np.array(x.mcap_now[c]), (x.fund("mcap") * x.q_1530)[c]
+        return x.mcap_now
+
+    w.score(seen)
+    now, plain = seen.rows
+    assert np.array_equal(now, full[c]) and not np.array_equal(plain, full[c])
+    assert np.allclose(plain, full[c], rtol=1e-6)
+    other = full.copy()
+    other[c, :3] *= 1 + 1e-5
+    assert np.array_equal(w.same_digits("mcap_1530", other), other, equal_nan=True)
+    w.close()
