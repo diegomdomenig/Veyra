@@ -7,8 +7,12 @@ Own studies, no lab tests. All numbers 2012-2023. Newest cycle last.
 1. **Ten slow scores together survive the costs of the closing auction; most of them alone hardly do.** Plain mean, all names: Sharpe 3.6 gross, 2.9 net at $100,000, 2.6 at $1 million; 2018-23 2.5 and 2.3. Their trades net, their profits are nearly unrelated, none of them carries the book.
 2. **What can be held:** at $100,000 a neutral book of 50 names a side (P5): net Sharpe 2.0, 2018-23 1.9, 9% a year at gross 100%, risk 4.5%, about 17 orders a day. At $1 million about 1,900 names with a band that follows from the costs (P6): net 2.4, 2018-23 2.35, 4% a year, risk 1.7%. No losing year in either.
 3. **How it is traded matters less than that it is a mix.** Trading less doubles what each dollar traded earns and halves the dependence on the costs, but does not lift the net Sharpe.
-4. **The numbers are too good**, for the ten were chosen on these years. I would count on three quarters of the gross: net about 1.3 at $100,000 and 1.6 at $1 million for years like 2018-23.
-5. The dangers are the cost of borrowing and the model's small cost of small closing orders, which nobody has measured on our own orders.
+4. **The numbers are too good**, for the ten were chosen on these years. Corrected by the audit: 35 to 40% of the gross has to go, not 25%. Rules of choice that are fixed on one half of the years keep about 60% of their gross in the other. For years like 2018-23 that leaves net about 1.0 at $100,000 (P5) and 1.3 at $1 million (P6).
+5. **Borrowing is the weak spot of P6, not of P5** (corrected). Fees by name cost P5 almost nothing (2.38 to 2.31 in the audit), and it can leave out what is hard to borrow (2.33). P6 loses half a point without those shorts (2.55 to 1.97) and is no longer neutral, unless what is missing is made good.
+6. **Differences under 0.3 in the Sharpe of P5 mean nothing** (from the audit): details of how the scores are made neutral move it by 0.4, a little noise in the scores by as much.
+7. The model's small cost of small closing orders has not been measured on our own orders.
+
+The book is frozen in code: [book_freeze.md](book_freeze.md). Beliefs 4 to 6 were corrected on 2 January 2027; the cycles below stand as they were written.
 
 ## Cycle 1: the plain book
 
@@ -127,7 +131,7 @@ Results, gross:
 | ten best of 2018-23: then, and in 2012-17 | 4.25, and 6.12 |
 
 - Choice alone can't make this book: 1.4 against 3.8. The ten best by number would look much better and be worth less than they look; ours lose less by this measure, because they were taken one for each idea.
-- Yardstick 2 is too mild. It sees only what was sent to the lab, and not the hundreds of looks in the researchers' own scripts before; and it takes the noise of related tests as separate. **My own judgement, not a calculation: count three quarters of the gross.** P5 at $100,000 in 2018-23 then has 2.20 x 0.75 less 0.32 of costs = 1.3; P6 at $1 million 2.81 x 0.75 less 0.46 = 1.65.
+- Yardstick 2 is too mild. It sees only what was sent to the lab, and not the hundreds of looks in the researchers' own scripts before; and it takes the noise of related tests as separate. **My own judgement, not a calculation: count three quarters of the gross.** P5 at $100,000 in 2018-23 then has 2.20 x 0.75 less 0.32 of costs = 1.3; P6 at $1 million 2.81 x 0.75 less 0.46 = 1.65. *(Too kind, says the audit: count 60 to 65%; then 1.0 to 1.1 and 1.2 to 1.4.)*
 - Everything here earned about a third less in 2018-23 than in 2012-17. Whether that goes on can't be seen here.
 
 **With the frozen morning book:** correlation of the daily net 0.06, less than I expected though both use cash. Each at $100,000 of its own: net Sharpe 2.00 and 1.82 alone, **2.60** together (2018-23 2.48, 2020-23 2.00), 18.7% a year on $100,000 if one account carries both (gross up to 200%), risk 7.2%, worst fall 13%, no losing year (2020: 3%).
@@ -149,7 +153,7 @@ Only to see how firm it is; **nothing is chosen from this table**, K stays 50 an
 | P2 at $1 million: a day late / shorts at 5% | 1.99 / **1.39** | 2.08 / 1.52 | 2.37 / 1.85 |
 
 - Firm: no number of names, no single score, not even a day's delay breaks it.
-- **Borrowing is the weak spot**, most for the $1 million book, whose return on the capital is small: at 5% a year on all shorts half of its profit is gone. Most large stocks cost far less than 1%, but small ones that are sold short heavily can cost much more, and #151 (short share) goes short in just those.
+- **Borrowing is the weak spot**, most for the $1 million book, whose return on the capital is small: at 5% a year on all shorts half of its profit is gone. Most large stocks cost far less than 1%, but small ones that are sold short heavily can cost much more, and #151 (short share) goes short in just those. *(The audit, with fees by name: true for P6, not for P5. 5% on all shorts was too hard a test.)*
 
 **I stop here.** More cycles would choose K, weights or members on the same twelve years.
 
