@@ -2,10 +2,10 @@
 
 ``clean/sec/fundamentals.parquet`` and the arrays of ``research.fund`` let a 10-K or 10-Q count from
 the day after its filing date, whatever the time. 44% of them were accepted before 15:30 of that
-date, and 20% before 09:25 (2012-2023): the evening before, or that morning. Here each row gets the day from which the decision of a kind
-(``at``) may use it, from the times of acceptance:
+date, and 20% before 09:25 (2012-2023): the evening before, or that morning. Here each row gets the
+day from which the decision of a kind (``at``) may use it, from the times of acceptance:
 
-- *close*: the filing date when accepted by 15:30 of it, else the day after;
+- *close*: the filing date when accepted before 15:45 of it, else the day after;
 - *open*: the filing date when accepted before its 09:25, which those of the evening before are (after
   17:30 a filing gets the next business day as its date, and is public from 6:00), else the day after.
 
@@ -20,11 +20,11 @@ few values come later than in the other arrays. When a company filed several rep
 the dates), or several 8-Ks with results, the last time counts: the table does not say which of them
 had the number. ``real_leak`` looks that up in the full table, so the wait is none of its findings.
 
-**The arrays** are files of their own, ``at_close/<item>.npy`` and ``at_open/<item>.npy`` in the folder
+**The arrays** are files of their own, ``at_1545/<item>.npy`` and ``at_open/<item>.npy`` in the folder
 of ``research.fund``. Nothing else reads them: the intraday project, the live copy and the
 evaluator's styles keep theirs. ``Ctx.fund`` gives them to ideas (``Ctx.on_time``).
 
-``mcap`` at the close is the close of t times the shares known at 15:30 of t; at the open the close
+``mcap`` at the close is the close of t times the shares known at 15:45 of t; at the open the close
 of t-1, in the shares of t, times those known at 09:25 of t.
 """
 
@@ -45,6 +45,7 @@ from veyra.research import ops, sources, timing
 log = logging.getLogger(__name__)
 
 HELD_BACK = 2  # business days from acceptance to the filing date
+FOLDERS = {"close": "at_1545", "open": "at_open"}
 
 
 # --------------------------------------------------------------------------- times
@@ -92,14 +93,6 @@ def reports() -> pl.DataFrame:
     )
 
 
-def _from(stamp: pl.Expr, at: str) -> pl.Expr:
-    """The first day whose decision comes after a New York time."""
-    if at == "close":
-        return timing._from_time(stamp)
-    late = stamp.dt.time() >= pl.time(*divmod(timing.OPEN_MINUTE, 60))
-    return stamp.dt.date() + pl.duration(days=late.cast(pl.Int64))
-
-
 def on_time(lf: pl.LazyFrame, at: str, times=None) -> pl.LazyFrame:
     """Rows of ``fundamentals.parquet`` or ``fundamentals_ext.parquet`` (``cik, item, filed, avail``
     and more) with ``_day``, the first day whose decision may use them. ``times``: (``reports()``,
@@ -113,11 +106,12 @@ def on_time(lf: pl.LazyFrame, at: str, times=None) -> pl.LazyFrame:
     schema, one = lf.collect_schema(), pl.duration(days=1)
     filed, avail = pl.col("filed"), pl.col("avail")
     a = timing._new_york("_rep", schema["_rep"])
-    report = pl.when(a.is_null()).then(filed + one).otherwise(pl.max_horizontal(filed, _from(a, at)))
-    release = avail
+    report = pl.when(a.is_null()).then(filed + one).otherwise(pl.max_horizontal(filed, timing.from_time(a, at)))
+    b = timing._new_york("_rel", schema["_rel"])
     if at == "open":
-        early = timing._in_time(timing._new_york("_rel", schema["_rel"]), avail)
-        release = pl.when(early).then(avail).otherwise(avail + one)
+        release = pl.when(timing._in_time(b, avail)).then(avail).otherwise(avail + one)
+    else:
+        release = pl.when(timing._sooner(avail, b, at)).then(b.dt.date()).otherwise(avail)
     day = (
         pl.when(pl.col("item") == "earnings_ann").then(release)
         .when(avail <= filed).then(pl.min_horizontal(release, report))
@@ -211,8 +205,7 @@ def market_cap(p, at: str) -> np.ndarray:
     classes = None
     if fsds.CLASS_SHARES_PATH.exists() and fsds.CLASS_MAP_PATH.exists():
         cf = fsds.class_filings(fsds.load("class_shares"), fsds.load("class_map"))
-        if at == "open":
-            cf = _class_counts(cf)
+        cf = _class_counts(cf, at)
         classes = fsds.class_market_cap(q, cf, ciks=who, with_since=True)
     mine, (counts, amended) = _bounded(who, rows(U.SHARE_ITEMS, at), _amendments(at))
     got = U._settled(q, counts, mine, classes, amended)
@@ -224,19 +217,21 @@ def market_cap(p, at: str) -> np.ndarray:
     return mc
 
 
-def _class_counts(cf: pl.DataFrame) -> pl.DataFrame:
-    """Counts by class (``known`` is by the acceptance already), for 09:25: of a page accepted after
-    09:25 of ``known`` from the day after."""
+def _class_counts(cf: pl.DataFrame, at: str) -> pl.DataFrame:
+    """Counts by class with ``known``, which goes by the acceptance and 15:30, for the decision ``at``:
+    at 09:25 a page accepted after it counts from the day after, at 15:45 one of the last quarter of
+    an hour on the day."""
     t = timing.table_of(timing.FILINGS)
     times = pl.scan_parquet(config.DATA_DIR / timing.FILINGS).select("accn", pl.col(t.stamp).alias("_a"))
     cf = cf.join(times.filter(pl.col("accn").is_in(cf["accn"].unique().implode())).collect()
                  .unique("accn"), on="accn", how="left", maintain_order="left")  # fmt: skip
     a = timing._new_york("_a", cf.schema["_a"])
     known = pl.col("known")
-    early = pl.when(timing._is_time(a)).then(timing._in_time(a, known)).otherwise(False)
-    return cf.with_columns(
-        pl.when(early).then(known).otherwise(known + pl.duration(days=1)).alias("known")
-    ).drop("_a")  # fmt: skip
+    if at == "open":
+        day = pl.when(timing._in_time(a, known)).then(known).otherwise(known + pl.duration(days=1))
+    else:
+        day = pl.when(timing._sooner(known, a, at)).then(a.dt.date()).otherwise(known)
+    return cf.with_columns(day.alias("known")).drop("_a")
 
 
 def _stamp() -> str:
@@ -253,7 +248,7 @@ def load(p, item: str, at: str, now: str = "") -> np.ndarray:
     from veyra.research import derived
     from veyra.sec.fundamentals import asof
 
-    d = F._dir(p) / f"at_{at}"  # (folders: ``derived`` goes by the files beside them)
+    d = F._dir(p) / FOLDERS[at]  # (folders: ``derived`` goes by the files beside them)
     path, now = d / f"{item}.npy", now or _stamp()
     if not F._fresh(path, now):
         log.info("fundamentals on time: laying %s (%s)", item, at)

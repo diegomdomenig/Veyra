@@ -1,13 +1,21 @@
 """From which session on a row of a clean table may be used, by either kind of daily alpha.
 
 The tables carry ``known``: the first day whose 15:30 decision may use the row (published after
-15:30 of the day before, or by 15:30 of that day). That is all an alpha of the closing auction
-needs: :func:`row_of`. An alpha of the opening auction decides at 09:25, and ``known`` does not
-say whether the row was out by then. :data:`TABLES` says it per table, in one of three ways:
+15:30 of the day before, or by 15:30 of that day). That was the hour of the alphas before 2027. The
+ideas of the lab decide
+
+- for the **closing auction at 15:45** (``"close"``; 12:45 on an early close): orders must be in
+  before 15:50. What came out from 15:30 on is theirs on the same day, though its ``known`` is the
+  next: where a row has the time it came out. Without one ``known`` stands (:func:`_sooner`);
+- for the **opening auction at 09:25** (``"open"``), and ``known`` does not say whether the row was
+  out by then.
+
+(``"close_1530"`` is the older hour, for a context that is not the lab's.) For both :data:`TABLES`
+has the time a row came out, in one of three ways:
 
 - a **stamp**: the row has the time it came out (EDGAR's acceptance, the publication of an
-  article), itself or through its filing (``lookup``): early when before 09:25 New York of the day
-  ``known``;
+  article), itself or through its filing (``lookup``): at the open early when before 09:25 New York of
+  the day ``known``;
 - a **day of publication** before ``known`` (``posted``), or a builder's rule by which the row was
   out the evening before (``evening``): FINRA's files of 18:00, filings without a time that count
   from the day after;
@@ -18,12 +26,12 @@ A row whose ``known`` is a weekend or holiday was out before the next session's 
 
 Two readers share these rules, so that they cannot drift apart: :func:`events` (``ctx.events``)
 gives an idea the rows with the session that may use them, and ``real_leak`` cuts its worlds with
-:func:`usable`.
+:func:`usable` (09:25) and :func:`between` (15:30 to 15:45).
 
 **Arrays that are there already.** ``ctx.fund``, ``ctx.news_count`` and ``ctx.macro`` give each kind
 what it knows (the end of this file). What the library's helpers return has on row t:
 
-- what was known at 15:30 of t, or less (``research.fund.load``: reports a day after filing):
+- what was known at 15:30 of t, or less, right for the closing auction (``research.fund.load``: reports a day after filing):
   ``alphas.dx._fl_data.news_count`` (take ``ctx.news_count``),
   ``macro.asof`` (``ctx.macro``), ``research.fund.load`` (``ctx.fund``), and the graphs of customers,
   suppliers, competitors and similar reports (``relations.from_links`` of ``customer`` and
@@ -72,9 +80,12 @@ import numpy as np
 import polars as pl
 
 from veyra import config
+from veyra.intraday.preclose import BEFORE_CLOSE
 from veyra.qa import nyse_calendar
 
 OPEN_MINUTE = 9 * 60 + 25  # the decision for the opening auction, New York, also on half days
+# Minutes that the decision for the closing auction lies after the one behind ``known`` (15:30)
+LATER = {"close": nyse_calendar.DECISION_LEAD_MIN - BEFORE_CLOSE, "close_1530": 0}
 LATEST_HOUR = 9 * 60  # of Benzinga's rounded earnings times: from here on maybe after 09:25
 EARNINGS_TIMES_FROM = date(2015, 1, 1)  # = ``benzinga.earnings.TIMES_RELIABLE_FROM``
 MORNING_RELEASE = "09:15"  # the latest scheduled release that is out at 09:25
@@ -232,7 +243,7 @@ TABLES: list[tuple[str, Table]] = [
 
 _BY_OPEN = re.compile(r"_0925$|^split_factor$|^dividend$|^early_close$|^listing_exchange$|^year$")
 _BY_CLOSE = re.compile(
-    r"0925|1530|first30|^open|^r_on|official_open|^split|^dividend$|_e$|^r_cut$|^r_pre_cut$|^vs_"
+    r"0925|1530|1545|first30|^open|^r_on|official_open|^split|^dividend$|_e$|^r_cut$|^r_pre_cut$|^vs_"
     r"|^vhhi$|^range_cut$|^clv_cut$|_pre$|^pre_volume$|^daily_open$|^listing_exchange$"
 )
 _AFTER_CLOSE = re.compile(r"post|_all$")
@@ -245,6 +256,8 @@ def known_same_day(column: str, at: str) -> bool:
     ``pre_volume`` runs to 09:30."""
     if at == "open":
         return _BY_OPEN.search(column) is not None
+    if "1545" in column:
+        return at == "close"
     return not _AFTER_CLOSE.search(column) and _BY_CLOSE.search(column) is not None
 
 
@@ -252,9 +265,9 @@ def known_same_day(column: str, at: str) -> bool:
 
 
 def moment(day: date, at: str = "close") -> datetime:
-    """The decision time of session ``day`` in UTC: 15:30 New York (12:30 on an early close), or
-    09:25 for ``at="open"``."""
-    m = OPEN_MINUTE if at == "open" else nyse_calendar.cutoff_minute(day)
+    """The decision time of session ``day`` in UTC: 15:45 New York (12:45 on an early close), 09:25
+    for ``at="open"``, 15:30 (12:30) for ``"close_1530"``."""
+    m = OPEN_MINUTE if at == "open" else nyse_calendar.cutoff_minute(day) + LATER[at]
     t = datetime(day.year, day.month, day.day, tzinfo=config.NY) + timedelta(minutes=m)
     return t.astimezone(UTC)
 
@@ -295,6 +308,34 @@ def _in_time(stamp: pl.Expr, day: pl.Expr, filed: pl.Expr | None = None,
         gap = pl.business_day_count(stamp.dt.date(), pl.max_horizontal(filed, stamp.dt.date()))
         ok = ok & (gap <= 2)
     return ok.fill_null(False)
+
+
+_HOLIDAYS = sorted(nyse_calendar.holidays_between(date(1990, 1, 1), date(2045, 12, 31)))
+
+
+def _sooner(known: pl.Expr, stamp: pl.Expr, at: str, filed: pl.Expr | None = None) -> pl.Expr:
+    """Whether a row whose ``known`` is the session after its New York time ``stamp`` belongs to
+    the day of the stamp: it came out from 15:30 to before the decision of that day. A later
+    ``known`` has another reason (an article put in days after its date, a filing held back)."""
+    if not LATER.get(at):
+        return pl.lit(False)
+    day = stamp.dt.date()
+    m = stamp.dt.hour().cast(pl.Int32) * 60 + stamp.dt.minute().cast(pl.Int32)
+    m = m - nyse_calendar.cutoff_minute_expr(day)
+    after = (day + pl.duration(days=1)).dt.add_business_days(0, holidays=_HOLIDAYS, roll="forward")
+    ok = (m >= 0) & (m < LATER[at]) & (known > day) & (known <= after)
+    if filed is not None:
+        ok = ok & (filed <= day).fill_null(True)
+    return ok.fill_null(False)
+
+
+def from_time(stamp: pl.Expr, at: str) -> pl.Expr:
+    """The first day whose decision ``at`` comes after a New York time."""
+    day, one = stamp.dt.date(), pl.duration(days=1)
+    if at == "open":
+        return pl.when(stamp.dt.time() < pl.time(*divmod(OPEN_MINUTE, 60))).then(day).otherwise(day + one)
+    known = nyse_calendar.known_date_expr(stamp)
+    return pl.when(_sooner(known, stamp, at)).then(day).otherwise(known)
 
 
 # --------------------------------------------------------------------------- the rule of a table
@@ -369,12 +410,28 @@ def _early(t: Table, schema, day: pl.Expr, stamp: str = "", ends: bool = False) 
     return out.fill_null(False)
 
 
-def _from_time(stamp: pl.Expr) -> pl.Expr:
-    return nyse_calendar.known_date_expr(stamp)
+def _stamped(t: Table, schema, stamp: str = "") -> tuple[pl.Expr, pl.Expr | None] | None:
+    """(the New York time a row came out, its filing date) where the rule has one."""
+    col = "sec_accepted" if t.rule == "earnings" else stamp or t.stamp
+    if not col or col not in schema:
+        return None
+    a = _new_york(col, schema[col], t.ny)
+    if t.rule == "earnings":  # (only where ``known_best`` is from that 8-K)
+        a = pl.when(pl.col("known_best_source") == "sec").then(a)
+    filed = t.known if t.rule == "filed" else t.filed
+    return a, pl.col(filed) if filed and filed in schema else None
 
 
-def _known(t: Table, schema, stamp: str = "") -> pl.Expr:
-    """The first day whose 15:30 decision may use a row."""
+def _known(t: Table, schema, stamp: str = "", at: str = "close_1530") -> pl.Expr:
+    """The first day whose decision for the closing auction may use a row (for the opening one see
+    ``_early``)."""
+    day, out = _stamped(t, schema, stamp), _known_1530(t, schema, stamp)
+    if day is None or not LATER.get(at):
+        return out
+    return pl.when(_sooner(out, day[0], at, day[1])).then(day[0].dt.date()).otherwise(out)
+
+
+def _known_1530(t: Table, schema, stamp: str = "") -> pl.Expr:
     col = stamp or t.stamp
     if t.rule == "filed":
         d = pl.col(t.known)
@@ -382,7 +439,7 @@ def _known(t: Table, schema, stamp: str = "") -> pl.Expr:
         if col not in schema:
             return late
         a = _new_york(col, schema[col])
-        return pl.when(a.is_null()).then(late).otherwise(pl.max_horizontal(_from_time(a), d))
+        return pl.when(a.is_null()).then(late).otherwise(pl.max_horizontal(from_time(a, "close_1530"), d))
     if t.rule in ("day", "formed"):
         return pl.col(t.known).cast(pl.Date) + pl.duration(days=1)
     if t.rule == "declared":  # dates as text
@@ -390,7 +447,7 @@ def _known(t: Table, schema, stamp: str = "") -> pl.Expr:
                     for c in ("declaration_date", "ex_dividend_date"))  # fmt: skip
         return pl.min_horizontal(said + pl.duration(days=1), ex)
     if not t.known:
-        return _from_time(_new_york(t.stamp, schema[t.stamp], t.ny))
+        return from_time(_new_york(t.stamp, schema[t.stamp], t.ny), "close_1530")
     return pl.col(t.known).cast(pl.Date)
 
 
@@ -467,6 +524,37 @@ def usable_expr(schema, rel: str, day: date, known: str = "", keys=early_keys) -
     return ((k < d) | ((k == d) & early)).fill_null(False)
 
 
+def keys_between(table: str, key: str, day: date) -> pl.Series:
+    """The keys of the filings in ``table`` accepted on ``day`` from 15:30 to before 15:45."""
+    f = config.DATA_DIR / table
+    if not f.exists():
+        return pl.Series([], dtype=pl.String)
+    lf = pl.scan_parquet(f)
+    t = table_of(table)
+    a = _new_york(t.stamp, lf.collect_schema()[t.stamp])
+    ok = (a.dt.date() == day) & _sooner(from_time(a, "close_1530"), a, "close")
+    return lf.filter(ok & (pl.col("filed") <= day)).select(pl.col(key).unique()).collect()[key]
+
+
+def between(schema, rel: str, day: date, keys=keys_between) -> pl.Expr:
+    """Whether a row whose ``known`` is the session after ``day`` may be used at 15:45 of ``day``: what
+    ``events`` brings forward. ``keys``: :func:`keys_between`, or the same with a memory."""
+    t, no = table_of(rel, schema.names()), pl.lit(False)
+    if t is None or t.rule == "filed":  # (no ``known``: the caller goes by the acceptance)
+        return no
+    if t.lookup:
+        if t.lookup[0] not in schema:
+            return no
+        after = nyse_calendar.next_session(day)
+        known = _known_1530(t, schema)
+        return ((known > day) & (known <= after)
+                & pl.col(t.lookup[0]).is_in(keys(t.lookup[1], t.lookup[2], day).implode()))  # fmt: skip
+    if (got := _stamped(t, schema)) is None:
+        return no
+    return (got[0].dt.date() == day).fill_null(False) & _sooner(
+        _known_1530(t, schema), got[0], "close", got[1])  # fmt: skip
+
+
 # --------------------------------------------------------------------------- what an idea reads
 
 
@@ -504,15 +592,23 @@ def row_of(dates: np.ndarray, known, stamp=None, at: str = "close") -> np.ndarra
     """The first row of the panel (sessions ``dates``) whose decision may use each event;
     ``len(dates)`` when that is after the last one, or ``known`` is missing.
 
-    At the close: the first session on or after ``known``. At the open: the same session when
-    ``stamp`` (when it came out, UTC) is before its 09:25 or ``known`` is no session (it was out
-    before), else the next one. Without a stamp always the next one: what is out the evening
-    before, and every other case, ``events`` knows by the table."""
+    At the close: the first session on or after ``known``, or the day of ``stamp`` (when it came out,
+    UTC) when that is from 15:30 to before 15:45 and ``known`` the session after. At the open: the
+    first on or after ``known`` when
+    ``stamp`` is before its 09:25 or ``known`` is no session (it was out before), else the next one.
+    Without a stamp always the next one: what is out the evening before, and every other case,
+    ``events`` knows by the table."""
     k = _days(known)
     early = np.zeros(len(k), dtype=bool)
-    if at == "open" and stamp is not None:
-        s = _utc(stamp)
-        s = np.broadcast_to(s, k.shape)
+    if stamp is None:
+        return _first_row(dates, k, early, at)
+    s = np.broadcast_to(_utc(stamp), k.shape)
+    if at != "open":
+        df = pl.DataFrame({"k": pl.Series(k).cast(pl.Date), "s": pl.Series(s)})
+        a = _new_york("s", df.schema["s"])
+        k = df.select(pl.when(_sooner(pl.col("k"), a, at)).then(a.dt.date()).otherwise("k"))
+        k = k.to_series().to_numpy().astype("datetime64[D]")
+    else:
         morning = pl.select(_morning(pl.lit(pl.Series(k).cast(pl.Date)))).to_series().to_numpy()
         early = s < morning  # (False for a missing one)
     return _first_row(dates, k, early, at)
@@ -552,7 +648,7 @@ def events(p, at: str, path, columns: Sequence[str] = ()) -> pl.DataFrame:
         lf = fund_ontime.on_time(lf, at).rename({"_day": "_known"})
         t = Table("_known", evening=True)
     else:
-        lf = lf.with_columns(_known(t, schema, stamp).alias("_known"))
+        lf = lf.with_columns(_known(t, schema, stamp, at).alias("_known"))
     last = np.asarray(p.dates[-1]).astype("datetime64[D]").item()
     lf = lf.filter(pl.col("_known") <= last)
     # of a session table, only what the decision of the day itself knows: from that day on
@@ -571,9 +667,10 @@ def events(p, at: str, path, columns: Sequence[str] = ()) -> pl.DataFrame:
     return df.filter(pl.col("_t") < len(p.dates)).select(*columns, *new)
 
 
-# --------------------------------------------------------------------------- arrays of the open kind
+# --------------------------------------------------------------------------- arrays of each kind
 # ``ctx.news_count`` and ``ctx.macro`` (``ctx.fund``: ``fund_ontime``): the arrays of the library have
-# on row t what was out by 15:30 of t. These have what was out by the decision.
+# on row t what was out by 15:30 of t. These have what was out by the decision (no series of FRED
+# comes out between 15:30 and 15:45).
 
 
 def news_count(p, at: str, max_tickers: int = 3) -> np.ndarray:

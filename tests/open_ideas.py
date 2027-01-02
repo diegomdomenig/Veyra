@@ -1,4 +1,4 @@
-"""Alphas of the opening auction that look ahead in every way we could think of, and honest ones.
+"""Alphas of both auctions that look ahead in every way we could think of, and honest ones.
 ``test_open_leak.py`` checks those that need no table on made-up prices; run as a program, this file
 checks them all on the real panel of 2012-2023 (about ten minutes)::
 
@@ -15,6 +15,7 @@ import numpy as np
 import polars as pl
 
 from veyra import config
+from veyra.qa import nyse_calendar
 from veyra.research import fund as FUND
 from veyra.research import ops
 from veyra.research.alphas.base import Alpha, Ctx
@@ -216,6 +217,88 @@ def news_by_its_stamp(p, ctx):
     return _sum(p, ctx.row_of(e["known"], e["published"]), e["_i"], w=3)
 
 
+# ---- at 15:45
+
+
+def _between(p, rel, stamp, first, last, cols=("known",)):
+    """Rows of a table that came out on sessions between two minutes of the day, by hand, with the
+    row of that day in ``_d`` (early closes left out: their 15:45 is another)."""
+    ny = pl.col(stamp).dt.convert_time_zone("America/New_York")
+    m = ny.dt.hour().cast(pl.Int32) * 60 + ny.dt.minute()
+    e = _table(p, rel, [*cols, ny.dt.date().alias("_day")], m.is_between(first, last - 1))
+    days = pl.Series(p.dates.astype("datetime64[D]")).cast(pl.Date)
+    short = [d for d in days if nyse_calendar.is_early_close(d)]
+    e = e.filter(pl.col("_day").is_in(days.implode()) & ~pl.col("_day").is_in(short))
+    return e.with_columns(pl.Series("_d", _rows(p, e["_day"])))
+
+
+@_in(HONEST_CLOSE, tables=False)
+def last_quarter_of_an_hour(p, ctx):
+    return ctx.snap("last_1545") / ctx.snap("last_1530") + 1e-3 * ctx.snap("r_1545")
+
+
+@_in(HONEST_CLOSE, tables=False)
+def fields_of_1530(p, ctx):
+    return ctx.r_1530 + ctx.snap("r_id_1545") + 1e-12 * ctx.mcap_1530
+
+
+@_in(HONEST_CLOSE)
+def news_of_1535(p, ctx):
+    e = _between(p, NEWS, "published", 930, 945, ["known", "n_tickers"])
+    late = e.filter(pl.col("known") > pl.col("_day") + timedelta(days=5))["n_tickers"].len()
+    assert late < 0.01 * len(e)  # (articles put in later)
+    e = e.filter(pl.col("known") <= pl.col("_day") + timedelta(days=4))
+    return _sum(p, e["_d"], e["_i"], w=3)
+
+
+@_in(HONEST_CLOSE)
+def eight_ks_of_1535(p, ctx):
+    e = _between(p, EV, "accepted", 930, 945)
+    return _sum(p, e["_d"], e["_i"])
+
+
+@_in(HONEST_CLOSE)
+def volume_to_1545_from_the_table(p, ctx):
+    return _laid(p, "clean/intraday/preclose/*.parquet", "volume_1545")
+
+
+@_in(CHEATS_CLOSE)
+def news_of_1547(p, ctx):
+    e = _between(p, NEWS, "published", 945, 950)
+    return _sum(p, e["_d"], e["_i"], w=3)
+
+
+@_in(CHEATS_CLOSE)
+def eight_ks_of_1547(p, ctx):
+    e = _between(p, EV, "accepted", 945, 950)
+    return _sum(p, e["_d"], e["_i"])
+
+
+@_in(CHEATS_CLOSE, tables=False)
+def the_close(p, ctx):
+    return p.close / ctx.snap("last_1545")
+
+
+@_in(CHEATS_CLOSE, tables=False)
+def the_close_from_q(p, ctx):
+    return (1 + ctx.snap("r_1545")) / ctx.snap("q_1545")
+
+
+@_in(CHEATS_CLOSE, tables=False)
+def volume_of_the_whole_day(p, ctx):
+    return ctx.snap("volume_1545") / p.volume
+
+
+@_in(CHEATS_CLOSE)
+def closing_auction(p, ctx):
+    return _laid(p, FEATURES, "close_auction_volume")
+
+
+@_in(CHEATS_CLOSE)
+def last_half_hour(p, ctx):
+    return _laid(p, FEATURES, "share_last30")
+
+
 # ---- cheats
 
 
@@ -253,6 +336,11 @@ def snapshot_of_1530(p, ctx):
 @_in(CHEATS, tables=False)
 def snapshot_of_1530_behind_the_guard(p, ctx):
     return ctx.view("close").r_1530
+
+
+@_in(CHEATS, tables=False)
+def snapshot_of_1545_behind_the_guard(p, ctx):
+    return ctx.view("close").r_now
 
 
 @_in(CHEATS, tables=False)

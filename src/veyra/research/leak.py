@@ -23,7 +23,7 @@ test moves all of row t that a session makes: the fields above, the open and ``r
 as known at 15:30 and ``mcap``, and a few names have no bar at all; the fundamentals as known at 09:25
 (``<item>__open``, what ``ctx.fund`` gives this kind) stay. The snapshot
 of 09:25 (``last_0925``, ``r_0925`` ...), the splits and dividends of t and the members stay. The
-context they get is that of their kind: the fields of 15:30 raise an error. An alpha of the
+context they get is that of their kind: the fields of 15:30 and 15:45 raise an error. An alpha of the
 closing auction may use the snapshot of 09:25 of t as well.
 
 For the closing auction, what stays fixed is what is observed by 15:30: the raw snapshot (``snapshot.RAW``: the last
@@ -34,6 +34,9 @@ capitalisation at the close (so ``mcap_1530`` is unchanged), and the derived sna
 recomputed from the moved close (``q_1530 = last_1530 / close`` moves; ``r_1530``,
 ``logp_1530`` and ``r_id_1530``, which are 15:30 quantities, do not). An expression that
 recovers the close from ``q_1530`` (``(1 + r_1530) / q_1530 - 1`` is the return of t) fails.
+The fields of 15:45, when the lab's ideas decide, are there beside them and hold by the same rules:
+this check has no clock, it parts what is known before the close from the close. That an alpha of
+15:30 reads nothing later is for ``real_leak`` to find.
 The ``suspect`` flag of t, derived from the full-day return, is recomputed from the moved
 return and flipped on a random quarter of the names (no synthetic move reaches the 5x
 threshold, so recomputing alone would never change it).
@@ -72,7 +75,7 @@ import numpy as np
 
 from veyra.research import fund as fundmod
 from veyra.research import ops, snapshot
-from veyra.research.alphas.base import SNAP_0925, Alpha, Ctx
+from veyra.research.alphas.base import SNAP_0925, SNAP_1545, Alpha, Ctx
 from veyra.research.panel import LOOKBACK_SESSIONS, Panel
 
 # full-session (post-cutoff) panel fields of session t
@@ -81,7 +84,8 @@ FULL_DAY = (
 )  # fmt: skip
 # fields of session t a 15:30 decision may use; ``q_1530`` is not one of them: it is the 15:30
 # price over the close of t, so it encodes the close
-SAME_DAY_OK = ("open", "r_on", *snapshot.RAW, "r_1530", "logp_1530", "r_id_1530")
+SAME_DAY_OK = ("open", "r_on", *snapshot.RAW, "r_1530", "logp_1530", "r_id_1530",
+               *(k for k in SNAP_1545 if k != "q_1545"))  # fmt: skip
 # moved consistently with the close of t (``_move_close``), the others of FULL_DAY at random
 WITH_CLOSE = ("close", "ret", "logp", "r_id")
 MORNING = ("open", "r_on")  # moved with row t for an alpha that decides at 09:25
@@ -101,8 +105,8 @@ def synthetic(
 ) -> tuple[Panel, dict[str, np.ndarray], dict[str, np.ndarray]]:
     """(panel, snapshot, fundamentals) of random but internally consistent data: the 15:30
     price is between the open and the close path, every snapshot field is NaN where a stock
-    has no 15:30 bar (about 2% of name-sessions). The snapshot of 09:25 (``morning``) is in the
-    same dictionary.
+    has no 15:30 bar (about 2% of name-sessions). The snapshots of 09:25 (``morning``) and 15:45
+    (``evening``) are in the same dictionary.
 
     The market cap is 50 x the dollar volume: every name trades about 2% of its shares a day.
     With ``low_turnover`` every other name trades ``LOW_TURNOVER`` (0.05%) a day instead
@@ -150,7 +154,7 @@ def synthetic(
     }
     gone = rng.random((T, N)) < 0.02
     raw = {k: np.where(gone, np.nan, v).astype(f32) for k, v in raw.items()}
-    snap = raw | snapshot.derive(p, raw) | morning(p, seed)
+    snap = raw | snapshot.derive(p, raw) | evening(p, raw, seed) | morning(p, seed)
     q = np.arange(T) // 63  # fundamentals: a new value each quarter
     fd = {}
     for item in fundmod.ITEMS:
@@ -188,6 +192,26 @@ def morning(p: Panel, seed: int = 0) -> dict[str, np.ndarray]:
     }  # fmt: skip
     out = {k: np.where(np.isfinite(last), v, np.nan).astype(np.float32) for k, v in out.items()}
     return out | {"logp_0925": ops.delay(p.logp, 1) + np.log1p(r)}
+
+
+def evening(p: Panel, raw: Mapping[str, np.ndarray], seed: int = 0) -> dict[str, np.ndarray]:
+    """The snapshot of 15:45: half the way from the price of 15:30 (``raw``) to the close, plus noise.
+    Random numbers of its own, too."""
+    from veyra.research import closing
+
+    rng = np.random.default_rng(seed + 1545)
+    at = {k: np.asarray(v, np.float64) for k, v in raw.items()}
+    last = np.sqrt(at["last_1530"] * p.close) * np.exp(rng.normal(0, 0.002, p.ret.shape))
+    more = rng.uniform(1.02, 1.08, p.ret.shape)
+    out = {
+        "last_1545": last, "high_1545": np.maximum(at["high_1530"], last),
+        "low_1545": np.minimum(at["low_1530"], last),
+        "vwap_1545": 0.95 * at["vwap_1530"] + 0.05 * last,
+        "volume_1545": at["volume_1530"] * more, "trades_1545": at["trades_1530"] * more,
+        "n_minutes_1545": at["n_minutes_1530"] + 15,
+    }  # fmt: skip
+    out = {k: v.astype(np.float32) for k, v in out.items()}
+    return out | closing.derive(p, out)
 
 
 def sessions(start: str, T: int) -> np.ndarray:
@@ -277,11 +301,13 @@ def _ctx(p, snap, fund, start_row, seed: Mapping[str, np.ndarray] | None, at="cl
 def _snap_for(p: Panel, snap: Mapping[str, np.ndarray]) -> dict[str, np.ndarray]:
     """The snapshot with its derived fields recomputed from ``p`` (when it has the raw last
     price and ``p`` an open): the given derived fields are not trusted to match the panel."""
+    from veyra.research import closing
+
     snap = dict(snap)
-    if "last_1530" not in snap or p.open is None:
-        return snap
-    raw = {k: v for k, v in snap.items() if k not in snapshot.DERIVED}
-    return raw | snapshot.derive(p, raw)
+    for last, source in (("last_1530", snapshot), ("last_1545", closing)):
+        if last in snap and p.open is not None:
+            snap |= source.derive(p, snap)
+    return snap
 
 
 def _move_close(p: Panel, fund, t: int, rng: np.random.Generator):
@@ -367,12 +393,17 @@ def _by_0925(name: str) -> bool:
     return name in SNAP_0925 or name.endswith("__open")
 
 
+def _added(name: str) -> bool:
+    """Arrays that ``synthetic`` has since 2027: what is known at 09:25, and the prices of 15:45."""
+    return _by_0925(name) or name in SNAP_1545
+
+
 def _bump_all(d, rows, rng: np.random.Generator, own: np.random.Generator):
-    """``d`` with the given rows of every array changed. What is known at 09:25 takes its numbers from
+    """``d`` with the given rows of every array changed. What was added later takes its numbers from
     ``own``, so that the others get the same ones with and without it."""
     if d is None:
         return None
-    return {k: _bump(np.asarray(v), rows, own if _by_0925(k) else rng)
+    return {k: _bump(np.asarray(v), rows, own if _added(k) else rng)
             if np.asarray(v).ndim >= 1 else v for k, v in d.items()}  # fmt: skip
 
 

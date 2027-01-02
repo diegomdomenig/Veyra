@@ -1,4 +1,5 @@
-"""Open alphas: the opening price, open-to-open returns, the market at 09:25, and an engine equal to
+"""Open alphas: the opening price, open-to-open returns, the market at 09:25
+and at 15:45, and an engine equal to
 the slow evaluation on the trading panel. Synthetic data only."""
 
 from __future__ import annotations
@@ -13,9 +14,12 @@ from test_alpha_harness import _fund, _panel
 from test_fast_eval import _same, _score
 
 from veyra import config
+from veyra.intraday import preclose as PC
 from veyra.intraday import premarket as PM
-from veyra.research import costs, evaluate, fast_eval, opening, ops, risk, views
+from veyra.qa.nyse_calendar import is_early_close
+from veyra.research import closing, costs, evaluate, fast_eval, opening, ops, risk, views
 from veyra.research.alphas import Alpha, Ctx
+from veyra.research.alphas.base import SNAP_1545
 from veyra.research.panel import Panel
 
 NAN = np.nan
@@ -176,15 +180,71 @@ def test_the_table_of_the_market_before_the_open(tmp_path):
     assert (b["security_id"], b["last_0925"], b["vwap_0925"], b["source"]) == ("B", 5, 5, "flat")
 
 
-def test_the_holdout_years_are_read_only_when_it_is_open(tmp_path, monkeypatch):
-    monkeypatch.setattr(PM, "DIR", tmp_path / "premarket")
-    monkeypatch.setattr(PM, "DIR_HOLDOUT", tmp_path / "premarket_holdout")
+@pytest.mark.parametrize("table", [PM, PC])
+def test_the_holdout_years_are_read_only_when_it_is_open(table, tmp_path, monkeypatch):
+    monkeypatch.setattr(table, "DIR", tmp_path / "a")
+    monkeypatch.setattr(table, "DIR_HOLDOUT", tmp_path / "a_holdout")
     for y in (2023, 2024):
-        PM.path(y).parent.mkdir()
-        PM.path(y).write_bytes(b"")
-    assert [f.stem for f in PM.files()] == ["2023"]
+        table.path(y).parent.mkdir()
+        table.path(y).write_bytes(b"")
+    assert [f.stem for f in table.files()] == ["2023"]
     monkeypatch.setattr(config, "HOLDOUT_OPEN", True)
-    assert [f.stem for f in PM.files()] == ["2023", "2024"]
+    assert [f.stem for f in table.files()] == ["2023", "2024"]
+
+
+# --------------------------------------------------------------------------- 15:45
+
+
+def _session(day, sid="A"):
+    """A bar a minute from 9:29 to the close of a day, the n-th with price and volume n."""
+    end = 780 if is_early_close(day) else 960
+    m = np.arange(569, end + 1)
+    x = (m - 569).astype(float)
+    return pl.DataFrame({
+        "security_id": sid, "ticker": sid, "session_date": day,
+        "ts": [datetime(day.year, day.month, day.day, k // 60, k % 60) for k in m.tolist()],
+        "regular": (m >= 570) & (m < end), **{c: x for c in ("open", "high", "low", "close")},
+        "volume": x, "vwap": x, "trades": 2,
+    }, schema_overrides={"vwap": pl.Float32, "close": pl.Float32}).with_columns(
+        pl.col("ts").dt.cast_time_unit("ms").dt.replace_time_zone("America/New_York"))  # fmt: skip
+
+
+def test_the_table_of_the_session_to_1545(tmp_path, monkeypatch):
+    """The same construction as the 15:30 fields of ``features``, 15 minutes later."""
+    from veyra.intraday import features
+
+    bars = pl.concat([_session(date(2019, 7, 2)), _session(date(2019, 7, 3)), _session(date(2019, 7, 3), "B")])
+    f = tmp_path / "flat/2019/2019-07.parquet"
+    f.parent.mkdir(parents=True)
+    bars.write_parquet(f)
+    args = dict(flat_root=tmp_path / "flat", rest_root=tmp_path / "rest", make=PC.before_close,
+                tag="1545", parts=2)  # fmt: skip
+    assert PM.build_year(2019, tmp_path / "a.parquet", **args)
+    full, half, _ = pl.read_parquet(tmp_path / "a.parquet").iter_rows(named=True)
+    assert (full["last_1545"], full["low_1545"], full["n_minutes_1545"], full["minute_1545"]) == (375, 1, 375, 944)
+    assert (half["last_1545"], half["minute_1545"]) == (195, 764)  # an early close: 12:45
+    monkeypatch.setattr(PC, "BEFORE_CLOSE", 30)
+    PM.build_year(2019, tmp_path / "b.parquet", **args)
+    old = features.session_features(bars).sort("session_date", "security_id")
+    new = pl.read_parquet(tmp_path / "b.parquet")
+    for c in PC.FIELDS:
+        a, b = old[c.replace("1545", "1530")], new[c]
+        np.testing.assert_allclose(a.to_numpy(), b.to_numpy(), rtol=1e-6, err_msg=c)
+
+
+def test_the_state_at_1545():
+    p = _small([10, 11, 6.0, 6.2, NAN], [10, 10.5, 5.8, 6.0, NAN], split=[1, 1, 2, 1, NAN],
+               div=[0, 0, 0, 0.1, NAN])  # fmt: skip
+    last = {0: 9.9, 2: 5.9, 3: 6.1, 4: 6.1}
+    df = pl.DataFrame({
+        "security_id": "S", "session_date": [p.dates[t].item() for t in last], "last_1545": list(last.values()),
+        **{c: 1.0 for c in PC.FIELDS[1:]}})  # fmt: skip
+    s = {k: np.asarray(v)[:, 0] for k, v in closing._snapshot(p, df).items()}
+    assert tuple(s) == closing.FIELDS == SNAP_1545
+    np.testing.assert_allclose(s["r_1545"][2:4], (1 + p.ret[2:4, 0]) * [5.9 / 6.0, 6.1 / 6.2] - 1, rtol=1e-5)
+    np.testing.assert_allclose(s["r_id_1545"][2], 5.9 / 5.8 - 1, rtol=1e-5)
+    np.testing.assert_allclose(s["logp_1545"][3], p.logp[3, 0] + np.log(6.1 / 6.2), rtol=1e-6)
+    assert np.isnan(s["r_1545"][[1, 4]]).all()
 
 
 def test_arrays_of_a_panel_file_are_kept_on_disk(tmp_path, monkeypatch):
