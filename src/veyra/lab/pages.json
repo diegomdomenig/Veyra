@@ -1,0 +1,278 @@
+{
+ "first": [
+  "lab_words_slow_plain",
+  "lab_words_slow_simple__open",
+  "lab_words_raised_repeated",
+  "lab_words_raised_repeated__open"
+ ],
+ "out": {
+  "371": "Counted from a fixed 48 days after the quarter's end instead of each list's own public day, so some lists came too early or too late",
+  "372": "Counted from a fixed 48 days after the quarter's end instead of each list's own public day, so some lists came too early or too late",
+  "373": "Counted from a fixed 48 days after the quarter's end instead of each list's own public day, so some lists came too early or too late",
+  "374": "Counted from a fixed 48 days after the quarter's end instead of each list's own public day, so some lists came too early or too late",
+  "375": "Counted from a fixed 48 days after the quarter's end instead of each list's own public day, so some lists came too early or too late",
+  "376": "Counted from a fixed 48 days after the quarter's end instead of each list's own public day, so some lists came too early or too late",
+  "377": "Counted from a fixed 48 days after the quarter's end instead of each list's own public day, so some lists came too early or too late",
+  "378": "Counted from a fixed 48 days after the quarter's end instead of each list's own public day, so some lists came too early or too late",
+  "379": "Counted from a fixed 48 days after the quarter's end instead of each list's own public day, so some lists came too early or too late",
+  "380": "Counted from a fixed 48 days after the quarter's end instead of each list's own public day, so some lists came too early or too late",
+  "381": "Counted from a fixed 48 days after the quarter's end instead of each list's own public day, so some lists came too early or too late",
+  "382": "Counted from a fixed 48 days after the quarter's end instead of each list's own public day, so some lists came too early or too late",
+  "383": "Counted from a fixed 48 days after the quarter's end instead of each list's own public day, so some lists came too early or too late",
+  "384": "Counted from a fixed 48 days after the quarter's end instead of each list's own public day, so some lists came too early or too late",
+  "385": "Counted from a fixed 48 days after the quarter's end instead of each list's own public day, so some lists came too early or too late",
+  "386": "Counted from a fixed 48 days after the quarter's end instead of each list's own public day, so some lists came too early or too late",
+  "387": "Counted from a fixed 48 days after the quarter's end instead of each list's own public day, so some lists came too early or too late",
+  "394": "Counted from a fixed 48 days after the quarter's end instead of each list's own public day, so some lists came too early or too late",
+  "437": "Used the kind of fund before it was known, or a fund's second list of the quarter",
+  "438": "Used the kind of fund before it was known, or a fund's second list of the quarter",
+  "439": "Used the kind of fund before it was known, or a fund's second list of the quarter",
+  "440": "Used the kind of fund before it was known, or a fund's second list of the quarter",
+  "441": "Used the kind of fund before it was known, or a fund's second list of the quarter",
+  "463": "Used the kind of fund before it was known, or a fund's second list of the quarter",
+  "464": "Used the kind of fund before it was known, or a fund's second list of the quarter",
+  "466": "Used the kind of fund before it was known, or a fund's second list of the quarter",
+  "468": "Used the kind of fund before it was known, or a fund's second list of the quarter",
+  "469": "Used the kind of fund before it was known, or a fund's second list of the quarter"
+ },
+ "alphas": {
+  "lab_holders_cash_agree": {
+   "title": "Fresh cash flow, kept only where smart holders agree",
+   "idea": "When a company reports more cash than usual, the stock keeps rising for a few sessions. After the first day it is only worth holding on where hedge funds and short sellers don't disagree.",
+   "signal": "Rank of the quarter's operating cash flow (against its usual level, against the reported profit, and by where the cash went), taken from the first document that shows it. From the second session on, a position is given up if the opinion of hedge funds and short sellers points the other way.",
+   "data": "Results releases, 10-Q and 10-K figures, 13F lists, short volume",
+   "watch": "Much of it is the cash flow alpha alone. The filter was chosen after both parts had been seen."
+  },
+  "lab_company_cash_once__open": {
+   "title": "Fresh cash flow, bought at the open",
+   "idea": "The same cash flow effect as at the close, but bought at the first opening after the number is public. Most of the move comes in that first session.",
+   "signal": "Mean of three ranks: cash flow against its usual level, cash flow less reported profit, and little money going into receivables, stock and equipment. Full weight on the first day, half of it each day after that.",
+   "data": "Results releases, 10-Q and 10-K figures",
+   "watch": "Very strong before costs, but the opening auction is assumed to be expensive, above all on days of a report. Only real orders can tell. It was much weaker in 2020 and 2021."
+  },
+  "lab_company_cash_news__stale__open": {
+   "title": "Cash flow growth, a broad slow book at the open",
+   "idea": "Companies whose cash flow grew against the same quarter a year before do better. This form ignores how fresh the number is, so it trades less.",
+   "signal": "Rank of the change in the quarter's operating cash flow against a year before, divided by total assets.",
+   "data": "10-Q and 10-K figures",
+   "watch": "First built as a comparison for the fresh cash flow alpha."
+  },
+  "lab_company_cash_fresh": {
+   "title": "Cash flow growth, sized by how fresh it is",
+   "idea": "The results release shows the profit; the cash flow often comes days later in the 10-Q or 10-K. Few read it on the day, so the price follows over about three sessions.",
+   "signal": "Change of the quarter's operating cash flow against a year before, divided by assets. A filing of today counts about ten times as much as one of last month.",
+   "data": "10-Q and 10-K figures"
+  },
+  "lab_company_cash_not_accrual": {
+   "title": "Profit that arrives as cash",
+   "idea": "Profit that has come in as cash is worth more than profit that only stands in the books. Investors look at the profit and notice the difference late.",
+   "signal": "Operating cash flow less net income, divided by total assets. High is bought.",
+   "data": "10-Q and 10-K figures",
+   "watch": "An old, published effect (accruals), said to have faded since."
+  },
+  "lab_company_slow_four": {
+   "title": "Four slow signs of quality",
+   "idea": "Profitable companies, those with strong cash flow, those that spend on research and those that buy back shares are priced a little too low for months.",
+   "signal": "Plain mean of four ranks: gross profit and cash flow over assets, research spending over market value, buybacks over assets.",
+   "data": "10-Q and 10-K figures, market value",
+   "watch": "The four parts had been looked at one by one on the same years before."
+  },
+  "lab_peers_four_larger": {
+   "title": "What larger, similar companies did first",
+   "idea": "When a large company moves for its own reasons, smaller companies with a similar business follow over the next weeks.",
+   "signal": "Mean of four ranks: the own moves of larger similar companies in recent weeks, how similar companies reacted to their results, their return of months 2 to 12, and their figures against those of the stock. The stock's own past move is taken out.",
+   "data": "Daily prices, texts of annual reports (for who is similar), releases, figures"
+  },
+  "lab_peers_slowspill21__kinds": {
+   "title": "The slow spill-over between linked companies",
+   "idea": "News about one company slowly reaches the companies linked to it. Few people compare the two.",
+   "signal": "Own moves of larger linked companies over recent weeks, newer days counting more. Mean rank over three kinds of links: similar annual reports, similar products and the same owners.",
+   "data": "Daily prices, texts of annual reports, product texts, fund holdings"
+  },
+  "lab_peers_lead5_other": {
+   "title": "Hidden relatives: last week's move",
+   "idea": "Some companies have a very similar business but another industry code. What happens to them reaches the stock late because hardly anyone compares them.",
+   "signal": "Five-day return of the 20 most similar companies from another industry. The stock's own move is taken out.",
+   "data": "Daily prices, texts of annual reports, industry codes"
+  },
+  "lab_peers_leadmom_other": {
+   "title": "Hidden relatives: the past year",
+   "idea": "The same hidden relatives as above, over a longer time: a stock follows the past year of similar companies from other industries.",
+   "signal": "Return of months 2 to 12 of the 20 most similar companies from another industry, the stock's own taken out.",
+   "data": "Daily prices, texts of annual reports, industry codes"
+  },
+  "lab_peers_leadmom_owners": {
+   "title": "Stocks with the same owners: the past year",
+   "idea": "Stocks held by the same funds are seen through the same eyes, so a stock follows the past year of those that share its owners.",
+   "signal": "Return of months 2 to 12 of the 20 stocks with the most similar owners, the stock's own taken out.",
+   "data": "Daily prices, fund holdings"
+  },
+  "lab_peers_spoken_sized": {
+   "title": "Similar companies have reported, this one is next",
+   "idea": "How the market reacted to the results of similar companies says something about this company's results. It pays most when its own release is near.",
+   "signal": "Mean reaction of similar companies since the stock's own last release. Large reactions count more, and the weight rises as the own release comes closer.",
+   "data": "Releases, daily prices, texts of annual reports"
+  },
+  "lab_holders_opinions5_year": {
+   "title": "Hedge funds and short sellers against everyone else",
+   "idea": "Hedge funds and short sellers judge companies on their own. Mutual funds, banks and insurers often buy because money came in, and over a year they lean the wrong way.",
+   "signal": "Mean of five ranks: money and shares that hedge funds added (bought), a high share of short selling (sold), and what the other institutions added over a year (sold).",
+   "data": "13F lists from the day each became public, short volume",
+   "watch": "An independent check of a close relative expected only 0.3 to 0.5 net. Part of the profit comes from shorting companies that later left the market, which can be hard or costly to borrow."
+  },
+  "lab_holders_others_year": {
+   "title": "Against the large, slow institutions",
+   "idea": "Over a year, mutual fund advisers, banks and insurers add to what fell and sell what rose. The next results tend to prove them wrong.",
+   "signal": "Shares that institutions other than hedge funds added over four quarters, sold. New shares issued by the company itself are allowed for.",
+   "data": "13F lists from the day each became public, shares outstanding"
+  },
+  "lab_holders_after_agree": {
+   "title": "After results: follow the move where smart holders agree",
+   "idea": "The reaction to results goes on for weeks, but only where the opinion of hedge funds and short sellers points the same way.",
+   "signal": "Direction of the price move on the results, held for 20 sessions from the next close, only where the slow opinion agrees.",
+   "data": "Release days, daily prices, 13F lists, short volume"
+  },
+  "lab_resid_new20_risk": {
+   "title": "Moves with a reason go on, moves without one come back",
+   "idea": "A stock that moves on real news tends to keep going. A stock that moves without any news tends to come back.",
+   "signal": "Each day's own move counts as good when something new was said (results, an 8-K, the first article in days) and private investors were with it, and against when nothing was. Remembered over about 20 sessions, with the same risk in each stock.",
+   "data": "Daily prices, releases, filings, news times, trades of private investors"
+  },
+  "lab_resid_night_share126": {
+   "title": "Stocks that move at night",
+   "idea": "News comes out when the market is closed; noise trading needs an open market. Stocks that move mostly in the session are traders' favourites and are bought too dear.",
+   "signal": "Share of a stock's ups and downs over 126 sessions that happens between the close and the next open. High is bought.",
+   "data": "Opening and closing prices"
+  },
+  "lab_resid_night_share63": {
+   "title": "Stocks that move at night",
+   "idea": "News comes out when the market is closed; noise trading needs an open market. Stocks that move mostly in the session are traders' favourites and are bought too dear.",
+   "signal": "Share of a stock's ups and downs over 63 sessions that happens between the close and the next open. High is bought.",
+   "data": "Opening and closing prices"
+  },
+  "lab_words_slow_plain": {
+   "title": "Three good signs in what a company writes",
+   "idea": "A raised outlook, a share buyback and a report whose text was left as it was are read by everyone on the day, but what follows from them comes in over months.",
+   "signal": "Plain mean of three: any stated raise of the outlook or an outlook above the estimate, a 10-Q or 10-K with few changes in its text, and news of a buyback. Each is held until the next of its kind, or 63 sessions.",
+   "data": "Results releases, texts of 10-Q and 10-K, news",
+   "watch": "An independent check of a close relative expected about 1.0 net. The made-up data of the look-ahead check has no texts, so it has only one of the two checks."
+  },
+  "lab_words_slow_simple__open": {
+   "title": "Three good signs in what a company writes, at the open",
+   "idea": "The same three signs as at the close (raised outlook, buyback, unchanged report), traded in the opening auction.",
+   "signal": "Plain mean of three: raised outlook, a 10-Q or 10-K with few changes in its text, and news of a buyback.",
+   "data": "Results releases, texts of 10-Q and 10-K, news",
+   "watch": "About the same profit as at the close, but higher assumed costs."
+  },
+  "lab_words_raised_repeated": {
+   "title": "Outlook raised, not just repeated",
+   "idea": "A company that raises its outlook knows its order book, but readers don't fully believe it. One that only repeats its outlook had nothing better to say.",
+   "signal": "Bought for 63 sessions after a raised outlook, sold after a repeated one.",
+   "data": "First lines of results releases",
+   "watch": "The short side (repeated outlooks) rests mostly on 2021 to 2023."
+  },
+  "lab_words_raised_repeated__open": {
+   "title": "Outlook raised, not just repeated, at the open",
+   "idea": "A company that raises its outlook knows its order book, but readers don't fully believe it. One that only repeats its outlook had nothing better to say.",
+   "signal": "Bought for 63 sessions after a raised outlook, sold after a repeated one. Traded in the opening auction.",
+   "data": "First lines of results releases",
+   "watch": "The short side (repeated outlooks) rests mostly on 2021 to 2023."
+  },
+  "lab_words_first_raise_repeated": {
+   "title": "First raise of the outlook",
+   "idea": "The first raise of an outlook marks a turn, and a turn goes on for some quarters.",
+   "signal": "Bought after a raise that follows a quarter without one, sold after a repeated outlook, held until the next release.",
+   "data": "First lines of results releases",
+   "watch": "An independent check could not confirm that the first raise pays more than later ones."
+  },
+  "lab_words_outlook_above": {
+   "title": "Outlook above what analysts expected",
+   "idea": "When a company's outlook is above the analysts' estimate, the price keeps following for months.",
+   "signal": "Bought for 63 sessions when the outlook is at least 1% above the estimate.",
+   "data": "News with the outlook and the estimate"
+  },
+  "lab_words_buyback_large": {
+   "title": "Large share buybacks",
+   "idea": "News of a buyback moves the price on the day. That a large program will keep buying for months is taken in late.",
+   "signal": "Bought for 63 sessions after news of a buyback worth at least 5% of the company's market value.",
+   "data": "News, market value"
+  },
+  "lab_words_unchanged_risks": {
+   "title": "Risk section left as it was",
+   "idea": "When a company rewrites or lengthens the part of its report about risks, bad news often follows. Few people compare it with the last report.",
+   "signal": "Bought when the risk section is like the last one and no longer; sold when much was changed or added. Held until the next report.",
+   "data": "Texts of 10-Q and 10-K"
+  },
+  "lab_events_deals_told": {
+   "title": "Busy deal makers do worse",
+   "idea": "A company that keeps signing, borrowing and selling shares tells its holders about progress. The costs and the dilution show up later in the results.",
+   "signal": "Number of recent deal filings with money in them or with a press release on top. Many is sold, few is bought.",
+   "data": "8-K filings, takeover filings"
+  },
+  "lab_events_busy_deals": {
+   "title": "Busy deal makers do worse",
+   "idea": "A company that keeps signing, borrowing and selling shares tells its holders about progress. Much of that growth is bought with other people's money.",
+   "signal": "Number of 8-K filings about deals and contracts in half a year. Many is sold, few is bought.",
+   "data": "8-K filings"
+  },
+  "lab_events_deals_due": {
+   "title": "Busy deal makers, shortly before their results",
+   "idea": "The costs of many deals show up in the next results, so the loss should come around that day.",
+   "signal": "The same count of deal filings, held only from 50 sessions after the last results, when the next are near.",
+   "data": "8-K filings, release days"
+  },
+  "lab_events_busy_talk": {
+   "title": "Companies that talk a lot",
+   "idea": "Companies that put out many announcements without a deal behind them do worse in the months after.",
+   "signal": "Number of 8-K filings with other news (no deal, no results) in half a year. Many is sold, few is bought.",
+   "data": "8-K filings"
+  },
+  "lab_outside_wiki_week": {
+   "title": "More readers on Wikipedia, this week",
+   "idea": "When more people than usual read a company's Wikipedia page, the stock tends to rise over the next days and weeks.",
+   "signal": "Page views of the last 7 days against what is usual for the company. More than usual is bought.",
+   "data": "Daily page views of Wikipedia",
+   "watch": "The effect came out the other way round than first expected, so the reason is not yet clear."
+  },
+  "lab_outside_wiki_slow": {
+   "title": "Growing interest on Wikipedia",
+   "idea": "Interest in a company that grows over weeks is followed by a better return.",
+   "signal": "Page views of the last 28 days against the 182 days before. Growing is bought.",
+   "data": "Daily page views of Wikipedia",
+   "watch": "The effect came out the other way round than first expected, so the reason is not yet clear."
+  },
+  "lab_release_overdue": {
+   "title": "Results are overdue",
+   "idea": "Bad quarters take longer to write up. When a company is later than last year and nothing is out, bad news is more likely.",
+   "signal": "Sold when the day of last year's release has passed by two sessions or more without a release.",
+   "data": "Release days"
+  },
+  "lab_release_notice_of_delay": {
+   "title": "Notice of a late report",
+   "idea": "A company that tells the SEC its report will be late often has a problem.",
+   "signal": "Sold for 20 sessions after a notice of late filing.",
+   "data": "SEC notices of late filing",
+   "watch": "Without smoothing it earned nothing before costs, so this is probably luck."
+  },
+  "lab_flows_known_week": {
+   "title": "Undoing the days of the index funds",
+   "idea": "On a few days known in advance, index funds trade in the closing auction at any price. That pushes prices, and part of it comes back.",
+   "signal": "On index rebalancing days, month ends and the Russell day: against the move of the last six sessions, held for one day.",
+   "data": "Daily prices, the exchange's calendar",
+   "watch": "Trades on about 200 days in twelve years."
+  },
+  "lab_flows_last15_21": {
+   "title": "Undoing the last 15 minutes",
+   "idea": "The closing auction pushes prices a little every day. Over some weeks, this is undone.",
+   "signal": "Against the sum of the moves from 15:45 to the close over the last 21 sessions.",
+   "data": "Price at 15:45 and closing price"
+  },
+  "lab_factor_credit_on5": {
+   "title": "Companies with debt, after large market moves",
+   "idea": "When the whole market makes a large move, companies with much debt follow with a delay.",
+   "signal": "Companies with much debt against those with little, in the direction of the market's last ten days. Only while that move is 5% or more; flat otherwise.",
+   "data": "Balance sheets, daily prices",
+   "watch": "Trades only after large market moves, so the result hangs on few periods."
+  }
+ }
+}

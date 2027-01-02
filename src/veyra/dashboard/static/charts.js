@@ -208,7 +208,7 @@ function monthly(dates, values, { f, tf, since, sub }) {
     td.addEventListener("mouseleave", () => tip.hide());
     return td;
   };
-  return h("div", { class: "card" }, h("h2", {}, "Net profit by month"), h("p", { class: "sub" }, sub + " Blue gains, red losses; a green frame marks the months since tracking began."),
+  return h("div", { class: "card" }, h("h2", {}, "Net profit by month"), h("p", { class: "sub" }, sub + " Blue gains, red losses" + (since ? "; a green frame marks the months since tracking began." : ".")),
     h("div", { style: "overflow-x:auto" }, h("table", { class: "matrix" },
       h("thead", {}, h("tr", {}, h("th", {}, ""), MONTHS.map((m) => h("th", {}, m)), h("th", {}, "Year"))),
       h("tbody", {}, years.map((y) => {
