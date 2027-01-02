@@ -81,7 +81,7 @@ class Looker:
 
         views.recording = False
         self.p, self.ctx, self.engines = ctx.p, ctx, {}
-        guard.keep = out / "cache"
+        guard.keep = str(out / "cache")
         guard.read_only_memos()
 
     def engine(self, at: str, window: str):

@@ -37,6 +37,7 @@ ONE_YEAR, ONE_NAME = 0.5, 0.25  # shares of the P&L from which the verdict names
 NEAR = 5
 AT_LEAST = 100  # ideas the luck bar counts from the start: the first ten are not lucky for nothing
 UNCHECKED = "not checked"
+PERIODS = {"2020-23": (2020, 2023), "2012-17": (2012, 2017), "2018-23": (2018, 2023)}
 
 
 def luck_bar(n: int, sessions: int) -> float:
@@ -237,9 +238,20 @@ def _sharpe(x) -> float:
 # --------------------------------------------------------------------------- numbers
 
 
+def by_period(days: bytes, pnl: bytes) -> dict[str, float]:
+    """Gross Sharpe ratio without smoothing in each of ``PERIODS`` that has sessions, from a test's
+    stored P&L: so answers from before this line have it too."""
+    import numpy as np
+
+    year = np.frombuffer(days, np.int64).astype("datetime64[D]").astype("datetime64[Y]").astype(int) + 1970
+    g = np.frombuffer(pnl, np.float32)
+    parts = {k: g[(year >= a) & (year <= z)] for k, (a, z) in PERIODS.items()}
+    return {k: _sharpe(x) for k, x in parts.items() if len(x) > 1}
+
+
 def result(ev, near: dict, factors, names_a_day: float, later: dict | None = None) -> dict:
     """What is stored and shown of an evaluation (``fast_eval``, both neutralisations); ``later``:
-    what ``trading`` adds of an opening alpha whose trades are done at 09:35."""
+    what ``trading`` adds, above all of an opening alpha whose trades are done after the auction."""
     from veyra.research import risk, timing
 
     s, a = ev.summary, ev.alpha
@@ -352,6 +364,8 @@ def _strength(r: dict, bar: float) -> str:
 
 def _remarks(r: dict) -> list[str]:
     s, out = r["sharpe"] or 0.0, []
+    if (r["t"] or 0.0) >= WEAK_T and r["lookahead"]["synthetic"].startswith(("error", "untestable")):
+        out.append("made-up check not possible")
     # (a twin with the other sign is no copy: one of the two is wrong)
     twin = next((n for n in r["nearest"] if n["corr"] >= COPY
                  and not n.get("sibling") and not n.get("suspect")), None)  # fmt: skip
@@ -397,13 +411,27 @@ def text(t: dict) -> str:
                                        r["gated"] and "gated") if x)  # fmt: skip
     size = "  ".join(f"{k} {_f(v['sharpe'])} ({_f(v['share'], '.0%')} of P&L)"
                      for k, v in r["size"].items())  # fmt: skip
+    periods = ", ".join(f"{k} {_f(v)}" for k, v in t.get("periods", {}).items())
+    later = []
+    if "sharpe_0935" in r:
+        later = [f"Five min on  auction {_f(r['sharpe'])}, first price from 09:35 {_f(r['sharpe_0935'])}"
+                 f" (t {_f(r['t_0935'])}, {_f(r['ann_0935'], '.1%')} a year)"]  # fmt: skip
+    if "sharpe_1000" in r:
+        later[0] += (f", average of 09:35-10:00 {_f(r['sharpe_1000'])} (t {_f(r['t_1000'])},"
+                     f" {_f(r['ann_1000'], '.1%')}): the same book traded later")  # fmt: skip
+        later += [f"             net at that average, with the modelled costs of those minutes:"
+                  f" {_f(r['net_1000'])} unsmoothed, {_f(r['net_best_1000'])} at half-life"
+                  f" {_f(r['net_halflife'], 'g')}"]  # fmt: skip
+    model = ("modelled slippage of the auction, and impact on its dollars" if "spread_part" in r else
+             "one modelled spread for all hours, an older model: --again")  # fmt: skip
     out = [
         head,
         f"VERDICT: {t['verdict']}",
         f"auction {r['at']}: decided at {r['decided']}, {AUCTION[r['at']]}",
         f"window {r['window']}, neutral to {r['neutral']}{extra}; Sharpe ratios are gross unless said",
-        f"Sharpe       {_f(r['sharpe'])} unsmoothed (t {_f(r['t'])}, {_f(r['ann'], '.1%')} a year);"
-        f" best {_f(r['sharpe_best'])} at half-life {_f(r['halflife'], 'g')};"
+        f"Sharpe       {_f(r['sharpe'])} unsmoothed (t {_f(r['t'])}, {_f(r['ann'], '.1%')} a year)"
+        + (f"; {periods}" if periods else ""),
+        f"             best {_f(r['sharpe_best'])} at half-life {_f(r['halflife'], 'g')};"
         f" {r['other_neutral']}: {_f(r['other_sharpe'])}",
         f"Luck bar     {_f(luck['bar'])} today = best of {max(n, AT_LEAST):,} worthless ideas"
         + (f" ({luck['ideas']:,} of the lab, alone {_f(luck['bar_lab'])})" if luck["library"] else "")
@@ -415,14 +443,12 @@ def text(t: dict) -> str:
         f" short {_f(r['short_sharpe'])} ({_f(r['short_ann'], '.1%')})",
         f"By liquidity {size}",
         *([SMALL_OPEN] if r["at"] == "open" else []),
-        *([f"Five min on  auction {_f(r['sharpe'])}, 09:35 {_f(r['sharpe_0935'])} (t {_f(r['t_0935'])},"
-           f" {_f(r['ann_0935'], '.1%')} a year): the same book traded at the first price from 09:35 on"]
-          if "sharpe_0935" in r else []),
+        *later,
         f"Turnover     {_f(r['turnover'], '.0%')} a day unsmoothed, {_f(r['turnover_best'], '.0%')}"
         " at the best half-life",
         f"Net of 5 bps {_f(r['net'])} unsmoothed; best {_f(r['net_best'])} at half-life"
         f" {_f(r['net_halflife'], 'g')} ({_f(r['net_model'])} for a book of $1M with"
-        " modelled spread, and impact on the dollars of the auction)",
+        f" {model})",
         f"Outliers     {_f(r['clipped'])} with daily returns cut at 30%; top 10 names"
         f" {_f(r['top10_names'], '.0%')} of P&L ({', '.join(r['top_names'])}), top 1% of"
         f" name-days {_f(r['top1pct_days'], '.0%')}",

@@ -1012,7 +1012,10 @@ def _readers(scan, read):
 # The library's helpers keep what they compute under ``data/research``, for every run. What they
 # would write there while a job runs goes to a folder of the lab's own instead, and is found there
 # again: an idea leaves no trace outside the lab.
-keep: Path | None = None  # this folder (``Worker`` sets it); without one nothing may be written
+# This folder (``Worker`` sets it); without one nothing may be written. Text and no ``Path``: those it
+# finds in our modules the check on real data turns into folders of its own, and would not find here
+# the arrays by session that it cuts.
+keep: str | None = None
 _ELSEWHERE = re.compile(r"research/((u\d+/)?(shared|lab|locks)|numba_cache)(/|$)", re.I)
 _stat, _makedirs = os.stat, os.makedirs
 
@@ -1034,7 +1037,7 @@ def _kept_at(path, write: bool = False):
     rel = _data(_norm(path)) or ""
     if not rel.startswith("research/") or _ELSEWHERE.match(rel):
         return path
-    mine = keep / rel.removeprefix("research/")
+    mine = Path(keep) / rel.removeprefix("research/")
     if write:
         _makedirs(mine.parent, exist_ok=True)
         return mine
@@ -1050,7 +1053,7 @@ def _kept_at(path, write: bool = False):
 def sweep(days: float = 7) -> None:
     """Delete what nobody wrote again for a week: panels, tables and code move on, and names in
     the library's caches with them."""
-    for f in keep.rglob("*") if keep else ():
+    for f in Path(keep).rglob("*") if keep else ():
         with contextlib.suppress(OSError):  # in use, or gone
             if f.is_file() and time.time() - f.stat().st_mtime > days * 86400:
                 f.unlink()

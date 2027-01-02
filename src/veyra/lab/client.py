@@ -247,6 +247,7 @@ def _list(rows: list[dict], as_json: bool) -> None:
         at = f" [{r['at']}]" if r["at"] else ""  # (none: the file could not be read)
         num = "" if r["sharpe"] is None else f"  Sharpe {r['sharpe']:.2f}"
         num += "" if r["t"] is None else f" (t {r['t']:.1f})"
+        num += f", 2020-23 {late:.2f}" if (late := r.get("periods", {}).get("2020-23")) is not None else ""
         if r["id"]:
             who = f"  {r['verdict']}  [{r['author']}, {r['created'][:10]}]"
             print(f"#{r['id']} {r['name']}{at}{num}{who}")
