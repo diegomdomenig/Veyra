@@ -95,6 +95,7 @@ Everything else that describes whole days gets `ops.delay(x, 1)` in both kinds. 
 
 - `e = ctx.events("clean/sec/events.parquet", ["event_type"])` is a polars frame with your columns and two more: `_t`, the row of the panel, and `_i`, the stock's column. **Add no further day.** A pattern (`clean/finra/short_volume/*.parquet`) reads several files.
 - Name the columns you need: some tables have 10 million rows.
+- An opening alpha that reads such a table by hand gets a line "Timing" in its answer. The look-ahead check compares three days only, and what came between 09:25 and the evening may be missing on all of them: a pass does not clear `known` taken by hand.
 - `x[e["_t"], e["_i"]] = value` keeps one of several events of a stock on one day. To add them up: `e = e.group_by("_t", "_i").agg(pl.col("shares").sum())` first.
 - Tables of links have `_i` for `src_id` and `_j` for `dst_id`.
 - **Tables that know the company only by its CIK** (insider trades, filings, fundamentals, features of texts) have `_t` but no `_i`. Join it:
@@ -312,6 +313,7 @@ The first line to read is the verdict. It is information, not a decision: nothin
 - **Outliers**: with daily returns cut at 30%, and how much of the P&L comes from few names or days.
 - **What is left**: the Sharpe after removing momentum and reversal, or all style factors.
 - **Nearest**: the five most similar earlier alphas, of the lab (with number) and of the library, and what remains of yours after them. Variants from your own file are marked and don't count in this. A small Sharpe that remains is worth more than a large copy.
+- **Timing** (at the open): tables with a hidden trap were read by hand. Unless you went by the time stamp yourself, take `ctx.events` and test again.
 - **Look-ahead**: only `pass` is a pass. `untestable` means the check had nothing to compare, `error` that it broke (send it again with `--again`), `not ruled out` that arrays the library stores are older than their tables (tell whoever runs the PC), `not checked` that it did not run.
 
 ## The tables
