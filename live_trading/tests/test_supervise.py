@@ -366,6 +366,20 @@ def test_only_one_build_of_a_kind(monkeypatch):
     lock.close()
 
 
+def test_what_was_built_before_the_new_list_of_the_month_is_built_again(d):
+    for name, *_ in S.EXTRAS:
+        (m := S._mark(D, name)).parent.mkdir(exist_ok=True)
+        m.touch()
+    assert S.whole(D) == {x[0] for x in S.EXTRAS}
+    f = S.LIVE / "norms" / "universe" / "2026-12-31.parquet"
+    f.parent.mkdir(parents=True)
+    f.touch()
+    at = S._mark(D, "links").stat().st_mtime
+    os.utime(f, (at + 60, at + 60))
+    os.utime(S._mark(D, "links"), (at + 120, at + 120))
+    assert S.whole(D) == {"links"}
+
+
 def test_nothing_is_built_around_the_opening(d):
     d.at = hour(9, 17)
     d.builds = [(240, 0)]
