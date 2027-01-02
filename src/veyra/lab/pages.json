@@ -273,6 +273,20 @@
    "signal": "Companies with much debt against those with little, in the direction of the market's last ten days. Only while that move is 5% or more; flat otherwise.",
    "data": "Balance sheets, daily prices",
    "watch": "Trades only after large market moves, so the result hangs on few periods."
+  },
+  "lab_outside_readers": {
+   "title": "Growing readership on Wikipedia",
+   "idea": "Most people who look a company up are customers and users. When more of them come, more is sold later, and the stock follows.",
+   "signal": "Page views of the last 14 days against the 182 days before. Growing is bought.",
+   "data": "Daily page views of Wikipedia",
+   "watch": "The windows were chosen from 16 pairs, all of which worked to some degree."
+  },
+  "lab_outside_wiki_week__weekend": {
+   "title": "More readers on Wikipedia, last weekend",
+   "idea": "When more people than usual read a company's Wikipedia page, the stock tends to rise over the next days and weeks.",
+   "signal": "Page views of the last weekend against what is usual for the company. More than usual is bought.",
+   "data": "Daily page views of Wikipedia",
+   "watch": "The effect came out the other way round than first expected, so the reason is not yet clear."
   }
  }
 }

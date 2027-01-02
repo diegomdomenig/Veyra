@@ -179,8 +179,26 @@ def build(st: Store, make=Pages, said: dict | None = None) -> dict:
     chosen, out = choose(good, pnl, said.get("first", []), faults(st, said))
     to = folder(st)
     to.mkdir(parents=True, exist_ok=True)
-    new = [t for t in chosen if not (to / f"{t['id']}.json").exists()]
-    failed, pages = {}, make(st) if new else None
+    new = [t for t in chosen if not (to / f"{t['id']}.parquet").exists()]
+    failed, before = {}, checked(st)
+
+    def listed() -> list[dict]:
+        alphas = []
+        for t in chosen:
+            r, check = t["result"], state(t["result"])
+            check = "passed" if check == "waiting" and t["config"] in before else check
+            keep = ("neutral", "sharpe", "t", "net_model", "net_best", "net_halflife", "turnover")
+            alphas.append({k: t[k] for k in ("id", "name", "at", "author", "created", "thesis", "like")}
+                          | {"lab": {k: r.get(k) for k in keep}, "check": check, "words": said.get("alphas", {}).get(t["name"]),
+                             "error": failed.get(t["id"])})  # fmt: skip
+        _write(to / "list.json", json.dumps({
+            "built": datetime.now().isoformat(timespec="seconds"), "tested": tested, "good": len(good), "bar": NET, "luck": st.luck()["bar"],
+            "alike": ALIKE, "alphas": alphas,
+            "out": [{"id": t["id"], "name": t["name"], "at": t["at"], "net": t["result"]["net_model"], "why": t["why"]} for t in out]}))  # fmt: skip
+        return alphas
+
+    alphas = listed()  # (at once: the days of each alpha follow, about a minute for one)
+    pages = make(st) if new else None
     for t in sorted(new, key=lambda t: t["at"]):  # (the opening auction's engine comes last, and only if needed)
         try:
             d, held = pages.days(t)
@@ -188,23 +206,13 @@ def build(st: Store, make=Pages, said: dict | None = None) -> dict:
             log.exception("%s", t["name"])
             failed[t["id"]] = f"{type(e).__name__}: {e}"[:300]
             continue
-        tmp = to / f"{t['id']}.tmp"
+        tmp = to / f"{t['id']}.parquet.tmp"
         d.write_parquet(tmp)
-        os.replace(tmp, to / f"{t['id']}.parquet")
-        _write(to / f"{t['id']}.json", json.dumps(held))  # (written last: it stands for both)
+        _write(to / f"{t['id']}.json", json.dumps(held))
+        os.replace(tmp, to / f"{t['id']}.parquet")  # (last: the dashboard goes by it)
         log.info("#%d %s", t["id"], t["name"])
-    alphas, before = [], checked(st)
-    for t in chosen:
-        r, check = t["result"], state(t["result"])
-        check = "passed" if check == "waiting" and t["config"] in before else check
-        keep = ("decided", "neutral", "transform", "scale", "gated", "sharpe", "t", "net_model", "net_best", "net_halflife", "halflife",
-                "turnover", "ic", "size", "coverage", "names_a_day", "after_styles", "clipped", "top10_names", "net_1000")  # fmt: skip
-        alphas.append({k: t[k] for k in ("id", "name", "at", "author", "created", "thesis", "like")}
-                      | {"lab": {k: r.get(k) for k in keep}, "check": check, "words": said.get("alphas", {}).get(t["name"]),
-                         "error": failed.get(t["id"])})  # fmt: skip
-    _write(to / "list.json", json.dumps({
-        "built": datetime.now().isoformat(timespec="seconds"), "tested": tested, "good": len(good), "bar": NET, "luck": st.luck()["bar"], "alike": ALIKE, "alphas": alphas,
-        "out": [{"id": t["id"], "name": t["name"], "at": t["at"], "net": t["result"]["net_model"], "why": t["why"]} for t in out]}))  # fmt: skip
+    if failed:
+        alphas = listed()
     return {"chosen": len(chosen), "new": len(new) - len(failed), "failed": failed, "no_words": [a["name"] for a in alphas if not a["words"]]}
 
 
