@@ -1,5 +1,5 @@
-"""Memory of the PC and of a process, and hard limits on one process or on all workers
-together (Windows API, no psutil)."""
+"""Memory of the PC and of a process, hard limits on one process or on all workers together, and
+the priority of this process (Windows API, no psutil)."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ _k32.CloseHandle.argtypes = (w.HANDLE,)
 _k32.K32GetProcessMemoryInfo.argtypes = (w.HANDLE, ctypes.c_void_p, w.DWORD)
 _k32.SetInformationJobObject.argtypes = (w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD)
 _k32.AssignProcessToJobObject.argtypes = (w.HANDLE, w.HANDLE)
+_k32.SetPriorityClass.argtypes = (w.HANDLE, w.DWORD)
 
 
 class _Status(ctypes.Structure):
@@ -97,6 +98,12 @@ def _set(job: int, limits: _Limits) -> None:
 
 def _assign(job: int, process: int) -> None:
     if not _k32.AssignProcessToJobObject(job, process):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+
+def give_way() -> None:
+    """Run this process below the normal priority: others get the processor first."""
+    if not _k32.SetPriorityClass(_k32.GetCurrentProcess(), 0x4000):  # BELOW_NORMAL_PRIORITY_CLASS
         raise ctypes.WinError(ctypes.get_last_error())
 
 

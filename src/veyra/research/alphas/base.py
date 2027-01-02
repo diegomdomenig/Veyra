@@ -34,6 +34,7 @@ import functools
 import gc
 import hashlib
 import mmap
+import os
 import re
 import sys
 from collections import OrderedDict
@@ -409,6 +410,9 @@ class Ctx:
         This is the only way of an idea to a table that says when its rows were known. The rules per table, with the reasons, are in ``veyra.research.timing``."""
         from veyra.research import timing
 
+        for x in [path] if isinstance(path, (str, os.PathLike)) else path:
+            if ".." in str(x).replace("\\", "/").split("/"):
+                raise ValueError(f"{x}: a path for ctx.events starts at data/ and has no '..' in it")
         return timing.events(self.p, self.decides, path, columns, where)
 
     def by_now(self, x: np.ndarray) -> np.ndarray:
