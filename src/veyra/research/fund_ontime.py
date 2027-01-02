@@ -129,10 +129,41 @@ def on_time(lf: pl.LazyFrame, at: str, times=None) -> pl.LazyFrame:
 # --------------------------------------------------------------------------- arrays
 
 
+def _dated(lf: pl.LazyFrame, at: str) -> pl.DataFrame:
+    """Rows with ``avail`` as the decision of ``at`` has it, and the table's own as ``_was``."""
+    lf = on_time(lf, at).with_columns(pl.col("avail").alias("_was"), pl.col("_day").alias("avail"))
+    return lf.drop("_day").collect()
+
+
 def rows(items, at: str) -> pl.DataFrame:
     """``fundamentals.parquet`` of ``items`` with ``avail`` as the decision of ``at`` has it."""
     lf = pl.scan_parquet(config.DATA_DIR / timing.FUND).filter(pl.col("item").is_in(list(items)))
-    return on_time(lf, at).with_columns(pl.col("_day").alias("avail")).drop("_day").collect()
+    return _dated(lf, at)
+
+
+def _bounded(who: list, *frames) -> tuple[list, list]:
+    """``who`` (``sec.ciks.for_ids``) and ``frames`` with a number for each (CIK, first, last day) in
+    place of the CIK. The days say which reports of a company are a stock's, where it changed from
+    one company to another, and they are meant for the table's own ``avail`` (``_was``): by the new
+    one Praxair's last report would be Linde's first."""
+    from veyra.sec.fundamentals import _cik_lists
+
+    lists = _cik_lists(who)
+    spans = sorted({b for bs in lists for b in bs}, key=lambda b: (b[0], str(b[1]), str(b[2])))
+    number = {b: f"{k:010d}" for k, b in enumerate(spans, 1)}  # (in the order of the CIKs)
+    of = pl.DataFrame(
+        [(k, lo, hi, number[k, lo, hi]) for k, lo, hi in spans], orient="row",
+        schema={"cik": pl.String, "_lo": pl.Date, "_hi": pl.Date, "_n": pl.String},
+    )  # fmt: skip
+    was = pl.col("_was")
+    out = []
+    for x in frames:
+        if x is not None:
+            x = x.join(of, on="cik", maintain_order="left").filter(
+                (was >= pl.col("_lo")).fill_null(True) & (was <= pl.col("_hi")).fill_null(True)
+            ).with_columns(pl.col("_n").alias("cik")).drop("_n", "_lo", "_hi", "_was")  # fmt: skip
+        out.append(x)
+    return [[(number[b], None, None) for b in bs] for bs in lists], out
 
 
 def _amendments(at: str) -> pl.DataFrame | None:
@@ -143,7 +174,7 @@ def _amendments(at: str) -> pl.DataFrame | None:
         return None
     x = U.share_amendments()
     lf = x.lazy().with_columns((pl.col("avail") - timedelta(days=1)).alias("filed"))
-    return on_time(lf, at).with_columns(pl.col("_day").alias("avail")).select(x.columns).collect()
+    return _dated(lf, at).select(*x.columns, "_was")
 
 
 def _before_the_open(p):
@@ -175,7 +206,8 @@ def market_cap(p, at: str) -> np.ndarray:
         if at == "open":
             cf = _class_counts(cf)
         classes = fsds.class_market_cap(q, cf, ciks=who, with_since=True)
-    got = U._settled(q, rows(U.SHARE_ITEMS, at), who, classes, _amendments(at))
+    mine, (counts, amended) = _bounded(who, rows(U.SHARE_ITEMS, at), _amendments(at))
+    got = U._settled(q, counts, mine, classes, amended)
     dv = caps.mean_dv(np.asarray(q.dv, np.float64))
     mc = np.full(p.ret.shape, np.nan)
     for x in (got.classes, got.reported, got.carried):
@@ -220,7 +252,8 @@ def load(p, item: str, at: str) -> np.ndarray:
         if item == "mcap":
             a = market_cap(p, at)
         else:
-            a = asof(rows([item], at), item, p.dates, ciks.for_ids(p.ids))[0]
+            who, (x,) = _bounded(ciks.for_ids(p.ids), rows([item], at))
+            a = asof(x, item, p.dates, who)[0]
         d.mkdir(parents=True, exist_ok=True)
         tmp = d / f"{item}.{os.getpid()}.tmp.npy"
         np.save(tmp, a.astype(np.float32))
