@@ -195,6 +195,107 @@ def among_themselves(p, ctx):
 - **NaN for the others and `gated=True`**: only event stocks are held, ranked against each other, so their scores must differ. It answers another question: which of the events are better?
 - NaN without `gated=True` and one value for all events leaves nothing to compare. The lab refuses it: "the P&L never moves".
 
+### Factor models: `factors`
+
+A factor model splits a return into what moved many stocks together (the market, an industry, small stocks, cheap stocks ...) and the stock's own part. `from veyra.research import factors` gives the exposures, one regression across all stocks per day, statistical factors, and what is left. The models that have a name are examples: a list of your own, with exposures of your own, is one line as well, and every method works the same on it.
+
+```python
+"""Own move undone: a stock that moved without its factors comes back.
+
+Story: a large order moves one stock and not the others like it. Nothing was learned about the
+    company, so the price returns when the order is done.
+Data: daily returns, the last price before the decision, exposures of a factor model
+Sign: positive (high score = buy)
+Horizon: days
+"""
+
+import numpy as np
+
+from veyra.research import factors, ops
+from veyra.research.alphas import alpha
+
+
+@alpha("lab_own_move", "PX", "-", "5-day move without the factors, in units of its risk", at="both")
+def own_move(p, ctx):
+    spread = ops.delay(ops.ts_mean(np.log(p.high / p.low), 21), 1)  # an exposure of my own
+    m = factors.model(ctx, ["beta", "size", "mom"], own={"range": spread}, industry="sic2")
+    return -m.residual(5) / m.specific_risk()  # both are for the decision of their row: no shift
+
+
+@alpha("lab_own_move__ou", "PX", "-", "distance of the summed residual from its mean", at="both")
+def distance(p, ctx):
+    s, halflife = factors.pca(ctx, k=15).s_score(60)
+    return np.where(halflife < 30, -s, 0.0)
+```
+
+**Three ways to a model**
+
+| | |
+|---|---|
+| `factors.model(ctx, exposures, own=, industry=, weights=)` | You give the exposures, a regression across stocks gives each day's factor returns. `exposures`: a list of names from `factors.EXPOSURES` (each with a line that says what it is), or the name of a set in `factors.SETS` (`market`, `industry`, `core`, `quality5`, `barra`). `own={"name": array}` adds yours, raw: outliers are brought in, they are standardised over the universe, ended at 3 deviations, and 0 where missing. On a day on which fewer than one in 20 stocks have a value the exposure is 0 for all: to mark a few stocks give the others 0. `industry`: `"none"`, `"sector"` (15), `"sic2"` (about 65), `"sic3"` (about 200), or an array of your own codes. `weights`: `"sqrtcap"` or `"equal"` |
+| `factors.pca(ctx, k, window, every)` | The factors are the `k` largest principal components of the last `window` sessions' returns, found again every `every` sessions. Later days are explained with the loadings known before |
+| `factors.timeseries(ctx, day, now, window)` | The factor returns are series you have (ETFs: `factors.etf_returns(ctx, ["SPY", "XLK"])` gives `day` and `now`), the exposures are each stock's rolling betas to them |
+
+`factors.betas(ctx, series, window)` gives these betas alone, to use as exposures: to a commodity ETF, to the change of a yield. `day=` and `now=` of `model` and `pca` explain another daily series than the return: overnight returns, the log of volume, the residuals of another model.
+
+**What a model `m` gives**
+
+| | |
+|---|---|
+| `m.residual(k, skip=0)` | sum of the stock's own returns over the last `k` sessions, today's part up to the decision included; `skip=21` leaves out the last month |
+| `m.resid_now`, `m.returns_now` | today up to the decision: the own part of each stock, and what the factors did |
+| `m.s_score(window)` | the running sum of residuals as a process that returns to its mean: (distance from the mean in deviations, half-life in sessions). `factors.s_score(day, now, window)` does it for any spread of yours |
+| `m.specific_risk(halflife)`, `m.covariance(halflife)` | daily volatility of the own part; covariance of the factor returns |
+| `m.predict(g)` | exposures times expected factor returns `g`. With `g = ops.delay(ops.ts_mean(m.day_returns, 126), 1)` it is factor momentum |
+| `m.fit(x).resid` | any score or ratio without the factors |
+| `m.day_resid`, `m.day_returns`, `m.day_industry`, `m.day_r2` | the whole session *t*: residuals, factor returns (columns as in `m.names`, the market first), industries' returns, share explained |
+| `factors.exposure(ctx, name)`, `factors.industry(ctx, level)` | the exposures and codes themselves. The change of an exposure: `x - ops.delay(x, 63)` |
+
+- **Time.** Exposures and everything without `day_` in its name are for the decision of row *t*, in both kinds: no shift. They use whole days through *t*-1. Names with `day_` need `ops.delay(x, 1)`. An exposure of your own must be known at the decision, too: the usual rules.
+- Before 09:25 only some stocks have traded. They say what the factors did; a stock without a trade has 0 for today's part.
+- Exposures from filings count by the close of *t*-1. For an idea about a report itself take `ctx.fund` or `figures`.
+- The named sets, the named exposures and `factors.pca(ctx)` as they stand are on the disk: no waiting. Any other model takes 3 to 5 seconds (`pca` 7) and 0.2 to 0.4 GB: when several alphas of a file use it, keep it with `ctx.get("model", lambda: factors.model(...))`, without `at` in mind: each auction has its own.
+- Residuals also exist for stocks outside the universe on that day, so a stock that joins has a past. Models start with the panel's second year (2009).
+
+### Company figures: `figures`
+
+`ctx.fund(item)` gives the latest value of 27 items. `from veyra.research import figures` reads 107 items, those of `fundamentals_ext` too, by the same rule, acceptance before the decision, and goes back in time:
+
+```python
+"""Paid in advance: customers who pay before they are served are revenue to come.
+
+Story: deferred revenue grows before revenue does, and few look at the balance sheet for it.
+Data: deferred revenue and revenue of the 10-K and 10-Q, now and a year ago
+Sign: positive
+Horizon: weeks
+"""
+
+import numpy as np
+
+from veyra.research import figures
+from veyra.research.alphas import alpha
+
+
+@alpha("lab_paid_ahead", "FU", "-", "growth of deferred revenue over sales, fading with age", at="both")
+def paid_ahead(p, ctx):
+    now = figures.figure(ctx, "deferred_rev_cur")
+    year = figures.figure(ctx, "deferred_rev_cur", ago=4)
+    sales = figures.figure(ctx, "revenue_ttm", ago=4)
+    fresh = 0.5 ** (figures.age(ctx, "deferred_rev_cur") / 42)
+    return np.where(sales > 0, (now - year) / sales, np.nan) * fresh
+```
+
+| | |
+|---|---|
+| `figures.figure(ctx, item, ago=0)` | value of the latest period known at the decision, or of the one `ago` quarters before it, as first reported. NaN when that quarter is missing. `figures.items()` lists the names: `_ttm` four quarters, `_q` one quarter, the rest balances |
+| `figures.age(ctx, item)` | sessions since the latest period became known, 0 on the first decision that knows it |
+| `figures.spread(ctx, item, n=8, change=False)` | standard deviation over the last `n` quarters, or of the changes from the year before |
+| `figures.period(ctx, item)` | last day of the latest period, in days since 1970 |
+
+- Many companies report some items only once a year or not at all: look at how many stocks have a value before you compare. Values are as filed: a shell before a merger has assets of 10 dollars, and a ratio over them is a million. Rank ratios or bound them (`factors.standardize(ctx, x)` does). Values are in dollars. Earnings per share are as reported (`eps_q`, `eps_ttm`): to compare quarters take `eps_adj_q`, which is on one share basis, and only its ratios and signs mean something.
+- Reports in this form begin in 2009 to 2011, smaller companies last: a value four quarters back is rare before 2011.
+- The market cap is no figure of a report: `ctx.mcap_now`.
+
 ### What there is to use
 
 - `p.ret`, `p.close`, `p.open`, `p.high`, `p.low`, `p.vwap`, `p.volume`, `p.trades`, `p.dv` (dollar volume). Prices are as traded and not adjusted for splits: across sessions use returns or `p.logp`.
@@ -239,7 +340,7 @@ The lab tests this in two ways when the t of the gross P&L is 2 or more in eithe
 
 Write files, use the network, start programs or change settings. For random numbers use `np.random.default_rng(a fixed number)`; `np.random.Generator` is fine as a type. `@njit` works, `@njit(cache=True)` is refused: leave the `cache` out. Evaluation modules and stored results are closed: the lab evaluates, on 2012-2023 only. A file that tries is refused with the line and the reason.
 
-**Imports**: numpy, polars, numba, scipy (not `scipy.io`), of veyra `config`, `research.alphas`, `research.ops`, `research.fund`, `research.relations`, `research.timing`, `macro.asof` and `qa.nyse_calendar`, and of the standard library `__future__`, `bisect`, `calendar`, `collections`, `dataclasses`, `datetime`, `enum`, `functools`, `itertools`, `math`, `operator`, `re`, `statistics`, `typing` and `warnings`. For paths `config.DATA_DIR / "clean/..."` is enough: no `os`, no `pathlib`.
+**Imports**: numpy, polars, numba, scipy (not `scipy.io`), of veyra `config`, `research.alphas`, `research.ops`, `research.factors`, `research.figures`, `research.fund`, `research.relations`, `research.timing`, `macro.asof` and `qa.nyse_calendar`, and of the standard library `__future__`, `bisect`, `calendar`, `collections`, `dataclasses`, `datetime`, `enum`, `functools`, `itertools`, `math`, `operator`, `re`, `statistics`, `typing` and `warnings`. For paths `config.DATA_DIR / "clean/..."` is enough: no `os`, no `pathlib`.
 
 **What you get is read-only**: `p` with its arrays and its lists `p.ids` and `p.cik`, arrays from `ctx`, and what the library's helpers keep. A change in place stops with an error, by whatever way (`list.sort(p.ids)` too). Work on a copy: `x.copy()`, `sorted(p.ids)`, `list(p.ids)`.
 

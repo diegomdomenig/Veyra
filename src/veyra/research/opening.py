@@ -323,15 +323,20 @@ def etf_series(
         .filter(sel & (pl.col("date") <= _span(p)[1]))
         .select("security_id", pl.col("date").alias("session_date"), "ret", "open",
                 pl.col("close_clean").alias("close"), "split_factor", "dividend")
-        .sort("security_id", "session_date")
-        .with_columns(pl.col("close").shift(1).over("security_id").alias("_pc"))
         .collect()
     )  # fmt: skip
     pre = PM.scan().filter(sel & pl.col("session_date").is_between(*_span(p)))
     pre = pre.select("security_id", "session_date", *RAW).collect()
     worth = pl.col("last_0925").cast(pl.Float64) * pl.col("split_factor") + pl.col("dividend")
+    at = ["security_id", "session_date"]
+    # before the open nobody knows whether there will be a bar of the day: its price of 09:25 counts
+    alone = pre.join(daily, on=at, how="anti").select(
+        *at, pl.lit(1.0).alias("split_factor"), pl.lit(0.0).alias("dividend"))  # fmt: skip
     df = (
-        daily.join(pre, on=["security_id", "session_date"], how="left")
+        pl.concat([daily, alone], how="diagonal_relaxed")
+        .sort(at)
+        .with_columns(pl.col("close").forward_fill().shift(1).over("security_id").alias("_pc"))
+        .join(pre, on=at, how="left")
         .with_columns((worth / pl.col("_pc") - 1).alias("r_0925"))
         .join(snapshot._session_frame(p.dates), on="session_date")
     )

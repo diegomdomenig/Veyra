@@ -355,3 +355,21 @@ def test_what_is_known_at_the_decision_comes_from_the_day_before(setup):
     for name in ("vol63", "beta"):
         with pytest.raises(KeyError, match="ordinary"):
             getattr(t, name)
+
+
+def test_a_fund_has_its_price_of_0925_before_it_has_a_bar_of_the_day(monkeypatch):
+    from veyra.clean import prices as bars
+
+    p = _small([10, 11, 12], [10, 10.5, 11.5])
+    days = [d.item() for d in p.dates.astype("datetime64[D]")]
+    daily = pl.DataFrame({
+        "security_id": "F", "date": days[:2], "ret": [0.0, 0.1], "open": [20.0, 21.0],
+        "close_clean": [20.0, 11.0], "split_factor": [1.0, 2.0], "dividend": [0.0, 0.0],
+    })  # fmt: skip
+    early = pl.DataFrame({"security_id": "F", "session_date": days[1:], "last_0925": [10.5, 11.55]})
+    early = early.with_columns(pl.lit(1.0).alias(c) for c in opening.RAW if c != "last_0925")
+    monkeypatch.setattr(bars, "scan_research", lambda: daily.lazy())
+    monkeypatch.setattr(opening.PM, "scan", lambda: early.lazy())
+    got = opening.etf_series(p, {"FUND": "F"})["FUND"]
+    np.testing.assert_allclose(got["r_0925"], [np.nan, 0.05, 0.05], rtol=1e-12)
+    assert np.isnan(got["ret"][2]) and got["ret"][1] == 0.1
