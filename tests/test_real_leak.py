@@ -123,6 +123,34 @@ def test_ranks_within_the_day_are_no_leak(data):
     assert _check(data, f) == []
 
 
+@pytest.mark.parametrize("order", ["C", "F"])
+def test_a_world_keeps_the_order_of_the_numbers_in_memory(data, order):
+    """A mean over a row of single precision rounds by the order in which its numbers are added."""
+    _, p, ctx = data
+    w = L.World(p, ctx(), 220, True)
+    for n in (T, 5000):  # (small arrays are copied, large ones go through a file)
+        x = np.asarray(np.ones((T, n), np.float32), order=order)
+        y = w.rows(x, "x")
+        assert y.flags[f"{order}_CONTIGUOUS"] and np.array_equal(y[:221], x[:221])
+    w.close()
+
+
+def test_rounding_of_single_precision_is_no_leak_and_a_small_leak_is():
+    """0.557536 against 0.557542 in one score of 7 million (auditor C); a millionth of tomorrow's
+    return on top of an industry code changes the order and counts."""
+    rng = np.random.default_rng(0)
+    full = rng.normal(0, 1, (50, 2000)).astype(np.float32)
+    cells = np.ones(full.shape, bool)
+    near = full * (1 + rng.normal(0, 1e-5, full.shape).astype(np.float32))
+    assert L.compare(full, near, cells) is None
+    codes = np.repeat(np.arange(100.0), 20)[None] + 1e-6 * rng.normal(0, 1, full.shape)
+    other = np.repeat(np.arange(100.0), 20)[None] + 1e-6 * rng.normal(0, 1, full.shape)
+    assert L.compare(codes, other, cells) is not None
+    moved = full.copy()
+    moved[30, 7] += 0.001  # a thousandth of the row's spread in one score
+    assert L.compare(full, moved, cells).cells == 1
+
+
 # ---- seeded faults
 
 
@@ -806,7 +834,7 @@ def test_a_declared_dividend_is_known_before_its_ex_day(data):
     raw.parent.mkdir(parents=True, exist_ok=True)
     pl.DataFrame({
         "ticker": ["A", "B", "C"], "ex_dividend_date": [ex.isoformat()] * 3,
-        "declaration_date": [day.isoformat(), (day + timedelta(days=1)).isoformat(), None],
+        "declaration_date": [(day - timedelta(days=1)).isoformat(), day.isoformat(), None],
     }).write_parquet(raw)  # fmt: skip
     bars = pl.DataFrame({
         "date": [day, day, ex, ex, ex], "security_id": ["S1", "S2", "S1", "S2", "S3"],
@@ -819,7 +847,7 @@ def test_a_declared_dividend_is_known_before_its_ex_day(data):
         raw.unlink()
     assert got.filter(pl.col("date") == day).height == 2
     later = got.filter(pl.col("date") > day)
-    assert later.rows() == [(ex, "S1", "A", None, 0.5)]  # not B (declared later), not C (unknown)
+    assert later.rows() == [(ex, "S1", "A", None, 0.5)]  # not B (declared today, no hour), not C (unknown)
 
 
 def test_identity_tables_do_not_tell_how_long_a_stock_lives(data):

@@ -431,11 +431,6 @@ def text(t: dict) -> str:
         out.append(f"  after a regression on the {others} not of this file: " + (
             f"Sharpe {_f(r['rest_sharpe'])} (t {_f(r['rest_t'], '.1f')}, R2 {_f(r['rest_r2'], '.0%')})"
             if r["rest_r2"] < NOTHING_LEFT else "nothing of its own is left (R2 over 99%)"))  # fmt: skip
-    if by_hand := r.get("by_hand"):
-        names = ", ".join(x.split("/")[-1] if "*" not in x else x for x in by_hand[:3])
-        out.append(f"Timing       {names}: read by hand. At {r['decided']} `known` is often a day too early, "
-                   "and the check on real data sees that only when something came out late on one of "
-                   "the days it cuts: take ctx.events")  # fmt: skip
     out.append(f"Look-ahead   synthetic data: {look['synthetic'][:300]}")
     out.append(f"             real data: {look['real'][:300]}")
     out += [f"             {look[k][:300]}" for k in ("note", "stopped") if look.get(k)]

@@ -402,13 +402,13 @@ def test_a_wrong_shift_in_a_table_is_found(lab, name, how, more, get):
 
 def test_a_changed_table_makes_a_new_test(lab):
     file = lab.root / "clean/extra.parquet"
-    pl.DataFrame({"known": [date(2012, 5, 1)], "x": [1.0]}).write_parquet(file)
+    pl.DataFrame({"date": [date(2012, 5, 1)], "x": [1.0]}).write_parquet(file)
     code = idea("lab_extra", "x = pl.read_parquet(config.DATA_DIR / 'clean/extra.parquet')['x'][0]\n"
                 "return ops.delay(ctx.lr, 4) * x").replace(
                 "LAG = 1", "import polars as pl\nfrom veyra import config")  # fmt: skip
     first, again = (lab.ask(code)["tests"][0]["id"] for _ in range(2))
     assert first == again
-    pl.DataFrame({"known": [date(2012, 5, 1)], "x": [-1.0]}).write_parquet(file)
+    pl.DataFrame({"date": [date(2012, 5, 1)], "x": [-1.0]}).write_parquet(file)
     ideas = lab.store.count()["ideas"]
     new = lab.ask(code)["tests"][0]
     assert new["id"] != first and lab.store.count()["ideas"] == ideas
@@ -420,7 +420,7 @@ def test_a_changed_table_makes_a_new_test(lab):
 def test_a_table_replaced_during_the_check_gives_no_verdict(lab):
     """The check compares scores computed at different times: the idea is tested anew."""
     file = lab.root / "clean" / "moving.parquet"
-    table = pl.DataFrame({"known": [date(2012, 1, 3)], "x": [1.0]})
+    table = pl.DataFrame({"date": [date(2012, 1, 3)], "x": [1.0]})
     table.write_parquet(file)
     code = idea("lab_moving", "t = pl.read_parquet(config.DATA_DIR / 'clean/moving.parquet')\n"
                 "return -ops.delay(ctx.lr, 1) * t['x'][0]").replace(
@@ -653,18 +653,17 @@ return x"""
     for t in both(lab.ask(idea("lab_articles", body, "both"), leak=True)):
         assert t["status"] == "ok", t["error"]
         assert "found" not in t["result"]["lookahead"]["real"], t["result"]["lookahead"]
-        assert t["result"]["by_hand"] == [] and "Timing" not in answer.text(t)
-    # the same table by hand: the answer says so at the open, whatever the check had to compare
+    # the same table opened by the idea itself is refused, with the call to make instead
     hand = """import polars as pl
 from veyra import config
 e = pl.read_parquet(config.DATA_DIR / "clean/benzinga/news_tickers.parquet")
 x = np.zeros(p.ret.shape, np.float32)
 x[np.searchsorted(p.dates, e["known"].to_numpy()), [p.ids.index(s) for s in e["security_id"]]] = 1
 return x"""
-    c, o = both(lab.ask(idea("lab_articles_hand", hand, "both")))
-    assert c["status"] == o["status"] == "ok", (c["error"], o["error"])
-    assert c["result"]["by_hand"] == [] and "Timing" not in answer.text(c)
-    assert "Timing       news_tickers.parquet: read by hand. At 09:25" in answer.text(o)
+    job = lab.ask(idea("lab_articles_hand", hand, "both"))
+    assert job["state"] == "failed" and len(job["tests"]) == 2
+    for t in job["tests"]:
+        assert 'Take ctx.events("clean/benzinga/news_tickers.parquet", [' in t["error"]
 
 
 # --------------------------------------------------------------------------- the holdout run
@@ -1324,6 +1323,43 @@ def world_of_files(root: Path) -> Path:
         days = [date(2023, 12, 30), date(2024, 1, 3)]
         pl.DataFrame({"date": days, "x": [1, 2]}).write_parquet(root / f"{f}.parquet")
     return root
+
+
+def test_tables_of_events_only_with_ctx_events(tmp_path, monkeypatch):
+    """A table whose rows say when they were known, whatever way it is named; lists of names, bars,
+    features by session and tables without a date stay open."""
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    day = [date(2020, 1, 2)]
+    tables = {
+        "clean/sec/events": dict(known=day, item=["x"]), "clean/sec/filings": dict(filed=day, form=["4"]),
+        "clean/finra/short_volume/2020": dict(date=day, known=day), "clean/alt/new": dict(avail=day, v=[1]),
+        "universe/top2000": dict(formation_date=day), "clean/price_events": dict(date=day, ret=[0.1]),
+        "raw/dividends": dict(declaration_date=["2020-01-02"], ex_dividend_date=["2020-01-09"]),
+        "research/news_jev/a": dict(published=[datetime(2020, 1, 2)], score=[1]),
+        "clean/bars/2020/part-0": dict(date=day, close=[1.0]), "clean/security_master": dict(ticker=["A"]),
+        "clean/intraday/trades/parts/2020/a": dict(session_date=day, known=day, volume=[1]),
+        "clean/macro/releases": dict(known=day, date=day), "clean/sec/stakes_persons": dict(accn=["0-20-1"]),
+    }  # fmt: skip
+    for rel, cols in tables.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        pl.DataFrame(cols).write_parquet(tmp_path / f"{rel}.parquet")
+
+    def run(what):
+        code = idea("lab_x", f"return {what}").replace(
+            "LAG = 1", "import polars as pl\nfrom veyra import config\nD = config.DATA_DIR")  # fmt: skip
+        with guard.private(code) as (a,), guard.fence():
+            return a.fn(None, None)
+
+    names = list(tables)
+    for rel in names[:8]:
+        for what in (f"pl.scan_parquet(D / '{rel}.parquet').collect()", f"pl.read_parquet(D / '{rel}.parquet')",
+                     f"pl.scan_parquet([D / '{rel}.parquet'])"):  # fmt: skip
+            with pytest.raises(PermissionError, match=re.escape(f'Take ctx.events("{rel}.parquet", [')):
+                run(what)
+    with pytest.raises(PermissionError, match="ctx.events"):
+        run("pl.scan_parquet(D / 'clean/finra/short_volume/*.parquet')")
+    for rel in names[8:]:
+        assert run(f"pl.read_parquet(D / '{rel}.parquet')").height == 1
 
 
 def test_what_an_idea_may_read(tmp_path, monkeypatch):

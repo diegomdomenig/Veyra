@@ -10,7 +10,7 @@ Many agents send alpha ideas to one service on this PC; it tests them within sec
 | Opening auction | `research/opening.py` | Returns from open to open, the market at 09:25, and the engine for alphas that trade in the opening auction |
 | What is known when | `research/timing.py`, `ctx.events` in `alphas/base.py` | Per table, from which decision on a row may be used in each kind; `timing.clock` has the two times |
 | Fundamentals on time | `research/fund_ontime.py` | What `ctx.fund` gives an idea: a report counts from the first decision after EDGAR accepted it. Files of their own; the library's arrays stay as they were |
-| Real-data look-ahead check | `research/real_leak.py` | Cuts the real inputs at a date, at the time of the decision, and compares the scores before it; needed because the check on synthetic data cannot test most alphas on filings, news or events |
+| Real-data look-ahead check | `research/real_leak.py` | Cuts the real inputs at a date, at the time of the decision, and compares the scores before it; needed because the check on synthetic data cannot test most alphas on filings, news or events. Of an alpha that reads tables of events it also leaves out those of every third session (`_late_rows`), which shows a use of `known` or a date of publication a day early on whatever day it happens |
 | Shared input tables | `research/shared_inputs.py` | What `ctx.get` computes from slow sources is stored once and memory-mapped read-only by every process |
 | Service | `lab/` | Queue, workers, supervision, knowledge base, command line |
 | Holdout run | `lab/holdout.py` | Chosen tests on 2024-2026, outside the service |

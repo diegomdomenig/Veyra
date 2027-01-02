@@ -22,11 +22,16 @@ has the time a row came out, in one of three ways:
 - neither: nobody can prove it was out at 09:25, so it counts one session later. So does a table
   that is not in the list.
 
+Columns that a row gets later than the rest of it (``Table.late``: the value of a patent, a week after
+its grant) count from the session after their own date. What EDGAR's data sets date
+:data:`EDGAR_CLOSED` came out the next business day.
+
 A row whose ``known`` is a weekend or holiday was out before the next session's 09:25.
 
 Two readers share these rules, so that they cannot drift apart: :func:`events` (``ctx.events``)
 gives an idea the rows with the session that may use them, and ``real_leak`` cuts its worlds with
-:func:`usable` (09:25) and :func:`between` (15:30 to 15:45).
+:func:`usable` (09:25) and :func:`between` (15:30 to 15:45) and leaves rows out with :func:`without`.
+An idea of the lab has no other way to a table with a rule (``lab.guard``).
 
 **Arrays that are there already.** ``ctx.fund``, ``ctx.news_count`` and ``ctx.macro`` give each kind
 what it knows (the end of this file). What the library's helpers return has on row t:
@@ -71,7 +76,7 @@ from __future__ import annotations
 import fnmatch
 import os
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -95,6 +100,9 @@ PHILADELPHIA_FROM = date(2016, 1, 1)
 # volatility indexes
 EVENING_SERIES = (r"^(DGS\d+(MO)?|DFII\d+|T10Y2Y|T10Y3M|T5YIE|T10YIE|T5YIFR"
                   r"|(VIX|VXV|VXN|RVX|OVX|GVZ|EVZ)CLS)$")  # fmt: skip
+# The first Juneteenth: EDGAR was closed and New York traded. The SEC's data sets (``fsds``) still date
+# a filing of the evening before by it, EDGAR's index by the Monday after
+EDGAR_CLOSED = date(2021, 6, 18)
 FILINGS = "clean/sec/filings.parquet"
 FUND = "clean/sec/fundamentals.parquet"
 
@@ -105,8 +113,9 @@ class Table:
     decision. ``stamp``: the time the row came out (UTC; ``ny``: New York, without a zone).
     ``lookup``: (column, table, column there): the stamp is that table's. ``filed``: the day EDGAR
     gives a filing (bounds a stamp from below). ``posted``: days by whose end the row was out.
-    ``evening``: always out before the day ``known``. ``rule``: one of the special cases below.
-    ``why`` is the reason, in a line."""
+    ``evening``: always out before the day ``known``, or from the ``known`` ``evening_from`` on.
+    ``late``: (columns, date): they got their value by the end of that date, later than the row
+    came out. ``rule``: one of the special cases below. ``why`` is the reason, in a line."""
 
     known: str = "known"
     stamp: str = ""
@@ -114,6 +123,8 @@ class Table:
     filed: str = ""
     posted: tuple[str, ...] = ()
     evening: bool = False
+    evening_from: date | None = None
+    late: tuple[tuple[tuple[str, ...], str], ...] = ()
     ny: bool = False
     rule: str = ""
     why: str = ""
@@ -128,19 +139,20 @@ _ACCEPTED = Table(stamp="accepted", filed="filed", posted=("filed",),
                   why="EDGAR's acceptance; without one it counts from the day after filing")  # fmt: skip
 _FILED = Table("filed", lookup=("accn", FILINGS, "accn"), rule="filed",
                why="the filing's acceptance, by accn; without one the day after filing")  # fmt: skip
+_XI = ((("xi_nominal", "xi_real"), "xi_known"),)  # a patent's value: the returns of the days after it
 _NEXT_DAY = "counts from the session after this date, and is out by the end of it"
 # First match wins; patterns are relative to the data root.
 TABLES: list[tuple[str, Table]] = [
     # prices: whole days are known after the day, an alpha reads the panel for today
     ("clean/bars/*/*.parquet", Table("date", rule="day", why="a whole session")),
     ("clean/intraday/*", Table("session_date", rule="day", why="a whole session")),
-    ("clean/price_events.parquet", Table("date", rule="day", why="holds the close of its day")),
+    ("clean/price_events.parquet", Table("date", rule="after", why="holds the close of its day")),
     ("clean/delistings.parquet", Table("first_missing", why="a bar that did not come")),
     ("raw/dividends.parquet",
      Table("ex_dividend_date", rule="declared",
            why="the day after the declaration (no time of day); the ex-date at the latest")),
     ("universe/top*.parquet",
-     Table("formation_date", rule="formed", why="formed at the close, counts from the next day")),
+     Table("formation_date", rule="after", why="formed at the close, counts from the next day")),
     # SEC
     (FILINGS, Table("filed", stamp="accepted", rule="filed", why="EDGAR's acceptance")),
     ("clean/sec/facts.parquet", _FILED),
@@ -164,7 +176,8 @@ TABLES: list[tuple[str, Table]] = [
     ("clean/sec/ftd.parquet",
      Table(stamp="published", why="the file's time; else a date before known")),
     ("clean/sec/events_sp500.parquet",
-     Table(posted=("announced",), why="announced at 17:15 of the day before known")),
+     Table(posted=("announced",), late=((("trade_day", "trade_basis", "trade_volume_ratio"), "trade_day"),),
+           why="announced at 17:15 of the day before known")),
     ("clean/sec/events_ipos.parquet", Table("first_date", why="a first day of trading")),
     ("clean/sec/filings_13f.parquet", Table(posted=("filed",), why=_NEXT_DAY)),
     ("clean/sec/holdings_13f.parquet", Table(posted=("filed",), why=_NEXT_DAY)),
@@ -196,12 +209,15 @@ TABLES: list[tuple[str, Table]] = [
      Table(stamp="available_utc", why="end of the hourly batch")),
     # links between firms
     ("clean/links/edges_customer.parquet", _by_accn("", "the 10-K's acceptance, by accn")),
-    ("clean/links/tenk_words/*/*.parquet", _by_accn("", "the 10-K's acceptance, by accn")),
+    ("clean/links/tenk_words/*.parquet", _by_accn("", "the 10-K's acceptance, by accn")),
+    # (up to the first quarter of 2013 each has 5 to 21 reports that came after 09:25 of its day)
+    ("clean/links/edges_own13f.parquet",
+     Table(evening=True, evening_from=date(2013, 6, 1), why="from 13F reports of the days before")),
     ("clean/links/edges_*.parquet",
      Table(evening=True, why="made from what was known at the session before, or months ago")),
     ("clean/links/fic_industries.parquet",
      Table(evening=True, why="counts from July, its filings are due in April")),
-    ("clean/links/mcap_quarter_end.parquet", Table("period", why="a close")),
+    ("clean/links/mcap_quarter_end.parquet", Table("period", rule="after", why="holds the close of its day")),
     # macro
     ("clean/macro/cboe*.parquet", Table(posted=("date",), why="values of 16:15 of the day")),
     ("clean/macro/surveys.parquet", Table(posted=("released",), why="released at 10:00 or 11:00")),
@@ -219,7 +235,15 @@ TABLES: list[tuple[str, Table]] = [
      Table(evening=True, why="120 days after the quarter, out after two or three months")),
     # (approvals, CRLs, PMAs: that the company announced it at once is an assumption)
     ("clean/alt/trials/events.parquet", Table(posted=("event_date",), why=_NEXT_DAY)),
-    ("clean/alt/trials/studies.parquet", Table("first_post_date", why="a date without a time")),
+    ("clean/alt/trials/studies.parquet", Table("first_post_date", rule="after", why=_NEXT_DAY, late=((
+        ("status", "why_stopped", "start_date", "primary_completion_date", "primary_completion_type",
+         "completion_date", "enrollment", "enrollment_type", "collaborators", "collaborator_classes",
+         "has_results", "last_update_post_date", "last_update_submit_date", "status_verified_month"),
+        "last_update_post_date"),
+        (("results_first_post_date", "results_first_submit_date"), "results_first_post_date")))),
+    *((f"clean/alt/patents/{k}.parquet",
+       Table(evening=True, late=_XI, why="the Patent Office issues at 00:01 of the day itself"))
+      for k in ("patent_firms", "weekly")),
     ("clean/alt/patents/*.parquet",
      Table(evening=True, why="the Patent Office issues at 00:01 of the day itself")),
     ("clean/alt/gov/dod_contracts.parquet",
@@ -241,6 +265,8 @@ TABLES: list[tuple[str, Table]] = [
      Table("", stamp="ny", ny=True, why="time of publication")),
 ]  # fmt: skip
 
+# where ``events`` reads
+_TABLES_IN = re.compile(r"(clean|raw|universe|research/(r2_edgar|news_jev|llm|intraday/r2_earnings))/")
 _BY_OPEN = re.compile(r"_0925$|^split_factor$|^dividend$|^early_close$|^listing_exchange$|^year$")
 _BY_CLOSE = re.compile(
     r"0925|1530|1545|first30|^open|^r_on|official_open|^split|^dividend$|_e$|^r_cut$|^r_pre_cut$|^vs_"
@@ -378,7 +404,9 @@ def _morning_series() -> pl.Series:
 def _early(t: Table, schema, day: pl.Expr, stamp: str = "", ends: bool = False) -> pl.Expr:
     """Whether a row was out at 09:25 of ``day``, its day ``known``. ``stamp``: the column where a
     looked-up time stands. ``ends`` (macro): whether the value that replaces the row was."""
-    if t.evening or t.rule in ("day", "declared", "formed"):  # (``_known`` is a day later)
+    if t.evening_from:
+        return (pl.col(t.known) >= t.evening_from).fill_null(False)
+    if t.evening or t.rule in ("day", "declared", "after"):  # (``_known`` is a day later)
         return pl.lit(True)
     posted = (t.known,) if t.rule == "filed" else t.posted
     out = pl.lit(bool(posted) and all(c in schema for c in posted))
@@ -432,6 +460,14 @@ def _known(t: Table, schema, stamp: str = "", at: str = "close_1530") -> pl.Expr
 
 
 def _known_1530(t: Table, schema, stamp: str = "") -> pl.Expr:
+    out = _known_by_rule(t, schema, stamp)
+    if t.filed and t.filed in schema and t.rule != "filed":
+        out = pl.when(pl.col(t.filed) == EDGAR_CLOSED).then(
+            pl.max_horizontal(out, pl.lit(EDGAR_CLOSED + timedelta(days=1)))).otherwise(out)  # fmt: skip
+    return out
+
+
+def _known_by_rule(t: Table, schema, stamp: str) -> pl.Expr:
     col = stamp or t.stamp
     if t.rule == "filed":
         d = pl.col(t.known)
@@ -440,7 +476,7 @@ def _known_1530(t: Table, schema, stamp: str = "") -> pl.Expr:
             return late
         a = _new_york(col, schema[col])
         return pl.when(a.is_null()).then(late).otherwise(pl.max_horizontal(from_time(a, "close_1530"), d))
-    if t.rule in ("day", "formed"):
+    if t.rule in ("day", "after"):
         return pl.col(t.known).cast(pl.Date) + pl.duration(days=1)
     if t.rule == "declared":  # dates as text
         said, ex = (pl.col(c).str.to_date(strict=False)
@@ -457,6 +493,7 @@ def _needs(t: Table) -> tuple[str, ...]:
     out += {"earnings": ["known_best_source", "sec_accepted", "announced_at", "date"],
             "macro": ["series_id", "realtime_start", "date"], "views": ["date"],
             "declared": ["declaration_date"], "report": ["item", "filed", "cik"]}.get(t.rule, [])  # fmt: skip
+    out += [by for _, by in t.late]
     return tuple(dict.fromkeys(c for c in out if c))
 
 
@@ -613,57 +650,115 @@ def row_of(dates: np.ndarray, known, stamp=None, at: str = "close") -> np.ndarra
     return _first_row(dates, k, early, at)
 
 
-def events(p, at: str, path, columns: Sequence[str] = ()) -> pl.DataFrame:
+def files(rel: str) -> list[str]:
+    """The files that a pattern, a folder or a path relative to the data root stands for."""
+    root = Path(config.DATA_DIR)
+    if any(ch in rel for ch in "*?["):
+        found = root.glob(rel)
+    elif (root / rel).is_dir():
+        found = (root / rel).rglob("*.parquet")
+    else:
+        return [rel]
+    return sorted(g.relative_to(root).as_posix() for g in found if g.is_file()) or [rel]
+
+
+def rule_for(path, names: Sequence[str]) -> tuple[str, Table]:
+    """(path, rule) of a table, or of several files with the same rule (a list, a folder or a
+    pattern), whose columns are ``names``. An error where no row says when it was known."""
+    rels = [relative(x) for x in (path if isinstance(path, list | tuple) else [path])]
+    found = {g: table_of(g, names) for rel in rels for g in files(rel)}
+    rules = set(found.values())
+    if len(rules) > 1:
+        raise ValueError(f"{rels[0]}: these files have different rules of timing: read them one by one")
+    t = next(iter(rules))
+    if t is None or (t.known or t.stamp) not in names:
+        raise ValueError(f"{rels[0]} has no date of knowledge: join it to a table that has one")
+    return next(iter(found)), t
+
+
+def dated(lf: pl.LazyFrame, t: Table, at: str) -> pl.LazyFrame:
+    """A table with ``_first``, the first day (weekends included) whose decision ``at`` may use the
+    row. Columns of ``Table.late`` are empty where their date is missing."""
+    one, schema, stamp = pl.duration(days=1), lf.collect_schema(), ""
+    lf = lf.with_columns(pl.when(pl.col(by).is_not_null()).then(pl.col(c)).alias(c)
+                         for cols, by in t.late for c in cols if c in schema and c != by)  # fmt: skip
+    if t.rule == "report":  # (the day is the decision's own: out before its time)
+        from veyra.research import fund_ontime
+
+        return fund_ontime.on_time(lf, at).rename({"_day": "_first"})
+    if t.lookup and t.lookup[0] in schema:
+        col, table, key = t.lookup
+        src, stamp = table_of(table).stamp, "_stamp"
+        times = pl.scan_parquet(config.DATA_DIR / table).select(
+            pl.col(key).alias(col), pl.col(src).alias(stamp)).unique(col)  # fmt: skip
+        lf = lf.join(times, on=col, how="left", maintain_order="left")
+        schema = lf.collect_schema()
+    lf = lf.with_columns(_known(t, schema, stamp, at).alias("_first"))
+    if at == "open":
+        early = _early(t, schema, pl.col("_first"), stamp)
+        lf = lf.with_columns(pl.when(early).then("_first").otherwise(pl.col("_first") + one).alias("_first"))
+    return lf.drop(stamp) if stamp else lf
+
+
+def without(lf: pl.LazyFrame, rels: list[str], at: str,
+            late: Callable[[pl.Expr], pl.Expr]) -> pl.LazyFrame:  # fmt: skip
+    """A table (``rels``: its files) without the rows, and the values of ``Table.late``, for whose first day
+    ``late`` is true (``real_leak``). As it is when no row says when it was known."""
+    names = lf.collect_schema().names()
+    try:
+        _, t = rule_for(rels, names)
+    except ValueError:
+        return lf
+    if t.rule and not set(_needs(t)) - set(t.lookup[:1]) <= set(names):
+        return lf
+    out, day = dated(lf, t, at), pl.duration(days=1)
+    return out.filter(~late(pl.col("_first")).fill_null(False)).with_columns(
+        pl.when(~late(pl.col(by).cast(pl.Date) + day)).then(pl.col(c)).alias(c)
+        for cols, by in t.late for c in cols if c in names and by in names).select(names)  # fmt: skip
+
+
+def events(p, at: str, path, columns: Sequence[str] = (), where: pl.Expr | None = None) -> pl.DataFrame:
     """The rows of a table with the session from which on an alpha may use them: see
     ``Ctx.events``."""
-    rel = relative(path)
-    if rel.split("/")[0] not in ("clean", "raw", "universe"):
-        raise ValueError(f"{rel}: the tables are in clean/, raw/ and universe/")
-    lf = pl.scan_parquet(config.DATA_DIR / rel)
+    paths = list(path) if isinstance(path, list | tuple) else [path]
+    for rel in map(relative, paths):
+        if not _TABLES_IN.match(rel):
+            raise ValueError(f"{rel}: the tables are in clean/, raw/ and universe/")
+    lf = pl.scan_parquet([config.DATA_DIR / relative(x) for x in paths] if len(paths) > 1
+                         else config.DATA_DIR / relative(paths[0]))  # fmt: skip
     names = lf.collect_schema().names()
-    t = table_of(rel, names)
-    if t is None:
-        raise ValueError(f"{rel} has no date of knowledge: join it to a table that has one")
-    columns = list(dict.fromkeys(columns)) or names
-    if missing := [c for c in columns if c not in names]:
-        raise KeyError(f"{rel} has no column {missing[0]!r}; it has {', '.join(names)}")
+    rel, t = rule_for(paths, names)
+    slow = {c: by for cols, by in t.late for c in cols}
+    asked = where.meta.root_names() if where is not None else []
+    columns = list(dict.fromkeys(columns)) or [c for c in names if c not in slow]
+    for c in (*columns, *asked):
+        if c not in names:
+            raise KeyError(f"{rel} has no column {c!r}; it has {', '.join(names)}")
     ids = [c for c in ("security_id", "src_id", "dst_id") if c in names]
-    lf = lf.select(list(dict.fromkeys([*columns, *ids, *(c for c in _needs(t) if c in names)])))
     mine = pl.DataFrame({"_id": pl.Series(p.ids, dtype=pl.String),
                          "_n": np.arange(len(p.ids), dtype=np.int64)})  # fmt: skip
     for c in ids:
         lf = lf.filter(pl.col(c).is_in(mine["_id"].implode()))
-    schema, stamp = dict(lf.collect_schema()), ""
-    if t.lookup and t.lookup[0] in names:
-        col, table, key = t.lookup
-        src = table_of(table).stamp
-        times = pl.scan_parquet(config.DATA_DIR / table).select(
-            pl.col(key).alias(col), pl.col(src).alias("_stamp")).unique(col)  # fmt: skip
-        lf = lf.join(times, on=col, how="left", maintain_order="left")
-        schema, stamp = dict(lf.collect_schema()), "_stamp"
-    if t.rule == "report":  # (the day is the decision's own: out before its time)
-        from veyra.research import fund_ontime
-
-        lf = fund_ontime.on_time(lf, at).rename({"_day": "_known"})
-        t = Table("_known", evening=True)
-    else:
-        lf = lf.with_columns(_known(t, schema, stamp, at).alias("_known"))
-    last = np.asarray(p.dates[-1]).astype("datetime64[D]").item()
-    lf = lf.filter(pl.col("_known") <= last)
+    need = [*columns, *asked, *ids, *(c for c in _needs(t) if c in names)]
+    lf = dated(lf.select(list(dict.fromkeys(need))), t, at)
+    if where is not None:
+        lf = lf.filter(where)
     # of a session table, only what the decision of the day itself knows: from that day on
-    today = [c for c in columns if c not in (t.known, "security_id", "ticker")]
+    today = [c for c in (*columns, *asked) if c not in (t.known, "security_id", "ticker")]
     if t.rule == "day" and today and all(known_same_day(c, at) for c in today):
-        lf = lf.with_columns(pl.col(t.known).cast(pl.Date).alias("_known"))
-    early = _early(t, schema, pl.col("_known"), stamp) if at == "open" else pl.lit(True)
-    df = lf.with_columns(early.alias("_early")).collect()
-    row = _first_row(p.dates, _days(df["_known"]), df["_early"].to_numpy(), at)
-    df = df.with_columns(pl.Series("_t", row))
+        lf = lf.with_columns(pl.col(t.known).cast(pl.Date).alias("_first"))
+    for by in {slow[c] for c in (*columns, *asked) if c in slow}:
+        lf = lf.with_columns(pl.max_horizontal("_first", pl.col(by) + pl.duration(days=1)).alias("_first"))
+    last = np.asarray(p.dates[-1]).astype("datetime64[D]").item()
+    df = lf.filter(pl.col("_first") <= last).collect()
+    days = np.asarray(p.dates).astype("datetime64[D]")
+    df = df.with_columns(pl.Series("_t", np.searchsorted(days, _days(df["_first"])), dtype=pl.Int64))
     for c, n in zip(ids, ("_i",) if ids == ["security_id"] else ("_i", "_j", "_k"), strict=False):
         df = df.with_columns(
             pl.col(c).replace_strict(mine["_id"], mine["_n"], return_dtype=pl.Int64).alias(n)
         )
     new = [c for c in ("_t", "_i", "_j", "_k") if c in df.columns]
-    return df.filter(pl.col("_t") < len(p.dates)).select(*columns, *new)
+    return df.select(*columns, *new)
 
 
 # --------------------------------------------------------------------------- arrays of each kind

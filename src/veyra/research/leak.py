@@ -89,6 +89,7 @@ SAME_DAY_OK = ("open", "r_on", *snapshot.RAW, "r_1530", "logp_1530", "r_id_1530"
 # moved consistently with the close of t (``_move_close``), the others of FULL_DAY at random
 WITH_CLOSE = ("close", "ret", "logp", "r_id")
 MORNING = ("open", "r_on")  # moved with row t for an alpha that decides at 09:25
+SPLIT_DAYS = 0.01  # share of name-sessions with a split in ``synthetic(odd_days=True)``
 NO_BAR = 0.05  # share of names that have no bar on the moved row then
 SUSPECT_LOG = math.log(5.0)  # ``ret_suspect``: moves beyond 5x either way (veyra.clean.prices)
 SUSPECT_FLIP = 0.25  # share of names whose suspect flag of t is flipped
@@ -101,7 +102,7 @@ AlphaFn = Callable[[Panel, Ctx], np.ndarray]
 
 
 def synthetic(
-    T: int = 400, N: int = 60, seed: int = 0, low_turnover: bool = False
+    T: int = 400, N: int = 60, seed: int = 0, low_turnover: bool = False, odd_days: bool = False
 ) -> tuple[Panel, dict[str, np.ndarray], dict[str, np.ndarray]]:
     """(panel, snapshot, fundamentals) of random but internally consistent data: the 15:30
     price is between the open and the close path, every snapshot field is NaN where a stock
@@ -113,13 +114,20 @@ def synthetic(
     (market cap 2,000 x the dollar volume), the rest stay at 2%: weights decayed by turnover
     (a holder's cost basis, ``1 - turnover`` compounded) then keep about 60% of their weight
     4 years back, where at 2% a day they keep 1e-9 and a window reaching past the look-back
-    cap would go unseen. The look-back data of ``check_alpha`` and the registry tests use it."""
+    cap would go unseen. The look-back data of ``check_alpha`` and the registry tests use it.
+
+    ``odd_days`` adds what an alpha may treat as a case of its own: splits (``SPLIT_DAYS`` of the
+    name-sessions, prices as traded, so they jump), and names whose first or last bar lies among the
+    rows of the same-day test. A score that reads the day's return on such days only, as in
+    ``np.where(p.split != 1, p.ret, x)``, is else the same with and without the move."""
     rng = np.random.default_rng(seed)
     ret = rng.normal(0, 0.02, (T, N))
     r_on = rng.normal(0, 0.008, (T, N))
     r_id = (1 + ret) / (1 + r_on) - 1
     logp = np.cumsum(np.log1p(ret), 0)
     close = 50 * np.exp(logp)
+    split = _splits(T, N, seed) if odd_days else np.ones((T, N))
+    close = close / np.cumprod(split, axis=0)
     opn = close / (1 + r_id)
     hi = close * np.exp(np.abs(rng.normal(0, 0.01, (T, N))))
     lo = close * np.exp(-np.abs(rng.normal(0, 0.01, (T, N))))
@@ -136,7 +144,7 @@ def synthetic(
         low=lo.astype(f32), close=close.astype(f32),
         vwap=(close * np.exp(rng.normal(0, 0.003, (T, N)))).astype(f32),
         volume=rng.lognormal(13, 0.5, (T, N)).astype(f32),
-        trades=rng.lognormal(8, 0.5, (T, N)).astype(f32), split=np.ones((T, N), f32),
+        trades=rng.lognormal(8, 0.5, (T, N)).astype(f32), split=split.astype(f32),
         div=div.astype(f32),
         r_on=r_on, r_id=r_id, r_vwap=rng.normal(0, 0.02, (T, N)),
     )  # fmt: skip
@@ -169,7 +177,35 @@ def synthetic(
         v = fd[item].copy()
         v[1:, ::2] = fd[item][:-1, ::2]
         fd[f"{item}__open"] = v
+    if odd_days:
+        p, snap = _some_days_only(p, snap, seed)
     return p, snap, fd
+
+
+def _splits(T: int, N: int, seed: int) -> np.ndarray:
+    """(T, N) split factors: 2 or 3 new shares for one, or one for ten."""
+    rng = np.random.default_rng(seed + 211)
+    return np.where(rng.random((T, N)) < SPLIT_DAYS, rng.choice([2.0, 3.0, 0.1], (T, N)), 1.0)
+
+
+def _some_days_only(p: Panel, snap: dict, seed: int) -> tuple[Panel, dict]:
+    """One name in twelve begins and one in twelve ends on a row of the same-day test's block."""
+    rng = np.random.default_rng(seed + 212)
+    names, k = rng.permutation(p.N), max(p.N // 12, 1)
+    day = rng.choice(block_rows(p.T), p.N)
+    first, last = np.zeros(p.N, int), np.full(p.N, p.T)
+    first[names[:k]], last[names[k : 2 * k]] = day[names[:k]], day[names[k : 2 * k]]
+    row = np.arange(p.T)[:, None]
+    here = (row >= first) & (row <= last)
+
+    def only(v, on=here):
+        return np.where(on, v, np.nan).astype(v.dtype)
+
+    flags = {k: getattr(p, k) & here for k in ("member", "primary")}
+    since = {k: only(getattr(p, k), here & (row > first)) for k in ("ret", "r_on", "r_vwap")}
+    rest = {k: only(getattr(p, k)) for k in (*FULL_DAY, "open") if k not in since}
+    since = {k: np.where(first > 0, v, getattr(p, k)) for k, v in since.items()}  # (row 0 as it was)
+    return replace(p, **flags, **since, **rest), {k: only(v) for k, v in snap.items()}
 
 
 def morning(p: Panel, seed: int = 0) -> dict[str, np.ndarray]:
@@ -178,7 +214,7 @@ def morning(p: Panel, seed: int = 0) -> dict[str, np.ndarray]:
     Random numbers of its own, so that the rest of ``synthetic`` is what it was before."""
     rng = np.random.default_rng(seed + 9925)
     shape = p.ret.shape
-    before = ops.delay(np.asarray(p.close, np.float64), 1)
+    before = ops.delay(np.asarray(p.close, np.float64), 1) / np.asarray(p.split, np.float64)
     last = before * np.exp(0.7 * np.log(p.open / before) + rng.normal(0, 0.003, shape))
     last = np.where(rng.random(shape) < 0.4, np.nan, last)
     r = last / before - 1.0
@@ -781,7 +817,7 @@ def check_alpha(
     names, and bare functions): the earlier rounds (dx, rx, ix, the top-level modules) decide
     at the close by design. An alpha of the opening auction (``Alpha.at``) is held to 09:25.
 
-    The same-day and future-rows checks run on ``synthetic(T, N)``, the look-back check on
+    The same-day and future-rows checks run on ``synthetic(T, N, odd_days=True)``, the look-back check on
     ``synthetic(T_long, N_long, low_turnover=True)`` (longer than the 1,008-session cap, half
     the names trading 0.05% of their shares a day); the inputs of
     ``disk_inputs`` are seeded. Inputs an alpha reads from disk under other ``ctx.get`` keys
@@ -796,7 +832,7 @@ def check_alpha(
     with _no_data_writes(), np.errstate(all="ignore"), warnings.catch_warnings():
         warnings.simplefilter("ignore")
         if same_day or future:
-            p, snap, fd = synthetic(T=T, N=N, seed=data_seed)
+            p, snap, fd = synthetic(T=T, N=N, seed=data_seed, odd_days=True)
             post, known = disk_inputs(p)
             if same_day:
                 try:

@@ -144,10 +144,31 @@ def rows(items, at: str) -> pl.DataFrame:
 
 def companies(ids: list[str]) -> list:
     """Whose reports each stock reads (``sec.ciks.for_ids``). A name of its own for ``real_leak``:
-    its worlds end every open span on the last day, here a day too early."""
-    from veyra.sec import ciks
+    its worlds end every open span on the last day, here a day too early.
 
-    return ciks.for_ids(ids)
+    One exception: where a listed company goes on under a new number and its old one goes to a
+    spin-off (Hertz in June 2016: the old number is Herc's since), the old number ends the day
+    before the spin-off starts to trade. ``for_ids`` keeps it until the new number first files;
+    until then Herc's share count would stand on Hertz's row."""
+    from veyra.sec import ciks
+    from veyra.sec.fundamentals import _cik_lists
+
+    who = ciks.for_ids(ids)
+    master = config.DATA_DIR / "clean" / "security_master.parquet"
+    if not master.exists():
+        return who
+    first = dict(pl.scan_parquet(master).select("security_id", "first_date").collect().iter_rows())
+    spans = _cik_lists(who)
+    taken = {}  # number -> the first day of a stock that has this one only, without an end
+    for i, w in zip(ids, spans, strict=True):
+        if len(w) == 1 and w[0][1:] == (None, None) and i in first:
+            taken[w[0][0]] = min(first[i], taken.get(w[0][0], first[i]))
+    out = []
+    for i, was, w in zip(ids, who, spans, strict=True):
+        ends = [(k, lo, day - timedelta(days=1)) if (day := taken.get(k)) and hi and i in first
+                and max(lo or first[i], first[i]) < day <= hi else (k, lo, hi) for k, lo, hi in w]  # fmt: skip
+        out.append(ends if ends != w and any(b[1:] == (None, None) for b in w) else was)
+    return out
 
 
 def _bounded(who: list, *frames) -> tuple[list, list]:
