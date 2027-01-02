@@ -275,3 +275,37 @@ Looks of this cycle: 16 books at $1M, 8 at $100,000, 16 with the limit, and 16 o
 | last two sessions only (#211) | open | 4.09 | 2.1 | 3.67 | -1.48 | -0.27 |
 
 The expensive hour takes the whole advantage of the open. After costs close and open are equal, and the slowest book of the open is its best.
+
+**The look-ahead check.** With the mended line the error is gone, but the check on made-up data now runs over its 300 seconds (my reading of the release texts is slow and is done again for every made-up world), and then the real-data check is not run either. So: the first versions (#193 to #211) passed on real data and failed to run on made-up data; the mended ones give the same Sharpe ratios to the last digit but have no check of their own. Next step if one of them is kept: read the cash line once into a table of its own (number, time of acceptance), which makes the alpha fast and the check possible.
+
+# Round 2
+
+## Step 1: a table of the lines of the releases
+
+`sec/release_lines.py` (branch release-lines) reads the tables of all results releases once: 20 files, 2004 to 2023, 218 MB, about 35 seconds a year. A morning with 528 releases takes 8 seconds. It holds only what the release itself says. `research/released.py` does the check when a number is used: last year's number beside it must be the one on file.
+
+Against my old reader, cash flow, 2011 to 2023 (by stock and session): the old one found 32,804, the new one 38,235; 32,636 are in both, of these 99% have the same value. Where they differ (422) the new one is right a little more often (82% against 79%), because it takes the most exact line of a release and not the first. Right means equal to the report that follows to 1%: 93.5% of those in both, 91% of the 5,599 only the new one finds, 80% of the 168 only the old one found.
+
+So #207 with the table will not give exactly the same numbers: one in six readings is new.
+
+## Cycle 8: other things first seen on the late pages (written down before any look)
+
+**Question.** Is it cash that prices read slowly, or the late pages? If it is the pages, other lines there must behave alike.
+
+**The family.** One form for all: the change against the same period of last year, as the release itself prints it, over assets (or over last year's number, where assets make no sense), ranked among the stocks, full size on the first session and half each day after, at least a tenth; decided for the closing auction. Judged by net at $1M, in 2018-23 and 2020-23 by themselves.
+
+| | Line | Sign | I expect, closing auction, before costs |
+|---|---|---|---|
+| a | deferred revenue and customer deposits | + | 0.8: cash that came before the sale |
+| b | order backlog | + | 0.5: the companies that have one say it on the front page |
+| c | segments: share of the segments whose result grew, less what the total says | + | 0.8: takes work to read |
+| d | diluted shares (fewer is good) | - | 0.5 |
+| e | adjusted less reported profit (the larger the adjustments, the worse) | - | 0.8 |
+| f | banks: bad loans, charge-offs, provisions | - | 1.0 among banks alone: for them this is what cash is for the others |
+| g | acquisitions, stock pay, buybacks | -, -, + | 0.3 each |
+
+**Controls.** Gross profit and operating income from the same releases: front-page numbers, which must show nothing beyond the first hour. And each line that works once more dated by the 10-Q.
+
+**Wrong if** the mean of a to f is below 0.5 or no better than the front-page controls: then it is cash, not the page.
+
+**Luck.** Seven lines and two controls, each in one form; I will look at each first with my own event table, which counts as nine looks.
