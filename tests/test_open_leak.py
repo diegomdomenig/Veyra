@@ -418,10 +418,10 @@ def test_a_macro_value_replaced_at_ten_stays_until_the_next_morning(monkeypatch)
 @pytest.mark.parametrize("at", ["open", "close"])
 def test_row_of(at):
     days = np.array(["2018-03-01", "2018-03-02", "2018-03-05"], dtype="datetime64[D]")  # Thu, Fri, Mon
-    known = ["2018-03-02", "2018-03-02", "2018-03-03", "2018-03-05", "2018-03-06", "2018-02-01"]
+    known = ["2018-03-02", "2018-03-02", "2018-03-03", "2018-03-05", "2018-03-06", "2018-02-01", "2018-03-02"]
     stamp = [_utc(date(2018, 3, 2), 9, 24), _utc(date(2018, 3, 2), 9, 25), _utc(date(2018, 3, 2), 18),
-             None, None, None]  # fmt: skip
-    want = {"close": [1, 1, 2, 2, 3, 0], "open": [1, 2, 2, 3, 3, 0]}[at]
+             None, None, None, _utc(date(2018, 3, 2), 0)]  # fmt: skip  (the last: a date, not a time)
+    want = {"close": [1, 1, 2, 2, 3, 0, 1], "open": [1, 2, 2, 3, 3, 0, 2]}[at]
     assert timing.row_of(days, np.array(known, dtype="datetime64[D]"),
                          pl.Series(stamp, dtype=pl.Datetime("us", "UTC")), at).tolist() == want  # fmt: skip
 
@@ -482,6 +482,46 @@ def test_a_rare_event_used_a_day_early_is_found_on_its_own_day(data, at):
     assert info["events"] and "scores up to that day change" in got[0]
     for fn in (honest, lagged):
         assert L.check(_alpha(fn, at), p, ctx(), cuts=CUTS) == []
+
+
+def test_an_event_used_early_among_late_effects_of_others(data, monkeypatch):
+    """A score made anew every fifth session changes days after most events, by chance also just before a
+    session whose events are left out. A day with a row that is dated on it and counts later comes first."""
+    root, p, ctx = data
+    rel, d = "clean/news/massive_article_weekly.parquet", p.dates.astype("datetime64[D]").tolist()
+    at8 = [(d[t], 8, (7 * t + 3 * j) % p.N) for t in range(150, p.T - 1) for j in range(9)]
+    at10 = [(d[t], 10, t % p.N) for t in (265, 280)]  # (after the last cut)
+    f = _write(root, rel, security_id=[p.ids[i] for *_, i in at8 + at10], known=[x for x, *_ in at8 + at10],
+               available_utc=[_utc(x, h) for x, h, _ in at8 + at10], hour=[h for _, h, _ in at8 + at10])  # fmt: skip
+
+    def score(p, ctx, early):
+        e = ctx.events(rel, ["hour"])
+        x = 1.0 * O._sum(p, e["_t"] - early * (e["hour"] == 10).cast(int), e["_i"], w=7)
+        return x[np.arange(p.T) // 5 * 5] + ops.delay(p.ret, 1)
+
+    def found(early):
+        got = L.check(_alpha(lambda p, ctx: score(p, ctx, early)), p, ctx(), cuts=CUTS)
+        assert all("events before their session" in m for m in got), got
+        return bool(got)
+
+    try:
+        assert found(1) and not found(0)
+        monkeypatch.setattr(timing, "late_days", lambda dates, *a: np.zeros(len(dates)))
+        assert not found(1)  # (without that order the day is not among the few looked at)
+    finally:
+        f.unlink()
+
+
+def test_late_days(data):
+    """An article of Friday at ten is dated on Friday and counts for the opening of Monday."""
+    _, p, _ = data
+    n = timing.late_days(p.dates, [O.NEWS], "open")
+    d = pl.read_parquet(config.DATA_DIR / O.NEWS)
+    ny = pl.col("published").dt.convert_time_zone("America/New_York")
+    d = d.filter(ny.dt.hour().is_between(10, 14))["published"].dt.convert_time_zone("America/New_York")
+    rows = O._rows(p, d.dt.date())
+    assert len(rows) and (n[rows[(rows > 0) & (rows < p.T - 1)]] > 0).all()
+    assert timing.late_days(p.dates, [O.NEWS], "close").sum() < n.sum()
 
 
 def _ids(p):

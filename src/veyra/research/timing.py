@@ -632,7 +632,8 @@ def row_of(dates: np.ndarray, known, stamp=None, at: str = "close") -> np.ndarra
     At the close: the first session on or after ``known``, or the day of ``stamp`` (when it came out,
     UTC) when that is from 15:30 to before 15:45 and ``known`` the session after. At the open: the
     first on or after ``known`` when ``stamp`` is before its 09:25 or ``known`` is no session (it was
-    out before), else the next one; without a stamp always the next one. What is out the evening
+    out before), else the next one; without a stamp, or with one of midnight sharp (a date), always
+    the next one. What is out the evening
     before, and every other case, ``events`` knows by the table."""
     k = _days(known)
     early = np.zeros(len(k), dtype=bool)
@@ -645,8 +646,9 @@ def row_of(dates: np.ndarray, known, stamp=None, at: str = "close") -> np.ndarra
         k = df.select(pl.when(_sooner(pl.col("k"), a, at)).then(a.dt.date()).otherwise("k"))
         k = k.to_series().to_numpy().astype("datetime64[D]")
     else:
-        morning = pl.select(_morning(pl.lit(pl.Series(k).cast(pl.Date)))).to_series().to_numpy()
-        early = s < morning  # (False for a missing one)
+        df = pl.DataFrame({"k": pl.Series(k).cast(pl.Date), "s": pl.Series(s)})
+        out = _is_time(_new_york("s", df.schema["s"])) & (pl.col("s") < _morning(pl.col("k")))
+        early = df.select(out.fill_null(False)).to_series().to_numpy()
     return _first_row(dates, k, early, at)
 
 
@@ -700,21 +702,47 @@ def dated(lf: pl.LazyFrame, t: Table, at: str) -> pl.LazyFrame:
     return lf.drop(stamp) if stamp else lf
 
 
+def _dates_of(rels: list[str], names: list[str]) -> Table | None:
+    """The rule of a table (``rels``: its files), None when nothing says when its rows were known."""
+    try:
+        _, t = rule_for(rels, names)
+    except ValueError:
+        return None
+    return None if t.rule and not set(_needs(t)) - set(t.lookup[:1]) <= set(names) else t
+
+
 def without(lf: pl.LazyFrame, rels: list[str], at: str,
             late: Callable[[pl.Expr], pl.Expr]) -> pl.LazyFrame:  # fmt: skip
     """A table (``rels``: its files) without the rows, and the values of ``Table.late``, for whose first day
     ``late`` is true (``real_leak``). As it is when no row says when it was known."""
     names = lf.collect_schema().names()
-    try:
-        _, t = rule_for(rels, names)
-    except ValueError:
-        return lf
-    if t.rule and not set(_needs(t)) - set(t.lookup[:1]) <= set(names):
+    if (t := _dates_of(rels, names)) is None:
         return lf
     out, day = dated(lf, t, at), pl.duration(days=1)
     return out.filter(~late(pl.col("_first")).fill_null(False)).with_columns(
         pl.when(~late(pl.col(by).cast(pl.Date) + day)).then(pl.col(c)).alias(c)
         for cols, by in t.late for c in cols if c in names and by in names).select(names)  # fmt: skip
+
+
+def late_days(dates: np.ndarray, rels: list[str], at: str) -> np.ndarray:
+    """Per session, how many rows of a table (``rels``: its files) have a date or a time on it in any
+    column, and count from the next session on: who goes by that column uses them too early."""
+    lf, d = pl.scan_parquet([config.DATA_DIR / r for r in rels]), dates.astype("datetime64[D]")
+    s, n = lf.collect_schema(), np.zeros(len(d), dtype=np.int64)
+    if (t := _dates_of(rels, s.names())) is None:
+        return n
+    days = [(pl.col(c) if x == pl.Date else _new_york(c, x, t.ny).dt.date()).alias(f"_{c}")
+            for c, x in s.items() if x == pl.Date or isinstance(x, pl.Datetime)]  # fmt: skip
+    e = dated(lf, t, at).select("_first", *days).group_by(pl.all()).len().collect(engine="streaming")
+    first = np.searchsorted(d, e["_first"].to_numpy().astype("datetime64[D]"))
+    ok = e["_first"].is_not_null().to_numpy() & (first > 1) & (first < len(d))
+    e, c = e.filter(pl.Series(ok)), first[ok] - 1
+    hit = np.zeros(len(c), dtype=bool)
+    for name in e.columns[1:-1]:
+        x = e[name].to_numpy().astype("datetime64[D]")
+        hit |= (x > d[c - 1]) & (x <= d[c])
+    np.add.at(n, c[hit], e["len"].to_numpy()[hit])
+    return n
 
 
 def events(p, at: str, path, columns: Sequence[str] = (), where: pl.Expr | None = None) -> pl.DataFrame:

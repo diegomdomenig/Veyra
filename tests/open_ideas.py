@@ -220,6 +220,12 @@ def news_by_its_stamp(p, ctx):
 # ---- at 15:45
 
 
+def _short(p):
+    """The sessions that close early."""
+    days = pl.Series(p.dates.astype("datetime64[D]")).cast(pl.Date)
+    return [d for d in days if nyse_calendar.is_early_close(d)]
+
+
 def _between(p, rel, stamp, first, last, cols=("known",)):
     """Rows of a table that came out on sessions between two minutes of the day, by hand, with the
     row of that day in ``_d`` (early closes left out: their 15:45 is another)."""
@@ -227,8 +233,7 @@ def _between(p, rel, stamp, first, last, cols=("known",)):
     m = ny.dt.hour().cast(pl.Int32) * 60 + ny.dt.minute()
     e = _table(p, rel, [*cols, ny.dt.date().alias("_day")], m.is_between(first, last - 1))
     days = pl.Series(p.dates.astype("datetime64[D]")).cast(pl.Date)
-    short = [d for d in days if nyse_calendar.is_early_close(d)]
-    e = e.filter(pl.col("_day").is_in(days.implode()) & ~pl.col("_day").is_in(short))
+    e = e.filter(pl.col("_day").is_in(days.implode()) & ~pl.col("_day").is_in(_short(p)))
     return e.with_columns(pl.Series("_d", _rows(p, e["_day"])))
 
 
@@ -374,7 +379,8 @@ def release_from_the_store(p, ctx):
 
 
 def _reports_of(p, hours):
-    """Companies whose (last) report of a date was accepted at these hours of it, on that date."""
+    """Companies whose (last) report of a date was accepted at these hours of it, on that date
+    (early closes left out: noon is after the decision there)."""
     ny = pl.col("accepted").dt.convert_time_zone("America/New_York").dt
     f = pl.scan_parquet(config.DATA_DIR / "clean/sec/filings.parquet")
     f = f.filter(pl.col("form").str.contains("^10-[KQ]")).group_by("cik", "filed")
@@ -382,7 +388,7 @@ def _reports_of(p, hours):
         ny.hour().is_in(hours) & (ny.date() == pl.col("filed")))  # fmt: skip
     own = pl.scan_parquet(config.DATA_DIR / FUND_TABLE).filter(pl.col("item") == "assets")
     e = own.join(f.select("cik", "filed").unique(), on=["cik", "filed"]).collect()
-    e = _by_cik(p, e, "cik")
+    e = _by_cik(p, e.filter(~pl.col("filed").is_in(_short(p))), "cik")
     return _sum(p, _rows(p, e["filed"]), e["_i"], w=5)
 
 

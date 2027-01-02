@@ -2099,7 +2099,10 @@ def check(
                 f"look-ahead: with nothing known {what}, scores up to {day} change: "
                 f"{d2.text(p)}", LOOK_AHEAD))  # fmt: skip
     if not out and dated and events and same_day:
-        out += _late_rows(fn, p, ctx, raw, rtol, at, info)
+        try:
+            out += _late_rows(fn, p, ctx, raw, rtol, at, info)
+        except Exception as e:  # noqa: BLE001 - reported
+            out.append(Problem(f"error: with a part of the events left out: {_error(e)}", ERROR))
     if not out and set(EDITED) & set(info["read"]) and _reaches(fn, set(EDITED.values())):
         uncovered |= _late_edits(fn, p, ctx, rows, same_day, future_members, raw, rtol, at)
     if control is not None:
@@ -2125,13 +2128,19 @@ SUSPECTS = 2  # days looked at of each kind
 
 
 @contextmanager
-def _leaving_out(at: str, late: Callable[[pl.Expr], pl.Expr]):
+def _leaving_out(at: str, late: Callable[[pl.Expr], pl.Expr], tables: dict):
     """While it is active, what the alpha's own code reads of tables of events lacks the rows whose
-    first day ``late`` is true for. Everything else is as it is, arrays already made included."""
+    first day ``late`` is true for. Everything else is as it is, arrays already made included.
+    ``tables`` gets the files of each table read as keys."""
     forget()
     new = [(o, k, v) for o, k, v in _patches() if isinstance(v, _Native)]
     old = [(o, k, vars(o)[k]) for o, k, _ in new]
-    _ACTIVE["late"] = lambda lf, rels: timing.without(lf, rels, at, late)
+
+    def cut(lf, rels):
+        tables.setdefault(tuple(rels), None)
+        return timing.without(lf, rels, at, late)
+
+    _ACTIVE["late"] = cut
     for o, k, v in new:
         setattr(o, k, v)
     try:
@@ -2160,16 +2169,21 @@ def _late_rows(fn: AlphaFn, p: Panel, ctx: Ctx, raw: np.ndarray, rtol: float, at
     So the alpha runs once more without the events of every third session. A score may
     change from that session on. Where changes begin the day before, the alpha runs again without
     any event that counts only after that day: a score up to it that changes now is a look-ahead,
-    which no honest use can show. Sessions in the other two thirds have their turn when few
-    scores changed."""
+    which no honest use can show. Sessions in the other two thirds have their turn when few scores
+    changed, or when there were such days: a score that goes by the week also changes days after
+    an event, and by chance on these. So those days come first on which a row of the tables read
+    has a date and counts from the next session on (``timing.late_days``)."""
     what = ctx.view(at).decides
     own = type(ctx.view("close"))(p, ctx.start_row, fund=ctx._fund, persist=ctx._persist,
                                   snapshot=ctx._snapshot)  # fmt: skip
     shared = {k: v for k, v in dict.items(ctx._cache) if ctx._SHARED.match(k)}
 
+    tables: dict[tuple, np.ndarray | None] = {}  # those read: their late days
+
     def run(late):
         own._cache = dict(shared)
-        with _leaving_out(what, late), _no_writes(), np.errstate(all="ignore"), warnings.catch_warnings():
+        with _leaving_out(what, late, tables), _no_writes(), np.errstate(all="ignore"), \
+                warnings.catch_warnings():  # fmt: skip
             warnings.simplefilter("ignore")
             return np.asarray(fn(p, own.view(at)))
 
@@ -2180,30 +2194,39 @@ def _late_rows(fn: AlphaFn, p: Panel, ctx: Ctx, raw: np.ndarray, rtol: float, at
     for k in range(GAP):
         gone = np.arange(lo + k, hi, GAP)
         days = _first_days(p, gone)
-        changed, suspects = _begins(raw, run(lambda d, days=days: d.is_in(days.implode())), p.primary, gone)
+        changed, *begin = _begins(raw, run(lambda d, days=days: d.is_in(days.implode())), p.primary, gone)
+        suspects = []
+        if any(begin):
+            for rels in [r for r, n in tables.items() if n is None]:
+                tables[rels] = timing.late_days(p.dates, list(rels), what)
+            late = sum(tables.values(), np.zeros(p.T))
+            suspects = _most(begin, set(np.flatnonzero(late)))
+            if k == 0:  # (a date moved by the alpha itself)
+                suspects += [c for c in _most(begin) if c not in suspects]
         for c in suspects:
             seen.append(c)
             day = p.dates[c].astype("datetime64[D]").item()
             after = lambda d, day=day: d > day  # noqa: E731
-            d = compare(raw, run(after)[: c + 1], p.primary, rtol=rtol)
-            if d is None:
+            x = run(after)[: c + 1]
+            if compare(raw, x, p.primary, rtol=rtol) is None:
                 continue
             whole = run(lambda d: pl.lit(False))  # (else the stored arrays are out of date)
-            if (d := compare(whole, run(after)[: c + 1], p.primary, rtol=rtol)) is not None:
+            if (d := compare(whole, x, p.primary, rtol=rtol)) is not None:
                 info["events"] = [str(p.dates[c]) for c in seen]
                 hour = {"open": "09:25", "close": "15:45"}.get(what, "15:30")
                 return [Problem(
                     f"look-ahead: uses events before their session: without the rows that came out after "
                     f"{hour} of {day}, scores up to that day change: {d.text(p)}", LOOK_AHEAD)]  # fmt: skip
-        if changed > RARE:
+        if changed > RARE and not any(begin):
             break
     info["events"] = [str(p.dates[c]) for c in seen]
     return []
 
 
-def _begins(full: np.ndarray, less: np.ndarray, univ: np.ndarray, gone: np.ndarray) -> tuple[int, list[int]]:
-    """(scores that differ, the days before one of ``gone`` on which most of them begin to). Where
-    every score moves a little with each event (ranks), the days on which the most move much."""
+def _begins(full: np.ndarray, less: np.ndarray, univ: np.ndarray,
+            gone: np.ndarray) -> tuple[int, dict[int, int], dict[int, int]]:  # fmt: skip
+    """(scores that differ; per day before one of ``gone``, how many begin to; how many begin to by
+    much: where every score moves a little with each event, as with ranks)."""
     at = np.unique(np.concatenate([gone - 2, gone - 1]))
     total, little, much = 0, {}, {}
     was = None
@@ -2213,16 +2236,19 @@ def _begins(full: np.ndarray, less: np.ndarray, univ: np.ndarray, gone: np.ndarr
         _, spread, size = _spread(a[fa & univ[t]])
         gap = np.where(fa & fb, np.abs(a - b), np.where(fa != fb, np.inf, 0.0))
         unit = spread or size or 1.0
-        now = (gap > RTOL * unit) & univ[t], (gap > 0.1 * unit) & univ[t]
-        total += int(now[0].sum())
-        if was is not None:
-            little[t], much[t] = (int((n & ~w).sum()) for n, w in zip(now, was, strict=True))
+        now = gap > RTOL * unit, gap > 0.1 * unit
+        total += int((now[0] & univ[t]).sum())
+        if was is not None:  # (a name that has just joined the universe does not begin to change)
+            little[t], much[t] = (int((n & ~w & univ[t]).sum()) for n, w in zip(now, was, strict=True))
         was = now
-    days = []
-    for n in (little, much):
-        best = sorted((t for t in gone - 1 if n.get(t)), key=lambda t: -n[t])
-        days += [int(t) for t in best[:SUSPECTS] if int(t) not in days]
-    return total, days
+    return total, *({int(t): n[t] for t in gone - 1 if n.get(t)} for n in (little, much))
+
+
+def _most(begin: list[dict[int, int]], among: set[int] | None = None) -> list[int]:
+    """The ``SUSPECTS`` days of each count on which the most scores begin to change."""
+    return list(dict.fromkeys(
+        t for n in begin for t in sorted((t for t in n if among is None or t in among),
+                                         key=lambda t: -n[t])[:SUSPECTS]))  # fmt: skip
 
 
 def _codes(fn: AlphaFn) -> Iterator[types.CodeType]:

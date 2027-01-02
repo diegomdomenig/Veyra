@@ -405,9 +405,10 @@ class Ctx:
             x[e["_t"], e["_i"]] = 1.0
 
             e = ctx.events("clean/sec/facts.parquet", ["cik", "val"],
-                           where=(pl.col("tag") == "Goodwill") & pl.col("cik").is_in(p.cik))
+                           where=(pl.col("tag") == "NetIncomeLoss") & pl.col("cik").is_in(p.cik))
 
-        This is the only way of an idea to a table that says when its rows were known. The rules per table, with the reasons, are in ``veyra.research.timing``."""
+        An idea has no other way to a table that says when its rows were known. The rules per table,
+        with the reasons, are in ``veyra.research.timing``."""
         from veyra.research import timing
 
         for x in [path] if isinstance(path, (str, os.PathLike)) else path:
