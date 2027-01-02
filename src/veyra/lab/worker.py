@@ -239,7 +239,8 @@ class Worker:
             setattr(self.p, k, guard.Fixed(v))
         guard.keep = store.path.parent / "cache"
         guard.sweep()
-        real_leak.SHARED = guard.keep / "worlds"  # one worker makes what all of them need
+        # one worker makes what all of them need; what the fence lets through is part of it
+        real_leak.SHARED = guard.keep / f"worlds_{sources.own_code(('veyra.lab.guard',))}"
         views.recording = False
         self.keep: set[str] = set()
         self.warm("close")
