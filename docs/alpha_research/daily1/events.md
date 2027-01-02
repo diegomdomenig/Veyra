@@ -329,3 +329,30 @@ Also: some spin-offs stand under their "when issued" line (a ticker with "w" or 
 1. Is it the company or its people? The text of the 8-Ks (which departures, which contracts) is the only place left for a reason. It is not in the clean tables.
 2. A list of new listings made without hindsight, then lock-up ends.
 3. A true fresh test of #1061 exactly as it stands; only 2024 onward is left, and the owner decides about those years.
+
+# Third part (from 13:05): the text of the 8-Ks, and new listings without hindsight
+
+**A correction first.** I had written that the text of 8-Ks without results is not to be had. Wrong: `data/raw/sec/eightk` and `eightk_overnight` hold it, from earlier rounds. Of the 89,870 filings of members with an agreement (1.01), new debt (2.03) or a change of people (5.02) in 2012-2023, 96% are on disk (91% in 2012, 98% since 2021). What is missing came mostly together with results or between 15:30 and 15:50. **So nothing has to be downloaded.**
+
+## Cycle 12: which departures, which contracts?
+
+**Written before any look at prices (13:05).** Sample of 3,000 filings, seed 20270102, drawn evenly over years, thirds of busy, and agreement, debt or people. Plain rules sort them. I build the rules on 60 of them and check them on 60 others that I read only then. A kind is used if at least 80% of what the rule calls so is so.
+For a judgement on prices 3,000 filings are far too few (own returns over a quarter scatter by 18%, so a thousand filings give a mean to within 60 bp). As reading the rest costs no download, I then sort all of them. Each kind is counted over 126 sessions per company, without the 15 styles, targets and companies never seen left out, exactly as #1061, and scored on my own scorer.
+
+| Kind | Expected, as a score "many is bad" |
+|---|---|
+| chief or finance chief leaves, at once or with no successor named | strongest, 0.8 or more |
+| chief or finance chief leaves, planned, successor named | 0.3 |
+| other officer leaves | 0.5 |
+| only a director leaves or joins | 0.2 |
+| only pay, plans and bonuses (also an item 5.02) | 0: control |
+| only somebody hired | 0.2 |
+| loan or credit line, new or changed | 0.5 |
+| bond or note | 0.5 |
+| purchase of a company or its assets | 0.8 |
+| sale of a business | 0 |
+| shares sold, underwriting | 0.5 |
+| customer, supply, licence, partnership | 0 |
+| lease or property; settlement or court; employment contract | 0 |
+
+**What would mean what.** If one or two kinds have it and the controls are near zero, the text gives the reason, and a score on them should beat the count. If the controls (pay, directors, leases) do as well as the serious ones, it is the kind of company and not the news, and the text says nothing. With 13 kinds one has to reach about 0.9 to be more than luck.

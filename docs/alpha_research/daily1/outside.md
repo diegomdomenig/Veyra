@@ -173,3 +173,95 @@ Eight pairs of eight in the same direction, falls as predicted; single cells hav
 3. Does the readers' growth foretell the surprise in cash or only in sales? Then it could be joined to the release alphas.
 
 
+
+# Round 2b: more on readers (begun 2027-01-02, 12:15)
+
+## Cycle 6: what exactly do readers know before a release? (written before any look)
+
+| | Question | I expect | Wrong if |
+|---|---|---|---|
+| a | growth of readers (14 days to 182, day before the release) against: surprise in cash as in #476, surprise in sales (growth of the quarter less the growth of the quarter before), the move | sales yes, small (rank correlation 0.02 to 0.04), **cash no** | cash as strong as sales |
+| b | #837 held only from 15 sessions before the release that is due (date of the same release a year ago plus 364 days) until it is out; control: all other days | gain per dollar held about twice that of the other days, but less Sharpe than #837, as most of the gain lies outside | the window alone has the Sharpe of #837 |
+| c | #502, from the second session on given up where readers' growth is against it; control: given up where it agrees | no gain over #502: readers and cash are unrelated (0.02) | filter beats #502 and its control by more than 0.2 in both halves |
+
+The yardstick for b and c is always #837 and #502 held side by side.
+
+### What came out
+
+**a. Readers foretell sales, not cash.** Rank of readers' growth on the day before the release against the rank of what the release brings, within the industry, past return and the last known growth of sales held constant (t over quarters):
+
+| Outcome | All | 12-17 | 18-23 | 20-23 |
+|---|---|---|---|---|
+| growth of sales | 0.017 (4.1) | 0.020 | 0.014 | 0.013 |
+| **surprise in sales** | **0.021 (4.5)** | 0.022 (3.0) | 0.020 (3.4) | 0.024 (3.0) |
+| **surprise in cash, as in #476** | **-0.001 (-0.2)** | -0.001 | -0.002 | 0.003 |
+| change of profit | 0.001 | | | |
+| gross profit over assets | 0.009 (1.4) | | | |
+| move on the release | 0.009 (2.0) | 0.012 (1.9) | 0.007 (1.0) | 0.012 (1.2) |
+| move of the five sessions after | 0.006 (1.2) | | | |
+
+As expected. Not as expected: the link to the surprise in sales is **weaker for consumer companies** (0.013, t 1.0) than for all others (0.023, t 5.1), and weaker for pages with more than 200 readers a day (0.014) than for small ones (0.025). "Readers are customers" is therefore not the reason, or not the only one. All these numbers are small: 0.02 of rank correlation. 7 outcomes in 2 forms and 3 outcomes in 4 groups, 26 rows with 4 periods each.
+
+**b. Only the weeks before a release: adds nothing.**
+
+| Test | | Sharpe (t) | 12-17 | 18-23 | 20-23 | Turnover | Net at $1M, best |
+|---|---|---|---|---|---|---|---|
+| 1057 | #837 from 21 days before the release that is due until it is out | 0.66 (2.2) | 0.52 | 0.77 | 0.89 | 35% | 0.70 |
+| 1058 | control: all other days | 1.26 (4.3) | 0.82 | 1.59 | 1.55 | 22% | 0.71 |
+| 837 | both | 1.49 (5.1) | 1.12 | 1.79 | 1.96 | 16% | 0.89 |
+
+A unit of money earns 1.9% a year in the window and 1.8% outside: my "twice as much" was wrong. After #837 the window has 0.06 left. The gain of readers is not a bet on releases.
+
+**c. Readers as a filter on #502: nothing that the two side by side don't give.**
+
+| | Sharpe | 12-17 | 18-23 | 20-23 | Net at $1M, best |
+|---|---|---|---|---|---|
+| 502 | 3.70 | 4.47 | 3.18 | 2.58 | 1.66 |
+| 1059: given up from the second session where readers are against it | 3.94 | 4.70 | 3.39 | 2.77 | 1.49 |
+| 1060, control: given up where readers agree | 3.61 | 4.49 | 2.96 | 2.37 | 1.11 |
+| **502 and 837 side by side, risk 2 to 1** | **3.96** | 4.59 | 3.61 | 3.16 | |
+| 502 and 837 side by side, equal risk | 3.65 | 4.19 | 3.43 | 3.12 | |
+
+The filter beats #502 (0.23 and 0.21 in the halves) and its control (0.21 and 0.43), just over my mark. But after #502 and #837 it has 0.67 left, all of it before 2018 (1.47, then 0.11, and -0.24 in 2020-23), and after costs it is worse than #502 alone. Two weights were tried for the side-by-side book. The two have a correlation of 0.01: **hold both, don't mix them.**
+
+## Cycle 7: how much of #837 rests on companies that left and on pages made later (written before any look)
+
+Split of the daily gain of the real book (weights of all stocks together, not a new ranking in each group as in cycle 4) by fate: still there, bought, failed. Then #837 with only those pages that had readers for 196 days before, and those present from 2012 on: a page is counted from the first day on which it shows views, so a page made later can't count before it was made unless its title had readers as an error page. I look for such starts: few views, then a jump.
+
+### What came out
+
+My own copy of #837 (1.53), its real book with the weights of all stocks together. What became of a company is known only today: this explains, it can't be traded.
+
+| Became of it by the end of 2023 | Share of the money | Share of the gain | 12-17 | 18-23 | 20-23 | Gain per unit held, a year |
+|---|---|---|---|---|---|---|
+| still there | 83% | 87% | 53% | 100% | 96% | 2.4% (t 5.0) |
+| bought | 14% | 14% | 33% | 7% | 9% | 2.3% (t 2.2) |
+| gone otherwise (failed, delisted) | 3% | -2% | 14% | -7% | -4% | -1.0% (t -0.4) |
+
+**The gain does not come from companies that left: 12% of it with 17% of the money.** In 2012-2017 it was 47%. Failed companies cost a little since 2018, though they have hardly any weight.
+
+**The map of pages is thinner for companies that left.** Share of the members of the universe with a score: in every year some 62% to 71% of those still there at the end of 2023, and 41% to 52% of those gone by then. The map was made today: a page deleted after the company went is missing. I can't count such pages with what we have on disk (no dates of creation or deletion). The bought companies that are in the map earn per unit what the others earn, so more of them should change little. The failed ones are the real risk: since 2018 they have cost some 14% a year on 2% of the money, 0.3% a year of a gain of about 3%. If the map lacks as many of them as it has, that is another tenth of the gain; this is a guess, not a measurement.
+
+**Pages that were made later:**
+
+| Pages | Stocks with a score, 2013 / 2023 | Sharpe | 12-17 | 18-23 | 20-23 | Net at $1M (copy, no smoothing) |
+|---|---|---|---|---|---|---|
+| all | 1,256 / 1,218 | 1.53 | 1.15 | 1.83 | 2.09 | 0.79 |
+| **only from 196 days after the page came to life** | 1,211 / 1,214 | **1.52** | 1.10 | 1.85 | 2.10 | 0.77 |
+| only pages that were there in January 2012 | 1,175 / 847 | 0.97 | 0.86 | 1.08 | 1.46 | 0.16 |
+| only pages that came later | 81 / 371 | 1.22 | 0.58 | 1.79 | 1.89 | 0.44 |
+| without pages under 5 readers a day | 1,143 / 1,198 | 1.55 | 1.17 | 1.86 | 2.10 | 0.82 |
+
+"Came to life": the first day with views, or a jump from under 4 a day to more than seven times as much that lasted; 121 of 1,847 pages have such a jump, spread evenly over the years. #837 needs 196 days of views anyway, so the rule takes out next to nothing: **no score rests on a page that did not exist.** But the newer pages are worth more per stock: with those of January 2012 alone a third of the Sharpe is lost (fewer stocks, and no young companies). Pages made later belong to companies listed later, where readers say more. That is no look ahead as long as the page is counted from its first day, which it is. 5 books looked at.
+
+## Cycle 8: pages of products and brands (written before any look)
+
+Source: page views by day from July 2015 to December 2023 (public interface of Wikimedia), 150 to 300 consumer companies, client name generic, at most 5 requests a second. Owner only from the day that is documented; what has no date is left out and counted. Coverage and survivorship first, then returns. I expect growth of product readers to go with sales more than growth of the company page does, and to earn something where the company page has few readers. With eight years and about 200 stocks a t of 2 is the most one can hope for: the relation to sales decides more than the Sharpe.
+
+**How it is built (fixed at 12:50, before any sales or return).** 577 consumer companies were in the universe at some time from June 2015 to 2023 (industry code: food, clothes, household goods, cars, toys, shops, restaurants, travel, media, leisure; software and services set apart); 343 have an item in Wikidata. Wikidata links them to 4,948 items with an English page: products, brands, chains, subsidiaries, stations.
+
+- **The owner is dated by the company's own 10-K.** A page counts for a company from the day after a 10-K is known that names it (a one-word name twice, capital letters as written), for 460 days, and not after the end date in Wikidata where there is one. 1,501 of 4,965 pairs are dated this way, another 288 only by a start date in Wikidata; **3,176 pairs have no date and are left out**. Pairs dated by Wikidata alone are left out too: these are mostly television stations and foreign subsidiaries.
+- **Which pages:** of each 10-K the three that it names most often. So the choice is made with what was known then. That gives 649 pages of 189 companies.
+- The public interface lets a client without contact address have 10 requests a minute, so more pages would have taken hours. Names and links are as Wikidata has them today: a brand that nobody entered, or whose company left, is missing.
+- A page counts once it has 196 days of views, with at least 5 a day.
+- Three forms, no others: (1) readers of all pages together, last 14 days against the 182 before; (2) the typical page, mean of the logs, same days; (3) all readers, last 28 days against the same days a year before (season). Yardstick: the company's own page (#837) on the same stocks.

@@ -291,3 +291,28 @@ P6 alone comes out as on its page (2.84 > 2.36 and 2.76 > 2.24). $1M, net of cos
 - Netting saves nothing (1.10 against 1.11% a year): P6 trades too little. The executable way costs the overlay less than I feared (gross 1.58 against 1.60).
 - The measured impact adds only 0.03: most of what the round pays is half spread, and it pays much of it on days that are not quarterly days.
 - The day's fade is the weakest part after costs (0.22 and 0.15 alone): without it 6 to 7% traded a day in place of 18%, and at 50% the same Sharpe (2.42 and 2.27).
+
+# Third assignment (2027-01-02, 12:55): how to use fast signals whose own trades are too dear
+
+Groundwork for version 3 of the book. Everything beside version 1, P6, $1 million, settings as frozen; the frozen code is used as it is, from outside. 2012-2023.
+
+## Cycle 10: P6 with an impact that goes by the kind of day
+
+**Written before the look.** P6 trades 4% a day in 130 orders, about $300 each. Impact goes with the root of the order, so at this size the spread and the borrow fee should be most of the cost, and the correction should move the net Sharpe by less than 0.05.
+
+## Cycle 11: fast signals as timing of trades that are made anyway
+
+**Fixed before the look.**
+- *Signals*, high gross and poor net in the lab, different from each other (the lab's gross / turnover / net at $1M): #874 reversal of five days without report and news (1.41 / 59% / 0.48), #1038 pay day (1.62 / 50% / -1.66), #974 styles of tomorrow (1.90 / 132% / -0.78), #279 round of a release (1.76 / 77% / -0.19), #1019 moves of linked companies (1.74 / 60% / 0.50). And the plain mean of the five, prepared like members of the book: that one is the main case, the single ones show where it comes from. All were found on these years, so all gains here are too large.
+- *Waiting.* P6 wants to trade a stock. If the signal is in the third that is against the trade, it waits, at most k days in a row; then it trades in any case. k = 3 and 10.
+- *Waiting and sooner.* The same, and when the signal is in the third that is for the trade, the edge of the cost band is halved.
+- *Priced.* The cost of a dollar traded (half spread and impact) is lowered by what the signal expects of the stock over the next five sessions in the direction of the trade, raised when it is against. What it expects: the slope of the five-session return on the signal, mean of the years before (from 2013 on; nothing in 2012). One number a year, no other setting.
+- *Control:* the same rules with the signal as it was 97, 211 and 331 sessions earlier: as persistent, as many stocks, but out of date.
+- *Plain way:* the signal as an eleventh member of the mix with a weight of 0.5, 1 and 2 members; the frozen cost band decides.
+- *Two ways to trade:* auction, and executable, where I let the fast signal be of 15:45 (fills are 15:50 to 16:00), while the book decides at 15:30.
+- **I expect:** waiting with a right signal +0.1 to 0.15 net at the same trading; with a stale one 0 or a little less (waiting saves no cost, it delays). The priced form best, for it knows the size. The plain way gains more gross and pays most of it back: near 0 in net at weight 1, below 0 at 2. Wrong if stale signals gain as much, or if the plain way wins.
+
+**Cycle 12, written after seeing the auction rows of the mean of five, the quiet reversal and the pay day, before the next look.** Waiting loses, pricing and membership gain; but pricing gains a little with an out-of-date signal as well (+0.1 to 0.25% a year with 2.2% more trading). So part of it may be only that P6 trades too little. Fixed now, mean of five, both ways:
+- *Yardstick without a signal:* P6 with its band at 0.7 and 0.5 of the width. I expect +0.05 net. What pricing adds beyond the band with the same trading is the signal.
+- *Both together:* member at 0.5 and priced. I expect a little more than each alone, not the sum.
+- *New years:* a signal that is half as good as in the lab: half of it is true, the rest is the signal of 97 sessions ago. The expected gain per unit still comes from the full signal of the years before, as it would in life. I expect half of the added return and a t near 2.
