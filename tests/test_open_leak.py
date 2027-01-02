@@ -105,13 +105,9 @@ def data(tmp_path_factory):
     filings.FILINGS_PATH, filings.FILING_CIKS_PATH = paths
 
 
-def _check(data, fn, at="open"):
+def _check(data, fn, at="open", cuts=CUTS):
     _, p, ctx = data
-    return L.check(_alpha(fn, at), p, ctx(), cuts=CUTS)
-
-
-def _found(got):
-    return any(m.kind in (L.LOOK_AHEAD, L.ERROR) for m in got)
+    return L.check(_alpha(fn, at), p, ctx(), cuts=cuts)
 
 
 TABLES = ("eight_ks", "articles", "short_volume", "eight_ks_of_eight_oclock", "news_by_its_stamp",
@@ -128,12 +124,12 @@ def test_honest_use_of_tables_passes(data, name):
 
 @pytest.mark.parametrize("name", [n for n in TABLES if n in O.CHEATS])
 def test_cheats_with_tables_are_found(data, name):
-    assert _found(_check(data, O.CHEATS[name]))
+    assert O.was_found(_check(data, O.CHEATS[name]))
 
 
 @pytest.mark.parametrize("name", sorted(O.NO_TABLES & set(O.CHEATS)))
 def test_cheats_with_prices_are_found_in_the_world_too(data, name):
-    assert _found(_check(data, O.CHEATS[name]))
+    assert O.was_found(_check(data, O.CHEATS[name]))
 
 
 @pytest.mark.parametrize("name", sorted(O.NO_TABLES & set(O.HONEST)))
@@ -183,6 +179,27 @@ def test_a_release_counts_from_the_morning_it_came_out(data):
     from_release = was["avail"] <= was["filed"]
     assert np.array_equal(late, (after & from_release).cast(int).to_numpy())
     assert 0 < late.sum() < len(late)
+
+
+def test_days_with_two_releases_do_not_look_like_a_look_ahead(data):
+    """One before 09:25 and one after it: the first counts, in the world that ends there too."""
+    _, p, _ = data
+
+    def idea(rows):
+        def f(p, ctx):
+            e = rows().with_columns(pl.col("cik").cast(pl.Int64).alias("_i"))
+            return O._sum(p, O._rows(p, e["avail"]), e["_i"], e["value"])
+
+        return f
+
+    got = pl.read_parquet(config.DATA_DIR / "clean/sec/filings.parquet")
+    d = got.with_columns(pl.col("accepted").dt.convert_time_zone("America/New_York").dt.time().alias("c"))
+    early = pl.col("c") < pl.time(9, 25)
+    two = d.group_by("cik", "filed").agg(early.any().alias("a"), early.all().alias("b"))
+    assert two.filter(pl.col("a") & ~pl.col("b")).height > 100
+    assert _check(data, idea(lambda: timing.fund_rows(["eps_sue"])), cuts=range(230, 242)) == []
+    raw = lambda: pl.read_parquet(config.DATA_DIR / timing.FUND)  # noqa: E731
+    assert O.was_found(_check(data, idea(raw), cuts=range(230, 242)))
 
 
 def test_the_open_kind_has_its_own_fundamentals():

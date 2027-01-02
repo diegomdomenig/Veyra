@@ -348,6 +348,11 @@ def tomorrows_news(p, ctx):
     return _sum(p, e["_t"] - 1, e["_i"], w=3)
 
 
+def was_found(problems):
+    """A look-ahead, or the context refused (any other error proves nothing)."""
+    return any(m.kind == "look-ahead" or "TooEarly" in m for m in problems)
+
+
 def main(only):
     from veyra.research import panel, real_leak, timing
     from veyra.research.alphas import Ctx
@@ -363,8 +368,7 @@ def main(only):
                 continue
             info, t = {}, time.time()
             got = real_leak.check(Alpha(f"lab_{name}", "X", "-", "", fn, at=at), p, ctx, info=info)
-            ok = any(m.kind in (real_leak.LOOK_AHEAD, real_leak.ERROR) for m in got) if found \
-                else not got  # fmt: skip
+            ok = was_found(got) if found else not got
             bad += not ok
             took = str(timedelta(seconds=round(time.time() - t)))
             print(f"{'ok ' if ok else 'BAD'} {at:5s} {name:36s} {took} {info['cuts']} "
