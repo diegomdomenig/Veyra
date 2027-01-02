@@ -260,6 +260,7 @@ def test_look_ahead_is_reported(lab):
     t = lab.ask(idea("lab_future", "return ops.delay(ctx.lr, LAG) * 0 + np.roll(p.ret, -1, 0)"))
     r = t["tests"][0]["result"]
     assert t["tests"][0]["verdict"] == "look-ahead suspected" and "future_rows" in r["lookahead"]["synthetic"]
+    assert r["check"]["gb"] > 0 and not list(lab.store.path.parent.glob("cache/scores_*/*"))  # (done: not kept)
 
 
 LOOP = "x = 0\nwhile True:\n    x += {k}\nreturn ctx.lr"
