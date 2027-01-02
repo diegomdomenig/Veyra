@@ -68,6 +68,8 @@ PHILADELPHIA_FROM = date(2016, 1, 1)
 EVENING_SERIES = (r"^(DGS\d+(MO)?|DFII\d+|T10Y2Y|T10Y3M|T5YIE|T10YIE|T5YIFR"
                   r"|(VIX|VXV|VXN|RVX|OVX|GVZ|EVZ)CLS)$")  # fmt: skip
 FILINGS = "clean/sec/filings.parquet"
+RELEASES = "releases"  # not a file: ``releases()``, the earnings releases by company and day
+FUND = "clean/sec/fundamentals.parquet"
 
 
 @dataclass(frozen=True)
@@ -127,9 +129,9 @@ TABLES: list[tuple[str, Table]] = [
     ("clean/sec/fsds/class_map.parquet", _by_accn()),
     ("clean/sec/text/sections/*/*.parquet", _ACCEPTED),
     ("clean/sec/text/*", _by_accn()),
-    # (an earnings item counts from the release, whose time is not in the table)
     ("clean/sec/fundamentals.parquet",
-     Table("avail", posted=("filed",), why="the day after filing; from a release, no time")),
+     Table("avail", rule="release",
+           why="the day after filing; what a release dates, by the acceptance of its 8-K")),
     ("clean/sec/fundamentals_ext.parquet", Table("avail", posted=("filed",), why=_NEXT_DAY)),
     ("clean/sec/ftd.parquet",
      Table(stamp="published", why="the file's time; else a date before known")),
@@ -310,9 +312,14 @@ def _morning_series() -> pl.Series:
     return s.filter(pl.col("release_et") <= MORNING_RELEASE)["series_id"]
 
 
-def _early(t: Table, schema, day: pl.Expr, stamp: str = "") -> pl.Expr:
+def _from_release() -> pl.Expr:
+    """Rows of ``fundamentals.parquet`` that count from the earnings release, not the filing."""
+    return (pl.col("item") == "earnings_ann") | (pl.col("avail") <= pl.col("filed"))
+
+
+def _early(t: Table, schema, day: pl.Expr, stamp: str = "", ends: bool = False) -> pl.Expr:
     """Whether a row was out at 09:25 of ``day``, its day ``known``. ``stamp``: the column where a
-    looked-up time stands."""
+    looked-up time stands. ``ends`` (macro): whether the value that replaces the row was."""
     if t.evening or t.rule in ("day", "declared", "formed"):  # (``_known`` is a day later)
         return pl.lit(True)
     posted = (t.known,) if t.rule == "filed" else t.posted
@@ -332,8 +339,14 @@ def _early(t: Table, schema, day: pl.Expr, stamp: str = "") -> pl.Expr:
         said = _in_time(_new_york("announced_at", schema["announced_at"]), day, None, LATEST_HOUR)
         said = said & (pl.col("date") >= EARNINGS_TIMES_FROM)
         out = form | (~sec & (said | (pl.col("date") < day)))
+    elif t.rule == "release":
+        out = ~_from_release()
+        if stamp:
+            out = out | _in_time(_new_york(stamp, schema[stamp]), day)
     elif t.rule == "macro":
         name, first = pl.col("series_id"), pl.col("realtime_start")
+        if ends:
+            first = pl.col("realtime_end") + pl.duration(days=1)
         early = name.is_in(_morning_series().implode()) & (
             ~name.str.contains("FRBPHI") | (day >= PHILADELPHIA_FROM))  # fmt: skip
         out = (first < day) | (early & (first == day))
@@ -345,6 +358,12 @@ def _early(t: Table, schema, day: pl.Expr, stamp: str = "") -> pl.Expr:
 
 def _from_time(stamp: pl.Expr) -> pl.Expr:
     return nyse_calendar.known_date_expr(stamp)
+
+
+def _with_release(lf: pl.LazyFrame) -> pl.LazyFrame:
+    """Rows of ``fundamentals.parquet`` with the time of their day's release as ``_stamp``."""
+    r = releases().lazy().rename({"known": "avail", "accepted": "_stamp"})
+    return lf.join(r, on=["cik", "avail"], how="left", maintain_order="left")
 
 
 def _known(t: Table, schema, stamp: str = "") -> pl.Expr:
@@ -373,7 +392,7 @@ def _needs(t: Table) -> tuple[str, ...]:
     out = [t.known, t.stamp, t.filed, *t.posted, *t.lookup[:1]]
     out += {"earnings": ["known_best_source", "sec_accepted", "announced_at", "date"],
             "macro": ["series_id", "realtime_start", "date"], "views": ["date"],
-            "declared": ["declaration_date"]}.get(t.rule, [])  # fmt: skip
+            "declared": ["declaration_date"], "release": ["item", "filed", "cik"]}.get(t.rule, [])  # fmt: skip
     return tuple(dict.fromkeys(c for c in out if c))
 
 
@@ -381,10 +400,16 @@ def _needs(t: Table) -> tuple[str, ...]:
 
 
 def early_keys(table: str, key: str, day: date) -> tuple[pl.Series, pl.Series]:
-    """Of the rows of ``table`` (a table of filings) filed in the ten days to ``day``: the keys of
-    those that were out at 09:25 of ``day``, and of those that were not."""
-    f = config.DATA_DIR / table
+    """Of the rows of ``table`` (a table of filings) filed or accepted in the ten days to ``day``:
+    the keys of those that were out at 09:25 of ``day``, and of those that were not. For
+    ``RELEASES`` the companies whose releases of ``day`` were out by then."""
     none = pl.Series([], dtype=pl.String)
+    if table == RELEASES:
+        r = releases(day)
+        late = ~_in_time(_new_york("accepted", r.schema["accepted"]), pl.lit(day))
+        r = r.with_columns(late.alias("late"))
+        return r.filter(~pl.col("late"))[key], r.filter("late")[key]
+    f = config.DATA_DIR / table
     if not f.exists():
         return none, none
     lf = pl.scan_parquet(f)
@@ -394,10 +419,40 @@ def early_keys(table: str, key: str, day: date) -> tuple[pl.Series, pl.Series]:
     # (one held back is late on the day of its date only)
     late = ~_in_time(a, d) | ((filed == d) & ~_in_time(a, d, filed))
     got = (
-        lf.filter(filed.is_between(day - timedelta(days=10), day) & _is_time(a))
+        lf.filter((filed <= day) & _is_time(a) & (
+            pl.max_horizontal(filed, a.dt.date()) >= day - timedelta(days=10)))
         .select(key, late.alias("late")).collect()
     )  # fmt: skip
     return got.filter(~pl.col("late"))[key].unique(), got.filter("late")[key].unique()
+
+
+def releases(day: date | None = None) -> pl.DataFrame:
+    """Earnings releases (8-Ks with item 2.02) as ``cik``, ``known`` (``sec.filings.announcements``)
+    and ``accepted``: of several on one day the last, since the table does not say which of them had
+    the figures (0.7% of the days). Only those ``known`` on ``day`` when it is given."""
+    from veyra.sec import filings
+
+    one = ["cik", "known"]
+    if not filings.FILINGS_PATH.exists():
+        return pl.DataFrame(schema={"cik": pl.String, "known": pl.Date,
+                                    "accepted": pl.Datetime("us", "UTC")})  # fmt: skip
+    lf = pl.scan_parquet(filings.FILINGS_PATH).filter(
+        (pl.col("form") == "8-K") & pl.col("accepted").is_not_null()
+        & pl.col("items").str.contains(filings.EARNINGS_ITEM, literal=True)
+    )  # fmt: skip
+    if day is not None:
+        near = pl.lit(datetime(day.year, day.month, day.day, tzinfo=UTC))
+        lf = lf.filter(pl.col("accepted").is_between(near - timedelta(days=2),
+                                                     near + timedelta(days=2)))  # fmt: skip
+    df = lf.select("accn", "cik", "accepted").collect()
+    if filings.FILING_CIKS_PATH.exists():
+        pairs = pl.scan_parquet(filings.FILING_CIKS_PATH).filter(
+            pl.col("accn").is_in(df["accn"].implode()))  # fmt: skip
+        df = filings.expand(df, pairs.collect())
+    df = df.with_columns(filings.known_from(pl.col("accepted")).alias("known"))
+    if day is not None:
+        df = df.filter(pl.col("known") == day)
+    return df.group_by(one).agg(pl.col("accepted").max()).sort(one)
 
 
 def usable(lf: pl.LazyFrame, rel: str, day: date, known: str = "", keys=early_keys) -> pl.LazyFrame:
@@ -422,7 +477,9 @@ def usable_expr(schema, rel: str, day: date, known: str = "", keys=early_keys) -
                 (pl.col(t.known) == d) & k.is_in(early.implode()))  # fmt: skip
         return keep.fill_null(False)
     k = pl.col(known) if known else _known(t, schema)
-    early = _early(t, schema, d)
+    early = _early(t, schema, d, ends=known == "known_end")
+    if t.rule == "release":
+        early = early | pl.col("cik").is_in(keys(RELEASES, "cik", day)[0].implode())
     if t.lookup and t.lookup[0] in schema:
         out, late = keys(t.lookup[1], t.lookup[2], day)
         key = pl.col(t.lookup[0])
@@ -509,6 +566,9 @@ def events(p, at: str, path, columns: Sequence[str] = ()) -> pl.DataFrame:
             pl.col(key).alias(col), pl.col(src).alias("_stamp")).unique(col)  # fmt: skip
         lf = lf.join(times, on=col, how="left", maintain_order="left")
         schema, stamp = dict(lf.collect_schema()), "_stamp"
+    if t.rule == "release" and at == "open":
+        lf = _with_release(lf)
+        schema, stamp = dict(lf.collect_schema()), "_stamp"
     lf = lf.with_columns(_known(t, schema, stamp).alias("_known"))
     last = np.asarray(p.dates[-1]).astype("datetime64[D]").item()
     lf = lf.filter(pl.col("_known") <= last)
@@ -526,3 +586,98 @@ def events(p, at: str, path, columns: Sequence[str] = ()) -> pl.DataFrame:
         )
     new = [c for c in ("_t", "_i", "_j", "_k") if c in df.columns]
     return df.filter(pl.col("_t") < len(p.dates)).select(*columns, *new)
+
+
+# --------------------------------------------------------------------------- arrays of the open kind
+# ``ctx.fund``, ``ctx.news_count`` and ``ctx.macro``: the arrays of the library have on row t what
+# was out by 15:30 of t. These have what was out by 09:25, by the rules above.
+
+
+def fund_items(items: Iterable[str]) -> list[str]:
+    """Those of ``items`` whose row t can hold something of day t itself: what an earnings release
+    dates. All others count from the day after they were filed, so row t is right at 09:25 too
+    (``mcap`` is another matter: it holds the close of t)."""
+    from veyra.sec.fundamentals import ANNOUNCED_ITEMS, ANNOUNCEMENT_ITEM
+
+    return [i for i in items if i in ANNOUNCED_ITEMS or i == ANNOUNCEMENT_ITEM]
+
+
+def fund_rows(items: Sequence[str]) -> pl.DataFrame:
+    """The rows of ``fundamentals.parquet`` of ``items`` with ``avail`` for a decision at 09:25: a
+    release after 09:25 of its day counts from the next one."""
+    lf = pl.scan_parquet(config.DATA_DIR / FUND).filter(pl.col("item").is_in(list(items)))
+    lf = _with_release(lf)
+    early = _early(table_of(FUND), lf.collect_schema(), pl.col("avail"), "_stamp")
+    day = pl.col("avail")
+    return lf.with_columns(
+        pl.when(early).then(day).otherwise(day + pl.duration(days=1)).alias("avail")
+    ).drop("_stamp").collect()  # fmt: skip
+
+
+def fund(p, item: str) -> np.ndarray:
+    """``item`` (one of :func:`fund_items`) on the panel as known at 09:25 of each session. Kept as
+    ``at_open/<item>.npy`` in the folder of the arrays of 15:30 (``research.fund``), which stay as
+    they are; made again when a table it comes from, or this module, changes."""
+    from veyra.research import fund as F
+    from veyra.research import sources
+    from veyra.sec import ciks, filings, fundamentals
+
+    d = F._dir(p) / "at_open"  # (a folder of its own: ``derived`` goes by the files beside)
+    path = d / f"{item}.npy"
+    made_from = [fundamentals.FUND_PATH, ciks.PATH, filings.FILINGS_PATH, filings.FILING_CIKS_PATH]
+    now = F._stamp(made_from) + "\n" + sources.own_code(("veyra.research.timing",))
+    if not F._fresh(path, now):
+        a = fundamentals.asof(fund_rows([item]), item, p.dates, ciks.for_ids(p.ids))[0]
+        d.mkdir(parents=True, exist_ok=True)
+        tmp = d / f"{item}.{os.getpid()}.tmp.npy"
+        np.save(tmp, a.astype(np.float32))
+        F._made_from(path).unlink(missing_ok=True)
+        try:
+            os.replace(tmp, path)
+        except PermissionError:  # another process has it open: it made the same
+            tmp.unlink(missing_ok=True)
+            return a.astype(p.ret.dtype)
+        F.write_text(F._made_from(path), now)
+    return np.load(path).astype(p.ret.dtype, copy=False)
+
+
+def build(p) -> None:
+    """Make the arrays of :func:`fund` that are missing (a minute at most). To be called before
+    ideas run: an idea may not write."""
+    from veyra.research import fund as F
+
+    for item in fund_items(F.ITEMS):
+        fund(p, item)
+
+
+def news_count(p, at: str, max_tickers: int = 3) -> np.ndarray:
+    """(T, N) number of Benzinga articles about a stock since the last decision: row t has those
+    that count from the decision of t on. Only articles that name at most ``max_tickers`` stocks;
+    0 where there are none, NaN before the archive (May 2009)."""
+    e = events(p, at, "clean/benzinga/news_tickers.parquet", ["id", "n_tickers"])
+    e = e.filter(pl.col("n_tickers") <= max_tickers).group_by("id", "_i").agg(pl.col("_t").min())
+    e = e.group_by("_t", "_i").agg(pl.len().alias("n"))
+    x = np.zeros(p.ret.shape, dtype=p.ret.dtype)
+    x[e["_t"].to_numpy(), e["_i"].to_numpy()] = e["n"].to_numpy()
+    x[: np.searchsorted(p.dates, np.datetime64("2009-05-01"))] = np.nan
+    return x
+
+
+def macro(dates: np.ndarray, at: str, series_id: str, lag: int = 0,
+          backfill: bool | None = None) -> np.ndarray:  # fmt: skip
+    """(T,) the latest value of a FRED series that the decision of each session knows
+    (``veyra.macro.asof``, which has the arguments; that gives what is out at 15:30)."""
+    from veyra.macro import asof as A
+
+    v = None
+    if at == "open":
+        v = A.load(series_id)
+        t, one = table_of("clean/macro/vintages.parquet"), pl.duration(days=1)
+        v = v.with_columns(
+            pl.when(_early(t, v.schema, pl.col(c), ends=c == "known_end")).then(pl.col(c))
+            .otherwise(pl.col(c) + one).alias(c)
+            for c in ("known", "known_est", "known_end") if c in v.columns
+        )  # fmt: skip
+    days = pl.Series(np.asarray(dates).astype("datetime64[D]")).cast(pl.Date)
+    got = A.asof(series_id, days, lag=lag, backfill=backfill, vintages=v)["value"]
+    return got.cast(pl.Float64).fill_null(np.nan).to_numpy()

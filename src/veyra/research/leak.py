@@ -19,8 +19,9 @@ Four reusable assertions:
   unchanged (on ``synthetic(T=1300, low_turnover=True)`` or any panel longer than the cap).
 
 **Alphas of the opening auction** (``Alpha.at == "open"``) decide at 09:25. For them the same-day
-test moves all of row t that a session makes: the fields above, the open and ``r_on``, every
-fundamental (row t holds what is filed until 15:30), and a few names have no bar at all. The snapshot
+test moves all of row t that a session makes: the fields above, the open and ``r_on``, the fundamentals
+that can hold something of the day itself (``mcap``, what an earnings release dates; the others were
+filed the day before at the latest), and a few names have no bar at all. The snapshot
 of 09:25 (``last_0925``, ``r_0925`` ...), the splits and dividends of t and the members stay. The
 context they get is that of their kind: the fields of 15:30 raise an error. An alpha of the
 closing auction may use the snapshot of 09:25 of t as well.
@@ -70,7 +71,7 @@ from dataclasses import replace
 import numpy as np
 
 from veyra.research import fund as fundmod
-from veyra.research import ops, snapshot
+from veyra.research import ops, snapshot, timing
 from veyra.research.alphas.base import SNAP_0925, Alpha, Ctx
 from veyra.research.panel import LOOKBACK_SESSIONS, Panel
 
@@ -318,8 +319,9 @@ def _move_close(p: Panel, fund, t: int, rng: np.random.Generator):
 
 def _move_day(p: Panel, fund, t: int, rng: np.random.Generator):
     """(panel, fund) with everything a session makes of row t changed, for an alpha that decides
-    before it: ``_move_close``, the open and ``r_on``, every fundamental, and a share ``NO_BAR`` of
-    the names without a bar."""
+    before it: ``_move_close``, the open and ``r_on``, the fundamentals that an earnings release can
+    change that day (``<item>__open``, as known at 09:25, stays), and a share ``NO_BAR`` of the names
+    without a bar."""
     p2, f2 = _move_close(p, fund, t, rng)
     gone = rng.random(p.N) < NO_BAR
     fields = {k: _bump(getattr(p, k), t, rng) for k in MORNING if getattr(p, k) is not None}
@@ -327,7 +329,8 @@ def _move_day(p: Panel, fund, t: int, rng: np.random.Generator):
     for v in fields.values():
         v[t, gone] = np.nan
     if fund is not None:
-        f2 = {k: _bump(np.asarray(v), t, rng) for k, v in f2.items()}
+        late = timing.fund_items(fund)
+        f2 = {k: _bump(np.asarray(v), t, rng) if k in late else v for k, v in f2.items()}
     return replace(p2, **fields), f2
 
 
