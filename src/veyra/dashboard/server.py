@@ -3,10 +3,11 @@
 Binds to 127.0.0.1 only. ``GET /`` serves the page and
 
 - ``GET /api/snapshot``: the Data tab (``veyra.dashboard.build``), built on first use; ``POST /api/refresh`` measures it again from what is on disk;
+- ``GET /api/daily``: the list of daily alphas (``veyra.dashboard.daily``); ``GET /api/daily/alpha?id=<test>``: one page;
 - ``GET /api/intraday``: the lists of alphas and strategies (``veyra.dashboard.intraday``);
 - ``GET /api/intraday/alpha?name=<alpha>`` and ``GET /api/intraday/strategy?key=<strategy>``: one page each.
 
-The intraday payloads follow their files: a request after a file has changed reads it again.
+The daily and intraday payloads follow their files: a request after a file has changed reads it again.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from veyra.dashboard import build, intraday
+from veyra.dashboard import build, daily, intraday
 
 log = logging.getLogger(__name__)
 
@@ -31,7 +32,7 @@ TYPES = {
     ".js": "text/javascript",
     ".svg": "image/svg+xml",
 }
-_data, _pages = threading.Lock(), threading.Lock()  # one rebuild at a time for the Data tab, one for the Intraday tab
+_data, _pages = threading.Lock(), threading.Lock()  # one rebuild at a time for the Data tab, one for the alphas' pages
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -67,6 +68,8 @@ class Handler(BaseHTTPRequestHandler):
         path, query = url.path, parse_qs(url.query)
         api = {
             "/api/snapshot": build.load,
+            "/api/daily": daily.overview,
+            "/api/daily/alpha": lambda: daily.alpha_page(query.get("id", [""])[0]),
             "/api/intraday": intraday.overview,
             "/api/intraday/alpha": lambda: intraday.alpha_page(query.get("name", [""])[0]),
             "/api/intraday/strategy": lambda: intraday.strategy_page(query.get("key", [""])[0]),

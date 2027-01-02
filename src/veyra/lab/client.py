@@ -62,6 +62,7 @@ def add_parser(sub) -> None:
     c.add_argument("id", type=number)
     c.add_argument("text", nargs="+")
     cmd("count", "how many tests so far, and the luck bar", "json")
+    cmd("pages", "the good tests day by day, for the Daily tab of the dashboard")
     c = cmd("holdout", "chosen tests on the sealed years 2024-2026: one look, which is logged")
     c.add_argument("tests", type=number, nargs="+")
     c.add_argument("--yes", action="store_true", help="the holdout is to be opened for this")
@@ -104,6 +105,10 @@ def run(args: argparse.Namespace) -> None:
         print("noted")
     elif args.action == "holdout":
         _holdout(st, args)
+    elif args.action == "pages":
+        from veyra.lab import pages
+
+        pages.main()
     elif args.action == "count":
         _count(st, args.json)
 

@@ -140,9 +140,9 @@ const tipRow = (label, value, color) =>
 
 // --------------------------------------------------------------------------- charts
 // horizontal bars with labels on the left and values at the bar ends
-function hbars(host, items, { colorBy = "sign", vfmt = (v) => fmt.n(v), domain = null } = {}) {
+function hbars(host, items, { colorBy = "sign", vfmt = (v) => fmt.n(v), domain = null, left = 128 } = {}) {
   const W = Math.max(260, host.clientWidth);
-  const rowH = 28, m = { l: 128, r: 44, t: 4, b: 4 };
+  const rowH = 28, m = { l: left, r: 44, t: 4, b: 4 };
   const H = m.t + m.b + rowH * items.length;
   const vals = items.map((x) => x.value ?? 0);
   let lo = domain ? domain[0] : Math.min(0, ...vals), hi = domain ? domain[1] : Math.max(0, ...vals);
@@ -358,13 +358,6 @@ const tile = (label, value, note) => h("div", { class: "card tile" },
   h("div", { class: "label" }, label), h("div", { class: "value" }, value), h("div", { class: "note" }, note));
 const kpi = (k, v, title) => h("div", { class: "kpi", title }, h("div", { class: "k" }, k), h("div", { class: "v" }, v));
 
-// --------------------------------------------------------------------------- daily page: a fresh start
-function renderDaily(main) {
-  main.replaceChildren(h("div", { class: "page" },
-    h("div", { class: "page-head" }, h("h1", {}, "Daily")),
-    h("div", { class: "card blank" }, h("h2", {}, "No daily alphas yet"), h("p", {}, "Fresh start on 31 December 2026. New daily alphas will appear here."))));
-}
-
 // --------------------------------------------------------------------------- shell
 function render() {
   const main = $("#main");
@@ -374,9 +367,9 @@ function render() {
     if (n.dataset.tab === S.tab) n.setAttribute("aria-current", "page"); else n.removeAttribute("aria-current");
   }
   if (S.snap) $("#count-data").textContent = S.snap.datasets.length;
-  if (S.tab === "intraday") { renderIntraday(main); return; } // has its own data (intraday.js)
-  $("#built").textContent = "";
+  if (S.tab === "intraday") { renderIntraday(main); return; } // these two have their own data (intraday.js, daily.js)
   if (S.tab === "daily") { renderDaily(main); return; }
+  $("#built").textContent = "";
   if (!S.snap) { main.replaceChildren(h("div", { class: "page" }, h("p", { class: "empty" }, "Loading the data overview…"))); return; }
   const t = new Date(S.snap.built);
   $("#built").textContent = "Measured " + t.toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -387,11 +380,12 @@ function route() {
   const [tab, ...rest] = location.hash.replace(/^#/, "").split("/").map((x) => { try { return decodeURIComponent(x); } catch { return x; } });
   S.tab = ["daily", "intraday"].includes(tab) ? tab : "data";
   if (S.tab === "intraday") intradayRoute(rest);
+  if (S.tab === "daily") dailyRoute(rest);
   render();
 }
 
 async function load(refresh = false) {
-  if (refresh && S.tab !== "data") return intradayReload();
+  if (refresh && S.tab !== "data") return S.tab === "daily" ? dailyReload() : intradayReload();
   const btn = $("#refresh");
   if (refresh) { btn.disabled = true; btn.classList.add("busy"); btn.lastElementChild.textContent = "Refreshing…"; }
   try {
