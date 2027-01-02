@@ -228,7 +228,7 @@ def _sharpe(x) -> float:
 
 def result(ev, near: dict, count: dict, factors, names_a_day: float) -> dict:
     """What is stored and shown of an evaluation (``fast_eval``, both neutralisations)."""
-    from veyra.research import risk
+    from veyra.research import risk, timing
 
     s, a = ev.summary, ev.alpha
     h0 = next(r for r in ev.by_halflife if r["halflife"] == 0)
@@ -241,8 +241,8 @@ def result(ev, near: dict, count: dict, factors, names_a_day: float) -> dict:
     corr = {k[5:]: v for k, v in style.items() if k.startswith("corr_") and v == v}
     other = ev.other.summary if ev.other else {}
     n = {
-        "window": f"{ev.start} to {ev.end}", "at": a.at, "neutral": a.neutral, "transform": a.transform,
-        "scale": a.scale, "gated": a.gated,
+        "window": f"{ev.start} to {ev.end}", "at": a.at, "decided": timing.clock(a.at),
+        "neutral": a.neutral, "transform": a.transform, "scale": a.scale, "gated": a.gated,
         "sharpe": h0["sharpe_gross"], "t": s["pnl_t_h0"], "ann": h0["ann_ret_gross"],
         "sharpe_best": s["sharpe_gross_best"], "halflife": s["halflife_gross"],
         "other_neutral": ev.other.alpha.neutral if ev.other else None,
@@ -363,9 +363,9 @@ def _f(x, how: str = ".2f") -> str:
     return "-" if x is None else format(x, how)
 
 
-AUCTION = {  # kind -> when it decides, trades, and what a day of its P&L is
-    "close": "decided at 15:30, traded in the closing auction, held from close to close",
-    "open": "decided at 09:25, traded in the opening auction, held from open to open",
+AUCTION = {  # kind -> where it trades, and what a day of its P&L is
+    "close": "traded in the closing auction, held from close to close",
+    "open": "traded in the opening auction, held from open to open",
 }
 # measured by ``opening.auction_dollars``: how little can be traded there
 SMALL_OPEN = ("Capacity     the opening auction is about 0.75% of a median stock's daily volume, about"
@@ -387,7 +387,7 @@ def text(t: dict) -> str:
     out = [
         head,
         f"VERDICT: {t['verdict']}",
-        f"auction {r['at']}: {AUCTION[r['at']]}",
+        f"auction {r['at']}: decided at {r['decided']}, {AUCTION[r['at']]}",
         f"window {r['window']}, neutral to {r['neutral']}{extra}; Sharpe ratios are gross unless said",
         f"Sharpe       {_f(r['sharpe'])} unsmoothed (t {_f(r['t'])}, {_f(r['ann'], '.1%')} a year);"
         f" best {_f(r['sharpe_best'])} at half-life {_f(r['halflife'], 'g')};"

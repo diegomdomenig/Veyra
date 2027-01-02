@@ -143,7 +143,7 @@ def library_tests(path: Path) -> int:
 
 def tables() -> tuple[list[str], list[str], list[str]]:
     """The files behind the arrays that come ready made, so that no read of an idea shows them:
-    those of every answer (fundamentals and the snapshots of 15:30 and 09:25; positions are
+    those of every answer (fundamentals and the snapshots of the two decisions; positions are
     neutral to size), those of what the library's helpers keep on the disk, and those of every
     idea at the open (the auction's prices)."""
     from veyra.intraday import premarket, trades
