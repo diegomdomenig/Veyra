@@ -112,7 +112,7 @@ class Lab:
 
     def wait(self, job: int, seconds: float = 90) -> dict:
         end = time.monotonic() + seconds
-        while (j := self.store.job(job))["state"] in ("queued", "running"):
+        while (j := self.store.job(job))["state"] not in ("done", "failed"):
             assert time.monotonic() < end, f"job {job} still {j['state']}"
             time.sleep(0.05)
         j["tests"] = [self.store.test(i) for i in j["tests"]]
@@ -998,7 +998,8 @@ def test_a_waiting_client_is_told_that_the_lab_rests(tmp_path, capsys):
                       "(1, ?, 'paused until 16:15 New York: live trading', 0, 1)", (time.time() + 99,))  # fmt: skip
     f = tmp_path / "i.py"
     f.write_text(REVERSAL, encoding="utf-8")
-    args = types.SimpleNamespace(author="x", leak=False, again=False, action="test", file=f, wait=False, json=False)
+    args = types.SimpleNamespace(author="x", leak=False, again=False, action="test", file=f, wait=False, wait_check=False,
+                                 json=False)
     client._send(st, args)
     assert "(the lab is paused until 16:15 New York: live trading)" in capsys.readouterr().out
     assert "service: paused until 16:15 New York" in client.status(st)
@@ -1400,6 +1401,64 @@ def test_a_worker_may_end_at_any_moment(tmp_path):
     b, c = (st.test(i) for i in j["tests"][1:])
     assert (j["state"], j["tests"][0], b["error"]) == ("done", a, "hangs")
     assert c["name"] == "lab_c" and c["error"].startswith("not tested") and "3 times" in c["error"]
+
+
+def test_numbers_come_before_checks(tmp_path, monkeypatch):
+    """A job with its numbers goes behind those that want them; then one alpha is checked at a time,
+    the best first, by one worker at a time, whatever ends in between."""
+    st, job = queued(tmp_path, REVERSAL, "lab_a", "lab_b")
+    a, b = (add(st, job, n, check=True) for n in ("lab_a", "lab_b"))
+    with st.write():
+        st.db.execute("UPDATE tests SET sharpe = id")
+    st.finish(job)
+    new = st.submit(LONG, "x", "g.py")
+    assert st.job(job)["state"] == "to check" and st.count()["checks"] == 2
+    st.register(2)
+    j = st.claim(1)
+    assert (j["id"], j["check"]) == (new, None) and st.claim(2, lambda test: False) is None
+    asked = []
+    j = st.claim(2, lambda test: asked.append(test) or True)
+    assert (j["id"], j["check"]) == (job, ("lab_b", b)) and set(asked) == {b}
+    assert st.job(job)["state"] == "checking"
+    st.finish(new, "nothing")
+    assert st.claim(1) is None  # one check at a time
+    for end in (lambda: st.requeue(job, "a dead worker"), st.orphans):  # also a service that is gone
+        end()
+        st.register(2)
+        assert st.job(job)["state"] == "to check" and st.claim(2)["check"] == ("lab_b", b)
+    st.tested(job, "lab_b", b)
+    st.finish(job)
+    # a check that has waited long goes first when somebody else can give numbers
+    newer = st.submit(REVERSAL + "#", "x", "h.py")
+    monkeypatch.setattr(store, "LATE", 0.0)
+    assert st.claim(2)["id"] == newer
+    st.requeue(newer, "stopped")
+    st.stage(1, "idle")
+    st.stage(2, "idle")
+    assert st.claim(2)["check"] == ("lab_a", a) and st.claim(1)["id"] == newer
+    st.lost(job, "lab_a", "too slow", "look-ahead, real data")
+    assert st.job(job)["state"] == "done" and st.test(a)["result"]["lookahead"]["stopped"] == "too slow"
+
+
+def test_what_a_check_needs(tmp_path, monkeypatch):
+    """As much as one of the same file took before, else one of the same author."""
+    st, job = queued(tmp_path, REVERSAL, "lab_a", "lab_b")
+    a, b = add(st, job, "lab_a"), add(st, job, "lab_b")
+    assert st.needs(a) is None
+    st.too_little(b, 3.4)
+    other = st.add_test({"job": 0, "idea": 2, "author": "x", "name": "lab_z", "status": "ok", "config": "z",
+                         "thesis": "", "data": "", "result": "{}"}, np.arange(1).astype("datetime64[D]"), *np.ones((2, 1)))
+    assert st.needs(a) == st.needs(other) == 3.4
+    w = types.SimpleNamespace(store=st, pid=1)
+    monkeypatch.setattr(worker.memory, "private_gb", lambda pid: 1.0)
+    for free, fits in ((2.3, False), (2.5, True)):  # beside the worker's own 1 GB
+        monkeypatch.setattr(worker.memory, "free_gb", lambda free=free: service.KEEP_FREE + service.MARGIN + free)
+        assert worker.Worker.fits(w, a) is fits
+    st.register(2)  # another one needs room for its numbers
+    assert not worker.Worker.fits(w, a)
+    with memory.Peak() as peak:
+        pass
+    assert peak.gb > 0
 
 
 def test_a_job_does_not_come_back_for_ever(tmp_path):

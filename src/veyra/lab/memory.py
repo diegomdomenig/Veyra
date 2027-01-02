@@ -4,6 +4,8 @@ the priority of this process (Windows API, no psutil)."""
 from __future__ import annotations
 
 import ctypes
+import os
+import threading
 from ctypes import wintypes as w
 
 GB = 1 << 30
@@ -82,6 +84,26 @@ def peak_gb(pid: int) -> float:
         return c.peak_pagefile / GB if ok else 0.0
     finally:
         _k32.CloseHandle(h)
+
+
+class Peak:
+    """``with Peak() as peak``: the most private memory of this process meanwhile, ``peak.gb``."""
+
+    def __enter__(self) -> Peak:
+        self.gb, self._over = 0.0, threading.Event()
+        self._thread = threading.Thread(target=self._look, daemon=True)
+        self._thread.start()
+        return self
+
+    def _look(self) -> None:
+        while True:
+            self.gb = max(self.gb, private_gb(os.getpid()))
+            if self._over.wait(0.02):
+                return
+
+    def __exit__(self, *_) -> None:
+        self._over.set()
+        self._thread.join()
 
 
 def _job() -> int:

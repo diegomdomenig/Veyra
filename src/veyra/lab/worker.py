@@ -5,9 +5,10 @@ idea asks for it. Both read the same panel and share one context (``Ctx.view``).
 
 For each job: load the idea file (``guard``), then for each of its alphas compute the score,
 evaluate it on ``is`` (2012-2023, both neutralisations), compare its P&L with everything
-tested before and store the result; at last the look-ahead checks of those worth it (a t of
-the P&L of ``answer.WEAK_T`` or more, or on request). The result is stored before the checks,
-so an idea whose check runs out of time keeps its numbers.
+tested before and store the result. Those worth it (a Sharpe ratio above the luck bar, or on request)
+then wait for their look-ahead checks, which take minutes where the numbers take seconds: one alpha
+at a time, by one worker at a time, when no job wants numbers (``Store.claim``) and the memory is there
+that such a check took before (``Worker.fits``). Until then the verdict says "pending".
 
 One idea must not change what the next one reads:
 
@@ -32,6 +33,7 @@ from __future__ import annotations
 
 import contextlib
 import difflib
+import hashlib
 import importlib
 import json
 import logging
@@ -46,8 +48,9 @@ from pathlib import Path
 import numpy as np
 import polars as pl
 
+import veyra
 from veyra import config
-from veyra.lab import answer, guard, memory, trading
+from veyra.lab import answer, guard, memory, service, trading
 from veyra.lab.guard import freeze
 from veyra.lab.store import Store
 from veyra.research import (
@@ -74,6 +77,9 @@ WINDOW = "is"  # the only window the lab knows
 WARMUP = 300  # sessions computed before the window, as in ``library``: the same disk cache
 CAP = 10.0  # GB of private memory a worker can get (short-volume tables take 8); more fails
 TRIM = 1.8  # GB above which the shared arrays in memory are dropped too
+CHECK = 3.0  # GB a look-ahead check is taken to need when none like it was done before
+MOST = 5.0  # GB with which a check is tried, whatever it needed before
+BESIDE = 1.0  # GB left to another worker for its numbers while a check runs
 RECYCLE = 3.0  # GB above which the worker ends after a job and a new one takes its place
 REFRESH = 900.0  # seconds between two looks at the library's stored P&L
 POLL = 0.1
@@ -239,6 +245,10 @@ class Worker:
             setattr(self.p, k, guard.Fixed(v))
         keep = store.path.parent / "cache"
         guard.keep = str(keep)
+        # scores of the tests whose look-ahead check is to come; with other code they might differ
+        code = sorted(f"{f} {guard.stamp(f)}" for f in Path(veyra.__file__).parent.rglob("*.py"))
+        code = hashlib.blake2b("".join([evaluate.current_panel(), *code]).encode(), digest_size=4)
+        self.scores = keep / f"scores_{code.hexdigest()}"
         guard.sweep()
         # one worker makes what all of them need; what the fence lets through is part of it
         real_leak.SHARED = keep / f"worlds_{sources.own_code(('veyra.lab.guard',))}"
@@ -293,13 +303,13 @@ class Worker:
     def run(self) -> None:
         self.store.stage(self.pid, "idle")
         while True:
-            service = self.store.row("SELECT stop, hold FROM service") or {"stop": 0, "hold": 0}
-            if service["stop"]:
+            told = self.store.row("SELECT stop, hold FROM service") or {"stop": 0, "hold": 0}
+            if told["stop"]:
                 return
             if self.stale():
                 log.info("worker %d ends: the data were built again", self.pid)
                 return
-            job = None if service["hold"] else self.store.claim(self.pid)
+            job = None if told["hold"] else self.store.claim(self.pid, self.fits)
             if job is None:
                 time.sleep(POLL)
                 continue
@@ -316,6 +326,14 @@ class Worker:
                 log.info("worker %d ends: %s", self.pid, self.ending)
                 return
             self.refresh()
+
+    def fits(self, test: int) -> bool:
+        """Whether the memory is there that the look-ahead check of ``test`` is likely to take. To
+        try without it costs minutes: it fails at the end, and the worker starts anew."""
+        need = min(self.store.needs(test) or CHECK, MOST)
+        alone = self.store.row("SELECT COUNT(*) n FROM workers")["n"] < 2
+        room = memory.free_gb() - service.KEEP_FREE - service.MARGIN - (0 if alone else BESIDE)
+        return memory.private_gb(self.pid) + room >= need
 
     def stale(self) -> bool:
         """Whether the panel, or a table behind the arrays held in memory, was built again since
@@ -337,15 +355,17 @@ class Worker:
     # ------------------------------------------------------------------- one job
 
     def job(self, job: dict) -> None:
-        code = ""
+        """The numbers of a job's alphas, or the check of one of them."""
+        code, check = "", job["check"]
+        do = self._check if check else self._alphas
         guard.reads.clear()
         try:
             if job["alpha"]:
-                self._alphas(job, [named(job["alpha"])], "")
+                do(job, [named(job["alpha"])], "")
             else:
                 code = self.store.row("SELECT code FROM ideas WHERE id = ?", job["idea"])["code"]
                 with guard.private(code) as alphas:
-                    self._alphas(job, alphas, code)
+                    do(job, alphas, code)
         except BaseException as e:  # noqa: BLE001 - the file's fault (Ctrl-C does not get here)
             why = guard.where(e, code)
             if isinstance(e, Rebuilt):  # (and what this worker holds in memory is as old)
@@ -358,8 +378,7 @@ class Worker:
                 self.store.requeue(job["id"], f"the PC is short of memory: {why}",
                                    blame=held + _asked(e) > memory.BIG, wait=True)  # fmt: skip
                 return
-            self.store.failed(job, None, why)
-            self.store.finish(job["id"], why)
+            self.store.lost(job["id"], check and check[0], why, "look-ahead" if check else "load")
             return
         self.store.finish(job["id"])
 
@@ -368,30 +387,41 @@ class Worker:
 
     def _alphas(self, job: dict, alphas: list[Alpha], code: str) -> None:
         left = self.store.loaded(job["id"], {a.name: a.at for a in alphas})
-        check = []
         for a in alphas:
-            if a.name not in left:
-                continue
-            if i := left[a.name]:  # tested before the last worker on this job ended
-                check.append((i, a, self.store.test(i)["result"]))
+            if a.name not in left or left[a.name]:  # tested before the last worker on this job ended
                 continue
             try:
-                i, result = self.test(job, a, code)
+                self.test(job, a, code)
             except BaseException as e:  # noqa: BLE001 - its variants still run
                 if self.innocent(e):
                     raise
                 log.info("%s failed", a.name, exc_info=True)
                 self.store.failed(job, a.name, guard.where(e, code))
-                continue
-            if result is not None:
-                check.append((i, a, result))
-        for i, a, result in check:
-            self.look_ahead(job, i, a, result, code)
 
-    def test(self, job: dict, a: Alpha, code: str) -> tuple[int, dict | None]:
-        """Evaluate one alpha and store it: (test, result when its look-ahead checks are to be
-        done, else None). The same configuration is not computed twice: it gives the earlier
-        test."""
+    def _check(self, job: dict, alphas: list[Alpha], code: str) -> None:
+        name, i = job["check"]
+        r = self.store.test(i)["result"]
+        if not r["lookahead"].get("pending"):  # another job with this idea was first
+            self.store.tested(job["id"], name, i)
+            return
+        t0 = time.monotonic()
+        self.ctx.evict(self.keep)
+        self.ctx._cache.clear()  # the worlds have their own
+        try:
+            with memory.Peak() as peak:
+                self.look_ahead(job, i, next(a for a in alphas if a.name == name), r, code)
+        except BaseException as e:
+            if self.innocent(e) and no_memory(e):
+                self.store.too_little(i, round(peak.gb + _asked(e) + 0.5, 1))
+            raise
+        with contextlib.suppress(OSError):  # (still mapped: ``guard.sweep`` takes it later)
+            (self.scores / f"{i}.npy").unlink(missing_ok=True)
+        r["check"] = {"gb": round(peak.gb, 1), "seconds": round(time.monotonic() - t0, 1)}
+        self.store.update_result(i, r)
+
+    def test(self, job: dict, a: Alpha, code: str) -> None:
+        """Evaluate one alpha and store it. The same configuration is not computed twice: it gives
+        the earlier test."""
         stamp = evaluate.current_panel()
         conf = guard.fingerprint(a, code)
         old = self.store.known(conf, stamp)
@@ -403,9 +433,9 @@ class Worker:
         if old and not job["again"]:
             look = r["lookahead"]
             to_do = look["synthetic"] == answer.UNCHECKED and (job["leak"] or "stopped" not in look)
-            to_do = to_do and (job["leak"] or abs(r["t"] or 0) >= answer.WEAK_T)
+            to_do = to_do and (job["leak"] or self.worth_a_check(r))
             self.store.tested(job["id"], a.name, old, check=to_do)
-            return old, r if to_do else None
+            return
         eng = self.engine(a)
         t0 = time.monotonic()
         self.store.stage(self.pid, "score", a.name)
@@ -435,7 +465,7 @@ class Worker:
         r["seconds"] = {"score": round(t1 - t0, 2), "evaluate": round(t2 - t1, 2),
                         "compare": round(time.monotonic() - t2, 2)}  # fmt: skip
         # (tested again, an idea that was checked keeps having its answer)
-        check = bool(job["leak"]) or checked or abs(r["t"] or 0) >= answer.WEAK_T
+        check = bool(job["leak"]) or checked or self.worth_a_check(r)
         if check:
             r["lookahead"]["pending"] = True
         thesis, data = (a.description, "") if library else guard.describe(code)
@@ -448,7 +478,15 @@ class Worker:
             "result": json.dumps(r),
         }  # fmt: skip
         best = ev.pnl[f"gross_h{r['halflife']:g}"].to_numpy()
-        return self.store.add_test(row, eng.dates, g, best, check), r if check else None
+        i = self.store.add_test(row, eng.dates, g, best, check)
+        if check:  # it comes later, and needs not compute the score again
+            with contextlib.suppress(OSError):
+                self.scores.mkdir(parents=True, exist_ok=True)
+                np.save(self.scores / f"{i}.npy", raw)
+
+    def worth_a_check(self, r: dict) -> bool:
+        """Whether the verdict would be "clear" but for the look-ahead: the bar only rises."""
+        return (r["t"] or 0) >= answer.WEAK_T and (r["sharpe"] or 0) > self.store.luck()["bar"]
 
     def score(self, a: Alpha) -> np.ndarray:
         with guard.fence():
@@ -478,9 +516,12 @@ class Worker:
         look["synthetic"] = answer.judge_check([m for m in found if m not in long])
         look["note"] = "; ".join(long)[:300]
         self.store.stage(self.pid, "look-ahead, real data", a.name)
+        raw = None  # (not there: computed again)
+        with contextlib.suppress(OSError, ValueError):
+            raw = np.load(self.scores / f"{i}.npy", mmap_mode="r")
         try:
             with guard.fence():
-                found = self._ran(real_leak.check(run, self.p, self.ctx))
+                found = self._ran(real_leak.check(run, self.p, self.ctx, raw=raw))
             look["real"] = answer.judge_check(found)
         except Exception as e:  # noqa: BLE001 - the check failed, which is not a pass
             if self.innocent(e):

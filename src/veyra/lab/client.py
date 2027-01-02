@@ -44,7 +44,9 @@ def add_parser(sub) -> None:
     ):
         c = cmd(name, text, "author", "json")
         c.add_argument(what)
-        c.add_argument("--wait", action="store_true", help="wait for the answer and print it")
+        c.add_argument("--wait", action="store_true", help="wait for the numbers and print them")
+        c.add_argument("--wait-check", action="store_true",
+                       help="wait for the look-ahead checks too")  # fmt: skip
         c.add_argument("--leak", action="store_true", help="run the look-ahead checks in any case")
         c.add_argument("--again", action="store_true", help="test again even if tested before")
     c = cmd("search", "find earlier ideas, of the lab and the library, by words", "json",
@@ -136,14 +138,16 @@ def _stop(st) -> None:
 
 
 def status(st) -> str:
+    from veyra.lab.store import now
+
     s, c = st.service(), st.count()
     if not s or not s["alive"]:
         head = "service: not running (start it with: veyra lab serve)"
     else:
         head = f"service: {s['state']}, process {s['pid']}, {_ago(s['started'])}"
-    done = st.db.execute("SELECT COUNT(*) FROM jobs WHERE finished > ?", (time.time() - 600,))
-    out = [head, f"queue: {c['queued']} waiting, {c['running']} running, "
-                 f"{done.fetchone()[0]} finished in the last 10 minutes"]  # fmt: skip
+    done = st.db.execute("SELECT COUNT(*) FROM tests WHERE status = 'ok' AND created > ?", (now(600),))
+    out = [head, f"queue: {c['queued']} jobs waiting, {c['running']} running, then the look-ahead checks of "
+                 f"{c['checks']} alphas; {done.fetchone()[0]} alphas got their numbers in the last 10 minutes"]  # fmt: skip
     for w in st.rows("SELECT * FROM workers ORDER BY started") if s and s["alive"] else ():
         on = f" job {w['job']} {w['alpha'] or ''}" if w["job"] else ""
         out.append(f"worker {w['pid']}: {w['stage']} for {_ago(w['since'])}{on}; "
@@ -157,6 +161,8 @@ def _ago(t: float) -> str:
 
 
 def _send(st, args) -> None:
+    from veyra.lab.store import AHEAD
+
     kw = {"author": args.author, "leak": args.leak, "again": args.again}
     if args.action == "test":
         path = Path(args.file)
@@ -170,12 +176,13 @@ def _send(st, args) -> None:
     s = st.service()
     if not s or not s["alive"]:
         _unanswered(f"job j{job} is queued, but the service is not running (veyra lab serve)")
-    if not args.wait:
+    if not (args.wait or args.wait_check):
         rests = f" (the lab is {s['state']})" if s["state"].startswith(RESTS) else ""
         print(json.dumps({"job": job}) if args.json else f"queued: veyra lab show j{job}{rests}")
         return
     told = ""
-    while (j := st.job(job))["state"] in ("queued", "running"):
+    ahead = (*AHEAD, "to check", "checking") if args.wait_check else AHEAD
+    while (j := st.job(job))["state"] in ahead:
         s = st.service()
         if not s["alive"]:
             _unanswered(f"the service stopped; the answer will be at: veyra lab show j{job}")
@@ -185,6 +192,8 @@ def _send(st, args) -> None:
                   file=sys.stderr, flush=True)  # fmt: skip
         time.sleep(POLL)
     _print_job(st, j, args.json)
+    if j["state"] in ("to check", "checking"):
+        print(f"the look-ahead check follows: veyra lab show j{job}", file=sys.stderr)
     if j["state"] == "failed":
         sys.exit(1)
 
@@ -196,6 +205,8 @@ def _unanswered(text: str) -> None:
 
 
 def _show(st, args) -> None:
+    from veyra.lab.store import AHEAD
+
     kind, digits = re.fullmatch(r"([jJ#]?)([0-9]{0,18}).*", args.id, re.S).groups()
     if kind + digits != args.id or not digits:
         sys.exit(f"no test or job {args.id!r}: give a number (12) or a job (j12)")
@@ -203,7 +214,7 @@ def _show(st, args) -> None:
         j = st.job(int(digits))
         if j is None:
             sys.exit(f"no job {args.id}")
-        if j["state"] in ("queued", "running"):
+        if j["state"] in AHEAD:
             waits = {"job": j["id"], "state": j["state"]}
             print(json.dumps(waits) if args.json else f"job {args.id} is {j['state']}")
             return

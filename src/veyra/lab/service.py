@@ -51,12 +51,12 @@ log = logging.getLogger("veyra.lab.service")
 
 WORKERS = 3
 THREADS = 4  # numba, BLAS and polars threads of a worker
-KEEP_FREE = 3.0  # GB of the PC's memory that stay free, whatever waits
+KEEP_FREE = 2.0  # GB of the PC's memory that stay free, whatever waits
 MARGIN = 0.5  # GB more that the workers may not take: others' memory may grow within a tick
 SLACK = 0.5  # GB of a worker's memory that is reserved but never used (0.2 to 0.4 measured)
 TICK = 0.05  # seconds between two looks at the memory
-ROOM = 3.5  # GB a new worker needs beyond KEEP_FREE (2.7 when fundamentals are laid anew)
-GROW = 4.0  # GB a worker comes to hold (the look-ahead check of a factor model; 1.5 before it)
+ROOM = 3.0  # GB a new worker needs beyond KEEP_FREE (2.7 when fundamentals are laid anew)
+GROW = 3.0  # GB a worker comes to hold for the numbers (a check looks for its memory: ``Worker.fits``)
 HOLD = 1.0  # GB below which, beyond KEEP_FREE + MARGIN, the workers begin no job
 IDLE = 60.0  # seconds without room for a job after which a worker that has none is ended
 PAUSE = 20.0  # seconds without a new worker after one was stopped for want of memory

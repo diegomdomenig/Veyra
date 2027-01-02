@@ -19,6 +19,11 @@ the number of the test when only its look-ahead checks are missing. It changes i
 transaction that stores a test, so a worker may end at any moment: whoever takes the job next
 goes on where it stopped, and nothing is tested twice or forgotten.
 
+Numbers come first. A job is ``queued``, ``running`` while its alphas are tested, and ``to check``
+when it has all its numbers and look-ahead checks are left: those go behind every queued job, one
+alpha at a time (``checking``), so that the next numbers never wait for more than one check. Then it
+is ``done``, or ``failed`` when none of its alphas has a result.
+
 What is stored of a test are facts. Its verdict rests on the luck bar too, which rises with every
 idea, and on whether its neighbours have turned out to see the future: so it is made when somebody
 asks (``_judge``), and the first test and the last are held against the same bar.
@@ -36,7 +41,7 @@ import os
 import re
 import sqlite3
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import datetime
 from pathlib import Path
 
@@ -51,6 +56,8 @@ VERSION = 4  # of the tables below: a database of another layout is refused
 MAX_ATTEMPTS = 3  # tries of a job that may have brought down its worker or the memory
 MAX_RETURNS = 10  # times a job may come back that did nothing wrong
 WAIT = 60.0  # seconds before a job that ran short of memory is tried again; then four times that
+LATE = 300.0  # seconds after which a check goes before new numbers, when there is another worker for these
+AHEAD = ("queued", "running")  # states of a job whose numbers are not all there yet
 ALIVE = 15.0  # seconds without a sign of life after which we ask whether the service exists
 LOCK = "lab_service.lock"  # held by the service as long as it lives
 WAL_LIMIT = 64 << 20  # bytes the write-ahead log keeps on disk once it is empty again
@@ -106,8 +113,9 @@ def lab_dir() -> Path:
     return (base if size == 1000 else base / f"u{size}") / "lab"
 
 
-def now() -> str:
-    return datetime.now(config.NY).isoformat(timespec="seconds")
+def now(ago: float = 0.0) -> str:
+    """The time, or that of ``ago`` seconds before, as ``created`` holds it."""
+    return datetime.fromtimestamp(time.time() - ago, config.NY).isoformat(timespec="seconds")
 
 
 def clean(x):
@@ -118,6 +126,12 @@ def clean(x):
 def short(error: str | None) -> str | None:
     """The beginning of an error that is too long to keep."""
     return f"{error[:ERROR]} ..." if error and len(error) > ERROR else error
+
+
+def _checks_left(left: str | None) -> bool:
+    """Whether all that a job has left are look-ahead checks."""
+    tests = json.loads(left or "{}").values()
+    return bool(tests) and None not in tests
 
 
 class Store:
@@ -204,25 +218,69 @@ class Store:
             (now(), clean(author), idea, clean(alpha), int(leak), int(again)),
         ).lastrowid
 
-    def claim(self, pid: int) -> dict | None:
-        """The oldest waiting job, now this worker's; None when nothing waits."""
-        waiting = "SELECT * FROM jobs WHERE state = 'queued' AND after <= ? ORDER BY id LIMIT 1"
-        if self.row(waiting, time.time()) is None:
+    def claim(self, pid: int, fits: Callable[[int], bool] = lambda test: True) -> dict | None:
+        """The next job, now this worker's; None when nothing waits: the oldest one without its
+        numbers, else the oldest with a check left, when nobody is checking. Of its alphas the one
+        with the highest Sharpe ratio is checked (``check`` of the job: its name and test), if it
+        ``fits`` into the memory there is."""
+        if self._next(fits) is None:
             return None
         with self.write():
-            t = time.time()
-            job = self.row(waiting, t)
+            job = self._next(fits)
             if job is None:  # another worker was faster
                 return None
+            t, check = time.time(), job["check"]
             self.db.execute(
-                "UPDATE jobs SET state = 'running', worker = ?, started = ?, error = NULL, "
-                "attempts = attempts + 1 WHERE id = ?", (pid, t, job["id"]),
-            )  # fmt: skip
+                "UPDATE jobs SET state = ?, worker = ?, started = ?, error = NULL, "
+                "attempts = attempts + 1 WHERE id = ?",
+                ("checking" if check else "running", pid, t, job["id"]),
+            )
             self.db.execute(
-                "UPDATE workers SET job = ?, alpha = NULL, stage = 'load', since = ? WHERE pid = ?",
-                (job["id"], t, pid),
+                "UPDATE workers SET job = ?, alpha = ?, stage = 'load', since = ? WHERE pid = ?",
+                (job["id"], check and check[0], t, pid),
             )
         return job
+
+    def _next(self, fits: Callable[[int], bool]) -> dict | None:
+        t = time.time()
+        waiting = "SELECT * FROM jobs WHERE state = ? AND after <= ? ORDER BY "
+        job = self.row(f"{waiting} id LIMIT 1", "queued", t)
+        if job:
+            job["check"] = None
+            others = self.row("SELECT COUNT(*) n FROM workers WHERE stage != 'start'")["n"] > 1
+            if not others or not self.row(f"{waiting} id LIMIT 1", "to check", t - LATE):
+                return job
+        if self.row("SELECT id FROM jobs WHERE state = 'checking'"):
+            return job
+        for j in self.rows(f"{waiting} after, id LIMIT 5", "to check", t):
+            best = self._promising(j)
+            if fits(best[1]):
+                return j | {"check": best}
+        return job
+
+    def _promising(self, job: dict) -> tuple[str, int]:
+        """(name, test) of the alpha with the highest Sharpe ratio among those left to check."""
+        left = {test: name for name, test in json.loads(job["left"]).items()}
+        ids = ", ".join(map(str, left))
+        best = self.row(f"SELECT id FROM tests WHERE id IN ({ids}) ORDER BY sharpe DESC, id LIMIT 1")
+        return left[best["id"]], best["id"]
+
+    def needs(self, test: int) -> float | None:
+        """GB a worker held at most in earlier look-ahead checks of this idea file, or, when there
+        was none, in the last ones of the same author, whose ideas mostly read the same tables."""
+        for like in ("idea = (SELECT idea FROM tests WHERE id = ?1)",
+                     "id > ?1 - 300 AND author = (SELECT author FROM tests WHERE id = ?1)"):  # fmt: skip
+            gb = self.row(f"SELECT MAX(gb) gb FROM (SELECT json_extract(result, '$.check.gb') gb FROM tests "
+                          f"WHERE {like} AND status = 'ok' AND gb > 0 ORDER BY id DESC LIMIT 10)", test)["gb"]  # fmt: skip
+            if gb:
+                return gb
+        return None
+
+    def too_little(self, test: int, gb: float) -> None:
+        """A look-ahead check of ``test`` ran out of memory: it needs ``gb`` at least (``needs``)."""
+        with self.write():
+            self.db.execute("UPDATE tests SET result = json_set(result, '$.check', json_object('gb', ?)) "
+                            "WHERE id = ?", (gb, test))  # fmt: skip
 
     def loaded(self, job: int, kinds: dict[str, str]) -> dict[str, int | None]:
         """The alphas of the job's file still to do, as said at the top; all of ``kinds`` (name:
@@ -239,6 +297,10 @@ class Store:
         """The job's alpha ``name`` has its answer; with ``check`` the look-ahead checks follow."""
         with self.write():
             self._tested(job, name, test, check)
+            if check:  # (also of a test that a job before this one left unchecked)
+                r = json.loads(self.row("SELECT result FROM tests WHERE id = ?", test)["result"])
+                r["lookahead"]["pending"] = True
+                self._judged(test, r)
 
     def _tested(self, job: int, name: str, test: int, check: bool) -> None:
         j = self.job(job)
@@ -251,10 +313,14 @@ class Store:
                         (json.dumps(left), json.dumps(tests), job))  # fmt: skip
 
     def finish(self, job: int, error: str | None = None) -> None:
-        """Nothing is left to do (``error``: or can be done): the job is done when one of its
-        alphas has a result, else it failed."""
+        """The worker is through with the job: it is done when one of its alphas has a result, else it
+        failed (``error``). With checks left it goes behind the jobs that want numbers."""
         with self.write():
-            self._finish(job, error)
+            j = self.row("SELECT * FROM jobs WHERE id = ?", job)
+            if error is None and _checks_left(j["left"]):
+                self._back(j, attempts=0)
+            else:
+                self._finish(job, error)
 
     def _finish(self, job: int, error: str | None = None) -> None:
         self.db.execute(
@@ -276,7 +342,7 @@ class Store:
         ``wait``: not at once, the PC is short of memory. ``forget``: a test of the job that is to be
         done anew; until then its check counts as stopped."""
         with self.write():
-            j = self.row("SELECT * FROM jobs WHERE id = ? AND state = 'running'", job)
+            j = self.row("SELECT * FROM jobs WHERE id = ? AND state IN ('running', 'checking')", job)
             if j is None:
                 return
             left = json.loads(j["left"] or "{}")
@@ -311,7 +377,9 @@ class Store:
             self._finish(j["id"], why)
 
     def _back(self, j: dict, delay: float = 0.0, **changes: int) -> None:
-        new = {"state": "queued", "worker": None, "after": time.time() + delay} | changes
+        left = self.row("SELECT left FROM jobs WHERE id = ?", j["id"])["left"]
+        new = {"state": "to check" if _checks_left(left) else "queued", "worker": None,
+               "after": time.time() + delay} | changes  # fmt: skip
         self.db.execute(f"UPDATE jobs SET {', '.join(f'{k} = ?' for k in new)} WHERE id = ?",
                         (*new.values(), j["id"]))  # fmt: skip
         self.db.execute("UPDATE workers SET job = NULL, alpha = NULL, stage = 'idle' WHERE job = ?",
@@ -322,7 +390,7 @@ class Store:
         failed (during its look-ahead checks its test is already stored, and stands). The rest
         of the file goes back to the queue, unless this happened ``MAX_ATTEMPTS`` times."""
         with self.write():
-            j = self.row("SELECT * FROM jobs WHERE id = ? AND state = 'running'", job)
+            j = self.row("SELECT * FROM jobs WHERE id = ? AND state IN ('running', 'checking')", job)
             if j is None:
                 return
             left = json.loads(j["left"]) if j["left"] else None
@@ -365,7 +433,7 @@ class Store:
     def orphans(self) -> int:
         """Jobs left running by a service that is gone go back to the queue (call it holding
         the service's lock)."""
-        jobs = [r["id"] for r in self.rows("SELECT id FROM jobs WHERE state = 'running'")]
+        jobs = [r["id"] for r in self.rows("SELECT id FROM jobs WHERE state IN ('running', 'checking')")]
         for j in jobs:
             why = "the service died while it ran"
             try:
@@ -604,6 +672,8 @@ class Store:
             "sessions": self.counter("sessions"),
             "queued": one("SELECT COUNT(*) FROM jobs WHERE state = 'queued'"),
             "running": one("SELECT COUNT(*) FROM jobs WHERE state = 'running'"),
+            "checks": one("SELECT COUNT(*) FROM jobs, json_each(jobs.left) "
+                          "WHERE state IN ('to check', 'checking')"),
         }  # fmt: skip
 
     def counter(self, key: str) -> int:
