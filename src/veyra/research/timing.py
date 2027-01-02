@@ -272,6 +272,11 @@ def moment(day: date, at: str = "close") -> datetime:
     return t.astimezone(UTC)
 
 
+def clock(at: str = "close", day: date = date(2023, 6, 1)) -> str:
+    """The decision time of a kind in New York as text, "09:25": of an ordinary day, or of ``day``."""
+    return f"{moment(day, at).astimezone(config.NY):%H:%M}"
+
+
 def _morning(day: pl.Expr, minute: int = OPEN_MINUTE) -> pl.Expr:
     """09:25 New York of a Date expression, as UTC without a zone."""
     t = day.cast(pl.Datetime("us")) + pl.duration(minutes=minute)

@@ -654,7 +654,8 @@ class World:
         return out
 
     def _keep_made(self) -> None:
-        """Write what was made, once the world is left: inside it nothing writes into the data."""
+        """Write what was made, once the world is left: inside it nothing writes into the data. What
+        older tables or code gave of the same name and cut goes (40-70 MB each)."""
         made, self.made = self.made, {}
         for name, a in made.items():
             f = SHARED / f"{name}_{self.shared_as}.npy"
@@ -663,6 +664,10 @@ class World:
                 f.parent.mkdir(parents=True, exist_ok=True)
                 np.save(tmp, a)
                 os.replace(tmp, f)
+            for old in f.parent.glob(f"{f.stem.rsplit('_', 1)[0]}_*.npy"):
+                if old != f and ".tmp" not in old.name:
+                    with suppress(OSError):  # (another process still has it open)
+                        old.unlink()
 
     def one_company(self, mcap: np.ndarray, own: bool = False) -> np.ndarray:
         """``mcap`` with row c of companies with several share classes set to the full data's
@@ -1492,7 +1497,8 @@ def _inside(w: World):
     def load_on_time(p, item, at, *a):
         if p is not w.p:
             return load_own(p, item, at, *a)
-        out = w.shared(f"{item}_{at}", lambda: load_own(p, item, at, *a)).astype(p.ret.dtype, copy=False)
+        out = w.shared(f"{item}_{at}", lambda: load_own(p, item, at, *a))
+        out = out.astype(p.ret.dtype, copy=False)
         return w.one_company(np.array(out), own=True) if item == "mcap" and at == "close" else out
 
     def whole_spans(ids):  # (who a stock was is no secret of the day; its end is cut in the tables)

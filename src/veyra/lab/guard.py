@@ -267,7 +267,7 @@ def uses_library(code: str) -> bool:
 
 def describe(code: str) -> tuple[str, str]:
     """(thesis, data): the file's docstring, and the data it uses: its "Data:" line and the
-    inputs its code names (``p.close``, ``ctx.r_1530``, ``fund:mcap``)."""
+    inputs its code names (``p.close``, ``ctx.r_now``, ``fund:mcap``)."""
     try:
         tree = ast.parse(code)
     except (SyntaxError, ValueError):

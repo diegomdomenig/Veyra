@@ -10,7 +10,7 @@ An idea trades once a day, always at the same time of day. There are **two kinds
 | traded | closing auction of *t* | opening auction of *t* |
 | earns | close of *t* to close of *t*+1 | open of *t* to open of *t*+1 |
 
-`at="both"` makes one of each from one function. Each kind is a test of its own.
+`at="both"` makes one of each from one function. Each kind is a test of its own. **"The decision"** below is the time in the first row, for the kind in question.
 
 ## Closed: what you must not open
 
@@ -79,11 +79,11 @@ A function with `at="both"` runs twice, each time with the context of its kind, 
 
 | | at the close | at the open |
 |---|---|---|
-| `ctx.r_now` | return from the close of *t*-1 to 15:30 | the same to 09:25; 0 for a stock that has not traded since 04:00 |
-| `ctx.logp_now` | log total-return index at 15:30: `ctx.logp_now - ops.delay(p.logp, k)` is the return since the close of *t*-k | the same at 09:25 |
-| `ctx.mcap_now` | market cap at 15:30 | at 09:25 |
-| `ctx.events(table, columns)` | rows public by 15:30 | rows public by 09:25 |
-| `ctx.fund(item)` | fundamentals of the reports EDGAR accepted by 15:30 (not `"mcap"`: that holds the close of *t*) | accepted by 09:25 |
+| `ctx.r_now` | return from the close of *t*-1 to the decision | the same; 0 for a stock that has not traded since 04:00 |
+| `ctx.logp_now` | log total-return index at the decision: `ctx.logp_now - ops.delay(p.logp, k)` is the return since the close of *t*-k | the same |
+| `ctx.mcap_now` | market cap at the decision | the same |
+| `ctx.events(table, columns)` | rows public by the decision | the same |
+| `ctx.fund(item)` | fundamentals of the reports EDGAR accepted by the decision (not `"mcap"`: that holds the close of *t*) | the same |
 | `ctx.news_count(max_tickers=3)` | articles about the stock since the last decision | the same |
 | `ctx.macro(series)` | latest value of a FRED series, one number per session | the same |
 
@@ -162,10 +162,10 @@ def thin_morning(p, ctx):
 Most stocks have no event today. Say what they are, there are two ways:
 
 ```python
-"""Relief after a crash: a stock that falls 8% by 15:30 is sold by those who must.
+"""Relief after a crash: a stock that has fallen 8% today is sold by those who must.
 
 Story: margin calls and stop orders sell whatever the price, and the price comes back.
-Data: the return up to 15:30
+Data: the return since yesterday's close
 Sign: positive
 Horizon: 1 to 3 days
 """
@@ -177,14 +177,14 @@ from veyra.research.alphas import alpha
 FALL = -0.08
 
 
-@alpha("lab_crash_relief", "PX", "-", "falls of 8% by 15:30 against all other stocks")
+@alpha("lab_crash_relief", "PX", "-", "falls of 8% in the day against all other stocks")
 def against_all(p, ctx):
-    return np.where(ctx.r_1530 < FALL, 1.0, 0.0)
+    return np.where(ctx.r_now < FALL, 1.0, 0.0)
 
 
 @alpha("lab_crash_relief__sized", "PX", "-", "the larger falls against the smaller", gated=True)
 def among_themselves(p, ctx):
-    return np.where(ctx.r_1530 < FALL, -ctx.r_1530, np.nan)
+    return np.where(ctx.r_now < FALL, -ctx.r_now, np.nan)
 ```
 
 - **0 for the others**: they are a view too, "nothing special". The event stocks are bought against all of them. This is the usual form, and all events may have the same score.
@@ -204,9 +204,9 @@ def among_themselves(p, ctx):
 
 ## The time rule
 
-| Of day *t* itself | `at="close"` (15:30) | `at="open"` (09:25) |
+| Of day *t* itself | `at="close"` | `at="open"` |
 |---|---|---|
-| filings, news and other events | public by 15:30 | public by 09:25 |
+| filings, news and other events | public by the decision | public by the decision |
 | `ctx.r_now`, `ctx.logp_now`, `ctx.mcap_now` | yes | yes |
 | `ctx.snap("last_0925")` and the other fields of 09:25 | yes | yes |
 | `p.split`, `p.div` (what takes effect this morning) | yes | yes |
@@ -226,7 +226,7 @@ Never use a later row, and no fact that was known only later (today's sector, a 
 - **Clinical trials**: status, stop and completion dates, enrollment, start date and collaborators are today's, not those of the day. Use only the first-posting date, the phase and the date the results were posted.
 - **Texts of filings** once covered only companies of the old top 1,000. Check that yours exist for the smaller half, and for companies that are gone, before you trust a difference between them.
 
-The lab tests this in two ways when the t of the gross P&L is 2 or more in either direction, or when you add `--leak`: on made-up data, and on the real data cut off at a few chosen days, at 15:30 or 09:25 as the kind says.
+The lab tests this in two ways when the t of the gross P&L is 2 or more in either direction, or when you add `--leak`: on made-up data, and on the real data cut off at a few chosen days, at the time of the decision.
 
 **A passed check is no proof.** The real data are cut at a few days only, and scores near these days are compared. Look-ahead that shows only on other days (in one month, on certain weekdays, from one year on, around rare events) can pass, and so can a table whose dates are wrong. If your score follows a calendar rule or a rare event, check your shifts by hand and say so in a note.
 
@@ -242,7 +242,7 @@ Write files, use the network, start programs or change settings. For random numb
 
 **`ctx.get("name", lambda: ...)`** computes something slow once and hands it to all alphas of your file.
 
-- Each auction has its own: what `at="both"` keeps at 15:30 never meets the array of 09:25.
+- Each auction has its own: what `at="both"` keeps for the close never meets the array of the open.
 - The names are your own: `"vol63"` or `"beta_own"` never meets an array of the library or of another idea. So it does not fetch the library's arrays either: use `ctx.vol63` and the like.
 - The library's own caches (`cached`, `memo`, `disk_cached`, `load_or_build` and others in modules like `_fl_data`) are refused: they keep a result under a name all ideas share. `ctx.get` is the way.
 - Everything is dropped when the job ends, and nothing is written to the disk. In the look-ahead check each alpha runs alone and computes it again.

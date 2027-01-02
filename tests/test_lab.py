@@ -25,7 +25,7 @@ import pytest
 
 from veyra import config
 from veyra.lab import answer, guard, memory, service, store, worker
-from veyra.research import slots
+from veyra.research import slots, timing
 from veyra.research.alphas.base import REGISTRY
 
 REAL_NUMBA = Path(sys.prefix) / "numba_cache"  # as in the service
@@ -510,7 +510,7 @@ def test_tested_again_a_checked_idea_is_checked_again(lab):
 
 
 def test_events(lab):
-    fall = "ctx.r_1530 < np.nanquantile(ctx.r_1530, 0.02)"
+    fall = "ctx.r_now < np.nanquantile(ctx.r_now, 0.02)"
     t = lab.ask(idea("lab_event_nan", f"return np.where({fall}, 1.0, np.nan)"))["tests"][0]
     assert t["status"] == "failed" and "the P&L never moves" in t["error"]
     rare = "x = np.zeros(p.ret.shape)\nx[300, :5] = 1\nreturn x"  # far less than one name a day
@@ -597,7 +597,7 @@ def test_one_idea_at_both_auctions(lab):
     after = lab.store.count()
     assert [after[k] - before[k] for k in ("ideas", "close", "open")] == [2, 1, 1]  # one bar for all
     assert [t["id"] for t in both(lab.ask(code))] == [c["id"], o["id"]]
-    for t, other, when in ((c, o, "15:30"), (o, c, "09:25")):
+    for t, other, when in ((c, o, timing.clock()), (o, c, "09:25")):
         text = answer.text(lab.store.test(t["id"]))
         assert f"decided at {when}" in text and f"The same idea at the {other['at']}" in text
         assert ("Capacity" in text) == (t is o)
@@ -824,7 +824,7 @@ def test_workers_end_with_a_killed_service(tmp_path):
     code = f"""
 from pathlib import Path
 from veyra.lab import service
-from veyra.research import slots
+from veyra.research import slots, timing
 if __name__ == "__main__":
     slots.LOCK_DIR = Path({str(tmp_path)!r})
     Path({str(tmp_path / "pid")!r}).write_text(str(__import__("os").getpid()))
@@ -1706,6 +1706,14 @@ def test_the_example_of_the_readme(lab):
         assert not any("found" in t["result"]["lookahead"]["real"] for t in j["tests"]), j
         kinds.append([t["at"] for t in j["tests"]])
     assert kinds == [["close", "open"], ["open"], ["close", "close"]]
+
+
+def test_the_readme_has_the_times_of_the_decisions():
+    """They are said once, in its first table."""
+    page = (config.PROJECT_ROOT / "docs" / "lab" / "README.md").read_text(encoding="utf-8")
+    row = next(x for x in page.splitlines() if x.startswith("| decided |"))
+    half = timing.clock(day=date(2023, 11, 24))
+    assert re.findall(r"\d\d:\d\d", row) == [timing.clock(), half, timing.clock("open")]
 
 
 def test_the_readme_names_what_there_is():
