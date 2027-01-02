@@ -124,8 +124,15 @@ def on_time(lf: pl.LazyFrame, at: str, times=None) -> pl.LazyFrame:
 
 
 def _dated(lf: pl.LazyFrame, at: str) -> pl.DataFrame:
-    """Rows with ``avail`` as the decision of ``at`` has it, and the table's own as ``_was``."""
-    lf = on_time(lf, at).with_columns(pl.col("avail").alias("_was"), pl.col("_day").alias("avail"))
+    """Rows with ``avail`` as the decision of ``at`` has it, and the table's own as ``_was``.
+    ``end`` and ``value`` of an ``earnings_ann`` are its day, so they come forward with it (``asof``
+    drops a row that ends after it was known)."""
+    day = pl.col("_day")
+    lf = on_time(lf, at).with_columns(pl.col("avail").alias("_was"), day.alias("avail"))
+    sooner = (pl.col("item") == "earnings_ann") & (day < pl.col("end"))
+    number = day.cast(pl.Int32).cast(pl.Float64)
+    lf = lf.with_columns(pl.when(sooner).then(day).otherwise("end").alias("end"),
+                         pl.when(sooner).then(number).otherwise("value").alias("value"))  # fmt: skip
     return lf.drop("_day").collect()
 
 
