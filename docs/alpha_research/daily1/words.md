@@ -544,6 +544,8 @@ The audit (`coordinator.md`, 10:10) did not refute the word alphas but says to e
 
 **Expected, before the look** (bp, days 22-63, close): spending up -20 and down +30 (companies that invest more do worse later, and restraint is believed late); savings target raised +60; dividend started +80, stopped 0, as bad news is taken at once; new program -20. In the liquid third the same signs and half the size. **Wrong if** stated good changes (target raised, dividend started) give nothing: then the raise of the outlook is special and "stating a change" is no rule.
 
+**Changed before any look at prices:** the owner now assumes a book of $1 million, so few and large events are no longer preferred; gross comes first, then the lab's net at $1 million. The four kinds stay, and the free fifth place goes to a broad one: **price increases stated** and not in the last release (171 a year, 0.35 liquid). It tells of the past quarter more than of a plan, so I expect little: +15. Each kind is also judged as a book held to the next release: good statements together 0.6 gross expected, prices 0.3.
+
 ## Cycle 19: "repeated": the repeat, or the kind of company?
 
 **One design, one look.** For every repeat (first 1,500 characters) two controls. *The same company at another time*: its release nearest in time, within six quarters, that gives a range for the year but says neither raised nor repeated nor lowered. *An alike company at the same time*: a release of the last five sessions, same two-digit industry, with a range but none of these words, nearest in ranks of size, volatility, half-year return and the move on the release. Difference of own moves, days 22-63 and 2-63.
