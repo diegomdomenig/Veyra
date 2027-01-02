@@ -41,8 +41,8 @@ Every new version you test counts as a test and raises the bar for everyone, an 
 """Quiet reversal: a stock pushed down without any news comes back.
 
 Story: a seller in a hurry moves the price. When the company has filed nothing, nobody has learned
-    anything, so the move is undone in the next days. After an 8-K it is news, and stays.
-Data: daily returns, the last price before the decision, 8-K filings
+    anything, so the move is undone in the next days. After an 8-K or earnings it is news, and stays.
+Data: daily returns, the last price before the decision, 8-K filings, earnings releases
 Sign: positive (high score = buy)
 Horizon: 1 to 5 days
 """
@@ -56,14 +56,16 @@ from veyra.research.alphas import alpha
 DAYS = 5
 
 
-@alpha("lab_quiet_reversal", "PX", "-", "5-day reversal of stocks without an 8-K", at="both")
+@alpha("lab_quiet_reversal", "PX", "-", "5-day reversal of stocks without news", at="both")
 def quiet_reversal(p, ctx):
     # full days end yesterday; then the move from yesterday's close to the decision
     move = ops.delay(ops.ts_sum(ctx.lr, DAYS - 1, 3), 1) + np.log1p(ctx.r_now)
-    e = ctx.events("clean/sec/events.parquet", ["event_type"])
-    e = e.filter(pl.col("event_type").str.starts_with("8k_"))
+    filings = ctx.events("clean/sec/events.parquet", ["event_type"])
+    filings = filings.filter(pl.col("event_type").str.starts_with("8k_"))
+    reports = ctx.events("clean/benzinga/earnings.parquet", ["fiscal_period"])  # no 8k_2.02 above
     filed = np.zeros(p.ret.shape, np.float32)
-    filed[e["_t"], e["_i"]] = 1.0  # the first decision that may use it: no shift needed
+    for e in (filings, reports):
+        filed[e["_t"], e["_i"]] = 1.0  # the first decision that may use it: no shift needed
     return np.where(ops.ts_sum(filed, DAYS, 1) > 0, 0.0, -move)
 ```
 
@@ -91,14 +93,15 @@ Everything else that describes whole days gets `ops.delay(x, 1)` in both kinds. 
 
 ### Events: `ctx.events`
 
-**Use it for every table of filings, news, earnings, insiders, owners, short sales and links.** It knows for each table when a row came out, and gives the first decision that may use it, for the kind it is asked by. Dates worked out by hand are the most common mistake: `known` in the tables is the day for a decision at 15:30, as the older alphas had it: a day too late for what came out from 15:30 to 15:45, and often a day too early for 09:25.
+**The only way to every table of filings, news, earnings, insiders, owners, short sales, links and dividends**: opened with `pl.scan_parquet`, a table that says when its rows were known is refused. `ctx.events` knows for each table when a row came out, and gives the first decision that may use it, for the kind it is asked by. Dates worked out by hand are the most common mistake: `known` in the tables is the day for a decision at 15:30, as the older alphas had it: a day too late for what came out from 15:30 to 15:45, and often a day too early for 09:25.
 
-- `e = ctx.events("clean/sec/events.parquet", ["event_type"])` is a polars frame with your columns and two more: `_t`, the row of the panel, and `_i`, the stock's column. **Add no further day.** A pattern (`clean/finra/short_volume/*.parquet`) reads several files.
-- Name the columns you need: some tables have 10 million rows.
-- An opening alpha that reads such a table by hand gets a line "Timing" in its answer. The look-ahead check compares three days only, and what came between 09:25 and the evening may be missing on all of them: a pass does not clear `known` taken by hand.
+- `e = ctx.events("clean/sec/events.parquet", ["event_type"])` is a polars frame with your columns and two more: `_t`, the row of the panel, and `_i`, the stock's column. **Add no further day.** A pattern (`clean/finra/short_volume/*.parquet`) or a list reads several files.
+- Name the columns you need, and give a filter for the big tables (up to 100 million rows); it is done while the file is read: `ctx.events("clean/sec/facts.parquet", ["cik", "val"], where=pl.col("tag") == "Goodwill")`.
+- Don't go by `known` or `filed` of the frame instead of `_t`: for that the look-ahead check runs your alpha once more without the events of every third session, and looks at the days before them.
+- Some columns are filled later than the row: the value of a patent (`xi_real`), the trading day of an index change. Named, they make the row count from the day after they were there. Without a list of columns they are left out.
 - `x[e["_t"], e["_i"]] = value` keeps one of several events of a stock on one day. To add them up: `e = e.group_by("_t", "_i").agg(pl.col("shares").sum())` first.
 - Tables of links have `_i` for `src_id` and `_j` for `dst_id`.
-- **Tables that know the company only by its CIK** (insider trades, filings, fundamentals, features of texts) have `_t` but no `_i`. Join it:
+- **Tables that know the company only by its CIK** (insider trades, filings, fundamentals, features of texts) have `_t` but no `_i`. Join it, as below. One that has only the number of a filing or an article (`stakes_persons`, `news_body`) has no date of its own: open it with `pl.scan_parquet` and join it to the frame of its filings or articles by `accn` or `id`.
 
 ```text
 mine = pl.DataFrame({"issuer_cik": list(p.cik), "_i": range(p.N)},
@@ -107,7 +110,7 @@ e = ctx.events("clean/sec/insider_trades.parquet", ["issuer_cik", "code"])
 e = e.filter(pl.col("code") == "P").join(mine, on="issuer_cik")
 ```
 
-`p.cik` holds each stock's latest CIK, which misses the years before a company changed it; `clean/sec/security_ciks.parquet` has the periods. Two share classes of a company both get the event.
+`p.cik` holds each stock's latest CIK, which misses the years before a company changed it; `clean/sec/security_ciks.parquet` has the periods (`first`, `last`). Two share classes of a company both get the event.
 
 - **Fundamentals: take `ctx.fund(item)`, not the table.** It goes by the time of acceptance: a 10-Q of 7:00 counts the same day in both kinds. The table has only a date, so its rows come a day later for 44% of the reports at the close.
 - `ctx.row_of(known, stamp)` does the same for dates of your own: `known` is the day for 15:30, `stamp` the time in UTC when it came out. Without a stamp a row counts from `known` at the close and one session later at the open.
@@ -119,9 +122,9 @@ What an opening alpha gets, measured on the tables:
 | when it was accepted or published before 09:25 | `filings` and what hangs on a filing: `events` (8-K, offerings, 13D), `insider_*`, `stakes_filings`, `merger_terms`, `facts`, `segments`, `class_*`, `text/*`, `edges_customer`, `13f_text/*`; `benzinga/news*`, `massive_article*` | 26% of the events, 17% of the insider trades, 27% of the filings, 51% of the 13D and 13G, 41% of the news |
 | when the 8-K came before 09:25, or Benzinga gives a time before 9:00 (from 2015) | `benzinga/earnings` | 4% |
 | when the filing, the file or the announcement is of a day before `known` | `fundamentals*` (easier: `ctx.fund`), `events_sp500`, `ftd`, `surveys` | 14%, 10%, 10%, 38% |
-| always: it was out the evening before | `short_volume`, `threshold`, `short_interest`, `ats_weekly`, `holdings_13f`, `filings_13f`, `nport_*`, `adv_filings`, the other `edges_*`, `patents/*`, `recalls`, `device_510k`, `faers`, `dod_contracts`, `lobbying`, `usaspending_actions`, `vv_votes`, `io_links`, `trials/events`, `cboe*` | none |
+| always: it was out the evening before | `short_volume`, `threshold`, `short_interest`, `ats_weekly`, `holdings_13f`, `filings_13f`, `nport_*`, `adv_filings`, the other `edges_*`, `patents/*`, `recalls`, `device_510k`, `faers`, `dod_contracts`, `lobbying`, `usaspending_actions`, `vv_votes`, `io_links`, `trials/*`, `price_events`, `dividends`, `cboe*` | none |
 | when its release is at 9:15 or earlier, or it came the evening before | `macro/vintages` | 5% |
-| never: nobody can show that it was out | `delistings`, `events_ipos`, `congress_trades`, `approvals`, `crls`, `device_pma`, `trials/studies`, `macro/releases`, most `pageviews`, and every table without a rule | all of them |
+| never: nobody can show that it was out | `delistings`, `events_ipos`, `congress_trades`, `approvals`, `crls`, `device_pma`, `macro/releases`, most `pageviews`, and every table without a rule | all of them |
 
 An event of the evening is traded in the opening auction by an opening alpha and 6.5 hours later by a closing one. That is often the whole difference between the two.
 
@@ -296,13 +299,14 @@ def paid_ahead(p, ctx):
 ### What there is to use
 
 - `p.ret`, `p.close`, `p.open`, `p.high`, `p.low`, `p.vwap`, `p.volume`, `p.trades`, `p.dv` (dollar volume). Prices are as traded and not adjusted for splits: across sessions use returns or `p.logp`.
+- `p.member`: whether the stock belongs to the universe on that day, the 2,000 most traded US common stocks as of the last month end, and so known at the decision. `p.primary` is the same with one line per company (the most traded): these are the stocks the book trades and the score is ranked among. A stock has data before it joins and after it leaves, so restrict your own ranks and means to `p.member` (`ops.cs_rank(x, p.member)`), or stocks nobody trades decide them.
 - `ctx.lr` (log return), `ctx.mkt`, `ctx.beta`, `ctx.vol63`, `ctx.rel_lr` (against the industry), `ctx.dv_mean(w)`, `ctx.fund(...)` with the items listed in `src/veyra/research/fund.py`.
 - `veyra.research.ops`: `delay`, `delta`, `ts_sum`, `ts_mean`, `ts_std`, `ts_rank`, `ts_corr`, `ts_beta`, `ts_max`, `ts_min`, `ewm`, `ffill`, `gate`, `cs_rank`, `cs_zscore`.
 - **Other firms**: `relations.peer_mean(relations.from_links(p, kind), x)` from `veyra.research` is the mean of `x` over a stock's linked firms; kinds `customer`, `supplier`, `tnic3`, `tenk`, `own13f`, `news_bz`. A link itself is known by the closing decision of its row: with `at="open"` or `"both"` wrap the result in `ctx.by_now(...)` and let `x` end yesterday (`ops.delay(x, 1)`).
 - **Columns of the minute bars and trades as arrays**: `from veyra.research.alphas.ix import _ix_data`, then `_ix_data.feats(p, "ret_first30")` (columns of `daily_features`) and `_ix_data.trades(p, "retail_oib")` (columns of `trades`). Row *t* is the day itself: whole-day columns need `ops.delay(x, 1)` in both kinds, `_1530`, `_first30` and the opening auction too in the open kind.
 - **S&P 500 membership**: `from veyra.research.alphas.dx import _fl_data`, `_fl_data.sp500_members_pit(p.dates, p.ids, ops.delay(ctx.fund("mcap"), 1), among=p.member)`; `ctx.by_now(...)` around it.
 - There is no library of finished alphas: it was emptied on 2026-12-31 for a fresh start. What helpers return is often kept for the next caller: copy it (`x = x.copy()`) before you change it.
-- **Other tables only with `ctx.events`, `pl.scan_parquet` or `pl.read_parquet`, from `data/clean`, `data/raw` and `data/universe`** (`from veyra import config`, then `config.DATA_DIR / "clean/..."`). They are listed under [The tables](#the-tables). The look-ahead check can cut these at a chosen day. SQL (`pl.sql`, `.sql`, `SQLContext`), other formats, `np.load` and files elsewhere are refused. A pattern (`clean/bars/*/*.parquet`) or a list of files may span all years: later ones are left out, and the table you get ends with 2023-12-31.
+- **Other tables**: events only with `ctx.events`. Bars and intraday tables by session, lists of names, calendars and tables without a date also with `pl.scan_parquet` or `pl.read_parquet`, from `data/clean`, `data/raw` and `data/universe` (`from veyra import config`, then `config.DATA_DIR / "clean/..."`). They are listed under [The tables](#the-tables). The look-ahead check can cut these at a chosen day. SQL (`pl.sql`, `.sql`, `SQLContext`), other formats, `np.load` and files elsewhere are refused. A pattern (`clean/bars/*/*.parquet`) or a list of files may span all years: later ones are left out, and the table you get ends with 2023-12-31.
 
 ## The time rule
 
@@ -328,7 +332,7 @@ Never use a later row, and no fact that was known only later (today's sector, a 
 - **Clinical trials**: status, stop and completion dates, enrollment, start date and collaborators are today's, not those of the day. Use only the first-posting date, the phase and the date the results were posted.
 - **Texts of filings** once covered only companies of the old top 1,000. Check that yours exist for the smaller half, and for companies that are gone, before you trust a difference between them.
 
-The lab tests this in two ways when the t of the gross P&L is 2 or more in either direction, or when you add `--leak`: on made-up data, and on the real data cut off at a few chosen days, at the time of the decision.
+The lab tests this in two ways when the t of the gross P&L is 2 or more in either direction, or when you add `--leak`: on made-up data (with splits, dividends, first and last days), and on the real data cut off at a few chosen days, at the time of the decision. An alpha on events also runs without those of every third session: if its score changes before an event counts, it is run again without what came after that day.
 
 **A passed check is no proof.** The real data are cut at a few days only, and scores near these days are compared. Look-ahead that shows only on other days (in one month, on certain weekdays, from one year on, around rare events) can pass, and so can a table whose dates are wrong. If your score follows a calendar rule or a rare event, check your shifts by hand and say so in a note.
 
@@ -350,7 +354,7 @@ Write files, use the network, start programs or change settings. For random numb
 - Everything is dropped when the job ends, and nothing is written to the disk. In the look-ahead check each alpha runs alone and computes it again.
 - The result is read-only. An array of sessions by stocks is kept in float32; `ctx.get("name", fn, double=True)` keeps float64, for a long running sum whose differences you take later.
 
-When one alpha of a file hangs, it fails and the others are still tested; after three such stops the rest of the file is given up. An idea may hold up to 10 GB, but the PC is shared: when memory is short your job waits a minute or more and is tried again by itself.
+When one alpha of a file hangs, it fails and the others are still tested; after three such stops the rest of the file is given up. One that crashes in compiled code is tried three times, then it fails, and the others are tested without it. What an idea prints is not kept, and of an error the first 600 characters are. An idea may hold up to 10 GB, but the PC is shared: when memory is short your job waits a minute or more and is tried again by itself.
 
 ## Commands
 
@@ -361,7 +365,7 @@ When one alpha of a file hangs, it fails and the others are still tested; after 
 | `test ... --again` | tests again although the same code was tested before. An idea that was checked for look-ahead is checked again too. **After an error in the look-ahead check send it with `--again`**: without it you get the stored answer back |
 | `test-name ALPHA` | tests an alpha registered in the code, same options (there is none at present) |
 | `show 123`, `show j45` | the answer of a test, or of all tests of a job; `--code` prints the file |
-| `search WORDS [--at open]` | finds tests whose thesis, name, data, notes or verdict hold the words, failures too, and alphas of the library by name and description. `--at close` or `--at open` shows one kind only |
+| `search WORDS [--at open]` | finds tests whose thesis, name, data, notes or error hold the words, failures too, and alphas of the library by name and description. Of repeats it shows the newest. `--at close` or `--at open` shows one kind only |
 | `top [--family PX] [--data short] [--at open]` | the best by gross Sharpe |
 | `note 123 TEXT` | adds a note for everyone |
 | `count` | number of tests of each kind, and the luck bar |
@@ -377,9 +381,11 @@ The closing and the opening alpha of one idea have the same fingerprint but for 
 
 ### For whoever runs the PC
 
-`serve [--workers 3]` starts the service (one at a time; it runs until stopped), `stop` ends it after the running tests. Jobs sent while it is down wait for it. Restart it after a change of the library's code. Data built again it notices by itself: the workers start anew once the files have stopped changing. A worker with nothing to do ends after a minute when memory is too short for a job, except the last one. `worker.log` in the lab's folder says why a worker failed. `VEYRA_LAB_DIR` names another folder for a trial run.
+`serve [--workers 3]` starts the service (one at a time; it runs until stopped), `stop` ends it after the running tests. Jobs sent while it is down wait for it. Restart it after a change of the library's code. Data built again it notices by itself: the workers start anew once the files have stopped changing. A worker with nothing to do ends after a minute when memory is too short for a job, except the last one. `worker.log` in the lab's folder says why a worker failed.
 
-`holdout 123 [124 ...] --yes --approved "who, when"` looks at chosen tests on **2024-2026**, in a process of its own, beside 2012-2023 computed again. It is for the owner's decisions only, never for an agent looking for ideas: every look makes the next one worth less. Each run is written into `docs/alpha_research/holdout_log.md` before a number is shown. The results lie in `lab_holdout/` of the holdout's own data folder, where no search of the lab finds them. Without `--yes` it says what it would open and stops. A test with look-ahead suspected is refused.
+**Live trading goes first.** On trading days the lab rests from 05:15 to 16:15 New York (13:15 on half days), and every day from 20:30 to 20:45 and from 22:15 to 22:50: no worker runs, their memory is free. What is being tested at the beginning gets a minute to finish, or goes back to the queue and on from there later. `status`, and a client that waits, say until when. Send ideas all the same: they wait. `serve --always` works through. The lab runs below the normal priority, and leaves 3 GB of the PC's memory free. `VEYRA_LAB_DIR` names another folder for a trial run.
+
+`holdout 123 [124 ...] --yes --approved "who, when"` (both are required) looks at chosen tests on **2024-2026**, in a process of its own, beside 2012-2023 computed again. It is for the owner's decisions only, never for an agent looking for ideas: every look makes the next one worth less. Each run is written into `docs/alpha_research/holdout_log.md` before it computes anything, and its results before a number is shown. Of an idea that fails there only the kind of error and the line are told, never its text. The results lie in `lab_holdout/` of the holdout's own data folder, where no search of the lab finds them. Without the two it says what it would open and stops. A test with look-ahead suspected is refused.
 
 ## Reading the answer
 
@@ -406,26 +412,27 @@ The first line to read is the verdict. It is information, not a decision: nothin
 
 - **Sharpe**: gross, positions from today's score without smoothing. This is the number to judge by. "Best at half-life" smooths the score over days. The number after `industry:` is the version not neutral to beta, volatility and size; if it is much higher, the edge is a style.
 - **t**: how many standard errors the average daily P&L is above zero.
-- **Luck bar**: the Sharpe the best of that many worthless ideas would show by luck. All distinct tests of the lab count, at both auctions together, and every alpha of the library once per neutralisation it was judged on. Running the library again, on repaired data or with changed helpers, does not raise the bar.
+- **Luck bar**: the Sharpe the best of that many worthless ideas would show by luck: about 0.73 for 100, 0.94 for 1,000, 1.12 for 10,000. It never counts fewer than 100. The bar is that of today: when more ideas have been tested, an old answer shown again may say `weak` where it said `clear`. All distinct tests of the lab count, at both auctions together, and every alpha of the library once per neutralisation it was judged on. Running the library again, on repaired data or with changed helpers, does not raise the bar.
 - **Rank IC**: average daily correlation between score and next return, and how fast it fades.
 - **By year**: an edge that lives in one or two years is weak, whatever the total.
 - **Sides, by liquidity**: where the P&L comes from. P&L only from the least traded third is hard to keep, at the open most of all: an opening alpha's answer has a line on the capacity there.
-- **Net of 5 bps**: after 5 basis points per side and borrow costs. A good gross result with a poor net one is not thrown away: say what could lower the turnover.
+- **Five min on** (at the open): the same book when every trade is done at the first price from 09:35 on instead of in the auction. "auction 2.00, 09:35 1.00" says that half of the edge is in the opening print itself, where little can be traded; about the same number twice is an edge that waits for you.
+- **Net of 5 bps**: after 5 basis points per side and borrow costs. In brackets a model for a book of $1 million: a spread by volatility and dollar volume, and a market impact that grows with the root of the share you take of the auction (its mean dollars over the last 21 sessions). At the open that is hard on small stocks. A good gross result with a poor net one is not thrown away: say what could lower the turnover.
 - **Outliers**: with daily returns cut at 30%, and how much of the P&L comes from few names or days.
 - **What is left**: the Sharpe after removing momentum and reversal, or all style factors.
-- **Nearest**: the five most similar earlier alphas, of the lab (with number) and of the library, and what remains of yours after them. Variants from your own file are marked and don't count in this. A small Sharpe that remains is worth more than a large copy.
-- **Timing** (at the open): tables with a hidden trap were read by hand. Unless you went by the time stamp yourself, take `ctx.events` and test again.
+- **Nearest**: the five most similar earlier alphas, of the lab (with number) and of the library, and what remains of yours after them. Variants from your own file are marked and don't count in this, whenever they were tested, nor do alphas with suspected look-ahead. A small Sharpe that remains is worth more than a large copy.
+- **A stock that does not trade on a day keeps its place in the book** until it trades again, whatever you score it: nobody gets out of a halt at the price before it.
 - **Look-ahead**: only `pass` is a pass. `untestable` means the check had nothing to compare, `error` that it broke (send it again with `--again`), `not ruled out` that arrays the library stores are older than their tables (tell whoever runs the PC), `not checked` that it did not run.
 
 ## The tables
 
-Paths are relative to `config.DATA_DIR`. Not every column is listed: `pl.scan_parquet(f).collect_schema()` shows them all.
+Paths are relative to `config.DATA_DIR`. Not every column is listed: ask `ctx.events` for one that is not there, and the error names them all.
 
 ### Which day may use a row
 
-**`ctx.events(path, columns)` does all of this for you**, for both kinds: see [Events](#events-ctxevents). What follows is what stands in the files, for reading them with `pl.scan_parquet`.
+**`ctx.events(path, columns)` does all of this for you**, for both kinds: see [Events](#events-ctxevents). What follows is what stands in the files.
 
-- **`known` is the first day whose 15:30 decision may use the row.** The delay is already in it: a filing accepted at 17:00 has the next day. So has one of 15:35, which a closing alpha may use the same day: `ctx.events` gives it that day. It can be a weekend. `avail`, and `known_best` of the earnings, mean the same. **It is not the day for 09:25**: a filing accepted at 10:00 has the day itself. An opening alpha that takes `known` by hand uses news of the day before it came out, and the look-ahead check finds it.
+- **`known` is the first day whose 15:30 decision may use the row.** The delay is already in it: a filing accepted at 17:00 has the next day. So has one of 15:35, which a closing alpha may use the same day: `ctx.events` gives it that day. It can be a weekend. `avail`, and `known_best` of the earnings, mean the same. **It is not the day for 09:25**: a filing accepted at 10:00 has the day itself. An opening alpha that went by `known` would use news of the day before it came out.
 - **`date` or `session_date` of prices and intraday tables is the day itself.** Whole-day values may be used from the session after, columns ending in `_1545` or `_1530` on the same day at the close.
 - **`filed`, `accepted`, `published`, `event_date`, `period`, `end`, `trans_date` say when something happened or what it is about**, not when you may use it. A quarter ends weeks before anyone knows its numbers.
 - Times ending in "UTC" in their type are UTC: 15:45 in New York is 19:45 or 20:45.
@@ -438,7 +445,7 @@ Paths are relative to `config.DATA_DIR`. Not every column is listed: `pl.scan_pa
 | Table | Rows and columns | Date |
 |---|---|---|
 | `clean/bars/YEAR/part-0.parquet` | daily bars: `date, security_id, ticker, open, high, low, close, close_clean, vwap, volume, transactions, dollar_volume, split_factor, dividend, ret, ret_price, ret_suspect, bad_close, tr_index`. `p` holds the same, ready to use | `date`: usable the session after |
-| `clean/price_events.parquet` | splits, dividends and repaired prices: `security_id, prev_close, close, split_factor, bad_close, ret_suspect, identity_break, ret` | `date` |
+| `clean/price_events.parquet` | splits, dividends and repaired prices: `security_id, prev_close, close, split_factor, bad_close, ret_suspect, identity_break, ret` | `date`: usable the session after |
 | `clean/delistings.parquet` | `security_id, last_date, last_close, ret_5, ret_60, class, reason, dlret` | `first_missing` |
 | `clean/intraday/daily_features.parquet` | one row per stock and session from minute bars: whole day (`open, high, low, close, volume, vwap, trades, close_auction, close_auction_volume, vwap_last30, volume_last30, share_last30, pre_volume, post_volume, overnight_volume`), first half hour (`ret_first30`), until 15:30 (`last_1530, high_1530, low_1530, volume_1530, trades_1530, vwap_1530`) | `session_date`: `_1530`, `ret_first30` and `pre_volume` the same day, the rest the session after |
 | `clean/intraday/premarket/YEAR.parquet` | the trades from 04:00 and before 09:25: `last_0925, high_0925, low_0925, vwap_0925, volume_0925, trades_0925, n_minutes_0925`. Easier: `ctx.snap("last_0925")` | `session_date`, the same day in both kinds |
@@ -454,7 +461,7 @@ Paths are relative to `config.DATA_DIR`. Not every column is listed: `pl.scan_pa
 |---|---|---|
 | `universe/top2000.parquet` | the members month by month: `formation_date, effective_start, effective_end, security_id, ticker, cik, sic_code, adv, rank, member`. `p` knows them already | `formation_date` |
 | `clean/security_master.parquet`, `clean/ticker_map.parquet` | `security_id, ticker, name, cik, primary_exchange, type`; which ticker when (`start_date, end_date`) | identities as they are known today. Don't make a signal of last dates and counts |
-| `clean/sec/security_ciks.parquet`, `clean/sec/cusip_map.parquet` | CIK and CUSIP of a security, with periods | the same |
+| `clean/sec/security_ciks.parquet`, `clean/sec/cusip_map.parquet` | CIK and CUSIP of a security, with periods (`first`, `last`) | the same. `filer_since` is hindsight: the first filing under a CIK as the list of today has it. Don't use it |
 
 ### Company numbers
 
@@ -471,12 +478,18 @@ Paths are relative to `config.DATA_DIR`. Not every column is listed: `pl.scan_pa
 | Table | Rows and columns | Date |
 |---|---|---|
 | `clean/sec/filings.parquet` | every filing: `cik, accn, form, items, filed, report, accepted` | `accepted` before 15:45 of the day, else the day after |
-| `clean/sec/events.parquet` | `security_id, cik, event_type, form, item, event_date, role, counterparty, detail`; types like `8k_5.02`, `offering`, `merger_communication`, `form_144`, `stake_13d` | `known`. Rows of type `ipo` carry the first trading day; about 100 of the 1,634 of type `lockup_expiry` have a `known` up to three days before their prospectus was public: use these rows from the day after `filed`, if that is later |
+| `clean/sec/events.parquet` | `security_id, cik, event_type, form, item, event_date, role, counterparty, detail`; the types are [below](#the-types-in-eventsparquet) | `known`. Rows of type `ipo` carry the first trading day; about 100 of the 1,634 of type `lockup_expiry` have a `known` up to three days before their prospectus was public: use these rows from the day after `filed`, if that is later |
 | `clean/sec/events_sp500.parquet` | additions and deletions: `security_id, action, announced, effective, reason` | `known`; `trade_day` and its columns only after that day |
 | `clean/sec/events_ipos.parquet` | `security_id, first_date, kind` (IPO, spin-off ...); ends in December 2022 | `first_date` |
 | `clean/sec/merger_terms.parquet` | from 2012, ends in December 2021: `security_id, target, acquirer, consideration, cash_per_share, exchange_ratio, premium_pct, expected_close` | `known` |
 | `clean/sec/text/features.parquet` | words and tone of 10-K, 10-Q and 8-K exhibits by `section`: `n_words, lm_negative, lm_positive, lm_uncertainty, cos_prev, jac_prev, dlog_words, tone`; the texts are in `text/sections/year=YEAR/` | `known` |
 | `clean/sec/text/major_customers.parquet` | `cik, fiscal_year, customer, pct, sentence` | `known` |
+
+#### The types in `events.parquet`
+
+- **8-K by item**: `8k_1.01` agreement signed, `1.02` ended, `1.03` bankruptcy, `1.04` mine safety, `1.05` cyber incident, `2.01` purchase or sale done, `2.03` new debt, `2.04` debt due early, `2.05` restructuring, `2.06` impairment, `3.01` listing at risk, `3.02` shares sold privately, `3.03` rights of holders changed, `4.01` auditor changed, `4.02` old accounts not to be trusted, `5.01` new control, `5.02` directors and officers, `5.03` bylaws, `5.04` blackout of a pension plan, `5.05` code of ethics, `5.06` shell company, `5.07` votes, `5.08` nominations, `7.01` and `8.01` other news.
+- **There is no `8k_2.02` (results of the quarter) and no `8k_9.01` (exhibits)** in it. A release that came with item 2.02 alone has no row, so "no 8-K" still holds most stocks that have just reported. Take the releases from `clean/benzinga/earnings.parquet`, or the items themselves from `filings.parquet` (`form` `8-K`, column `items`).
+- **Selling shares**: `registration`, `shelf_registration`, `offering`, `resale_offering`, `form_144`. **New companies**: `ipo_registration`, `ipo`, `lockup_expiry`, `spinoff_registration`, `spinoff_listing`. **Takeovers and votes**: `merger_communication`, `merger_registration`, `merger_proxy`, `tender_offer_third_party`, `tender_offer_response`, `tender_offer_issuer` (a company for its own shares), `going_private`, `proxy_fight`. **Holders**: `stake_13d`, `stake_13g`. **Trouble**: `late_filing`, `periodic_amendment`, `delisting`, `deregistration`.
 
 ### Owners and insiders
 
@@ -515,9 +528,9 @@ Paths are relative to `config.DATA_DIR`. Not every column is listed: `pl.scan_pa
 | `clean/macro/series.parquet` | the list of series: `series_id, title, theme, units, frequency` | today's list |
 | `clean/macro/cboe.parquet`, `cboe_putcall.parquet`, `surveys.parquet` | VIX and its relatives; put/call volumes (they end on 2019-10-04); GDPNow, SPF, SCE | `known` |
 | `clean/macro/fomc.parquet`, `releases.parquet` | calendars, published ahead: `statement_date`, `minutes_released`; `release, date, time_et` | the date is known weeks before; what is decided or released at 14:00 is not known at 09:25 |
-| `clean/alt/patents/weekly.parquet`, `patent_firms.parquet` | grants by stock: `patents, claims, xi_real` | `known`; `xi_*` from `xi_known`; `cites_total` is today's |
+| `clean/alt/patents/weekly.parquet`, `patent_firms.parquet` | grants by stock: `patents, claims, xi_real` | `known`; `xi_*` the session after `xi_known`; `cites_total` is today's |
 | `clean/alt/fda/*.parquet` | `approvals`, `crls`, `recalls`, `device_510k`, `device_pma`, `faers_quarterly` | `known`; `status` and `termination_date` of recalls are today's |
-| `clean/alt/trials/events.parquet`, `studies.parquet` | clinical trials | `known`; `first_post_date`. Most other columns are today's, see [The time rule](#the-time-rule) |
+| `clean/alt/trials/events.parquet`, `studies.parquet` | clinical trials | `known`; the day after `first_post_date`. Most other columns are today's, see [The time rule](#the-time-rule) |
 | `clean/alt/gov/*.parquet` | `congress_trades`, `dod_contracts` (ends in December 2021), `usaspending_actions`, `lobbying`, `committee_membership`, `vv_votes` | `known` where the table has it, else *no date* |
 | `clean/alt/wikipedia/pageviews.parquet` | `security_id, date, views, views_desktop` | `known`; `known_lag2` is a day more careful |
 | `clean/alt/bea/io_links.parquet` | which industry buys from which: `supplier, customer, supplier_share, customer_share` | `known_est` |

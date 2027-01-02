@@ -49,6 +49,11 @@ def order_rows(x: np.ndarray, m: np.ndarray) -> np.ndarray:
 
 
 class Engine:
+    # the alpha lab's own (``lab.trading``): the size its costs are for, and [(row of the backtest,
+    # columns)] where nothing trades and the book stays as the day before left it
+    aum: float = 100e6
+    stuck: list[tuple[int, np.ndarray]] = []  # noqa: RUF012 - replaced, never changed
+
     def __init__(self, p: Panel, ctx: Ctx, cost_model: dict | None = None, window: str = "ex",
                  threads: int | None = None, whole: bool = False):  # fmt: skip
         """``whole``: prepare the scores on every row of the panel, not only up to the window's
@@ -206,6 +211,8 @@ class Engine:
     def book(self, w: np.ndarray) -> np.ndarray:
         """The packed book on all columns (one buffer: valid until the next call)."""
         K.unpack(w, self.cols[self.bt], self.n[self.bt], self._book)
+        for t, j in self.stuck:
+            self._book[t, j] = self._book[t - 1, j] * self.gr[t, j]
         return self._book
 
     def run(self, book: np.ndarray, lag: int = 0, model: bool = False) -> dict[str, np.ndarray]:
@@ -213,7 +220,7 @@ class Engine:
         T = book.shape[0]
         pnl, traded, cost, short = (np.zeros(T) for _ in range(4))
         sp, im = (self.cost["spread"], self.cost["impact"]) if model else (NO_COST, NO_COST)
-        K.backtest(book, self.r, self.gr, sp, im, 100e6, lag, pnl, traded, cost, short)
+        K.backtest(book, self.r, self.gr, sp, im, self.aum, lag, pnl, traded, cost, short)
         if not model:
             cost = traded * evaluate.COST_BPS / 1e4
         borrow = short * backtest.BORROW_BPS / 1e4 / backtest.TRADING_DAYS
@@ -362,6 +369,7 @@ class Engine:
         total = float(g.sum())
         tot, held = np.zeros(N), np.zeros(N, dtype=np.int64)
         room = int(self.n[max(self.lo - 1, 0) : self.hi + 1].sum())
+        room += sum(len(j) for _, j in self.stuck)
         at, val = np.empty(room, dtype=np.int64), np.empty(room)
         k = K.attribute_names(prev, r, tot, held, at, val)
         at, val = at[:k], val[:k]

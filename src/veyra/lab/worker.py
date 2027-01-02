@@ -47,12 +47,11 @@ import numpy as np
 import polars as pl
 
 from veyra import config
-from veyra.lab import answer, guard, memory
+from veyra.lab import answer, guard, memory, trading
 from veyra.lab.guard import freeze
 from veyra.lab.store import Store
 from veyra.research import (
     closing,
-    costs,
     evaluate,
     fast_eval,
     fund,
@@ -63,7 +62,6 @@ from veyra.research import (
     real_leak,
     snapshot,
     sources,
-    timing,
     views,
 )
 from veyra.research.alphas.base import KINDS, REGISTRY, Alpha, Ctx
@@ -197,22 +195,11 @@ def real_context() -> LabCtx:
     return ctx
 
 
-def cost_model(ctx: Ctx) -> dict:
-    model: dict = {}
-
-    def part(k):
-        if not model:
-            model.update(costs.model(ctx.p))
-        return model[k]
-
-    return {k: ctx.get(f"cost_{k}", lambda k=k: part(k)) for k in ("spread", "impact")}
-
-
 def real_engine(threads: int) -> fast_eval.Engine:
     """The engine of the closing auction on the real panel.
 
     It takes no evaluation slot (``slots``): those bound processes that may grow to 4.5 GB
-    unwatched. The lab watches the PC's free memory itself and gives way first: below 2 GB
+    unwatched. The lab watches the PC's free memory itself and gives way first: below 3 GB
     free the supervisor stops workers, so a library run beside it is never starved, and a
     service that runs for days would otherwise keep half of the two slots."""
     stamps = tuple({f: guard.stamp(f) for f in files} for files in tables())
@@ -223,7 +210,7 @@ def real_engine(threads: int) -> fast_eval.Engine:
     fund_ontime.build(ctx.p)  # (a few minutes after a change of the filings, else nothing)
     for hour in (closing, opening):  # the prices at 15:45 and 09:25, so that no idea has to write
         hour.snapshot_arrays(ctx.p)
-    return fast_eval.Engine(ctx.p, ctx, cost_model(ctx), WINDOW, threads)
+    return trading.prepare(fast_eval.Engine(ctx.p, ctx, None, WINDOW, threads), "close")
 
 
 def open_engine(close: fast_eval.Engine, threads: int | None = None) -> fast_eval.Engine:
@@ -231,7 +218,8 @@ def open_engine(close: fast_eval.Engine, threads: int | None = None) -> fast_eva
     what both need; a worker uses one at a time."""
     from veyra.research import opening
 
-    return opening.engine(close.p, close.ctx, None, close.window, threads, close=close)
+    eng = opening.engine(close.p, close.ctx, None, close.window, threads, close=close)
+    return trading.prepare(eng, "open")
 
 
 class Worker:
@@ -352,7 +340,7 @@ class Worker:
                 code = self.store.row("SELECT code FROM ideas WHERE id = ?", job["idea"])["code"]
                 with guard.private(code) as alphas:
                     self._alphas(job, alphas, code)
-        except (Exception, SystemExit) as e:  # noqa: BLE001 - the file's fault, not the worker's
+        except BaseException as e:  # noqa: BLE001 - the file's fault (Ctrl-C does not get here)
             why = guard.where(e, code)
             if isinstance(e, Rebuilt):  # (and what this worker holds in memory is as old)
                 self.ending = why
@@ -383,7 +371,7 @@ class Worker:
                 continue
             try:
                 i, result = self.test(job, a, code)
-            except (Exception, SystemExit) as e:  # noqa: BLE001 - its variants still run
+            except BaseException as e:  # noqa: BLE001 - its variants still run
                 if self.innocent(e):
                     raise
                 log.info("%s failed", a.name, exc_info=True)
@@ -416,7 +404,6 @@ class Worker:
         t0 = time.monotonic()
         self.store.stage(self.pid, "score", a.name)
         raw = self.score(a)
-        by_hand = set(guard.by_hand)  # (the look-ahead checks run the alpha again)
         t1 = time.monotonic()
         self.store.stage(self.pid, "evaluate", a.name)
         view = eng.lay_w.gather(raw[eng.rows])
@@ -425,7 +412,7 @@ class Worker:
             raise guard.Refused("the score is empty: no value other than 0 or NaN from "
                                 f"{eng.dates[0]} to {eng.dates[-1]}")  # fmt: skip
         with guard.quiet():
-            ev = eng.evaluate(a, raw, two_way=True)
+            ev, later = trading.evaluated(eng, a, raw)
         if not ev.pnl["gross_h0"].std():  # 0, or None without a row
             raise guard.Refused("the P&L never moves: on no day do the scores of two names differ. "
                                 "An event score needs the others at 0, not NaN, or sizes that "
@@ -434,46 +421,35 @@ class Worker:
         self.store.stage(self.pid, "compare", a.name)
         library = bool(job["alpha"])
         g = ev.pnl["gross_h0"].to_numpy()
-        near = self.known[a.at].nearest(g, a.name if library else "", conf, job["id"])
-        count = {
-            k: v for k, v in self.store.count().items() if k in ("ideas", "library", "sessions")
-        }
-        count["ideas"] += not library and not self._counted(conf)
-        r = answer.result(ev, near, count, eng.factors, names)
+        near = self.known[a.at].nearest(g, a.name if library else "", conf, job["idea"])
+        r = answer.result(ev, near, eng.factors, names, later)
         ready, helpers, auctions = self.ctx.stamps
         r["read"] = guard.reads | ready | (helpers if library or guard.uses_library(code) else {})
         r["read"] |= auctions if a.at == "open" else {}
-        # (what is out the evening before is right for both auctions, by hand too)
-        r["by_hand"] = sorted(x for x in by_hand if (rule := timing.table_of(x)) and not rule.evening
-                              ) if a.at == "open" else []  # fmt: skip
         r["seconds"] = {"score": round(t1 - t0, 2), "evaluate": round(t2 - t1, 2),
                         "compare": round(time.monotonic() - t2, 2)}  # fmt: skip
         # (tested again, an idea that was checked keeps having its answer)
         check = bool(job["leak"]) or checked or abs(r["t"] or 0) >= answer.WEAK_T
+        if check:
+            r["lookahead"]["pending"] = True
         thesis, data = (a.description, "") if library else guard.describe(code)
         row = {
             "job": job["id"], "idea": job["idea"], "author": job["author"], "name": a.name, "at": a.at,
             "source": "library" if library else "lab", "family": a.family, "data": data,
             "thesis": thesis if library else f"{a.description}\n{thesis}",
             "status": "ok", "config": conf, "panel": stamp,
-            "verdict": answer.pending(r) if check else r["verdict"],
             "sharpe": r["sharpe"], "t": r["t"], "sharpe_best": r["sharpe_best"],
             "result": json.dumps(r),
         }  # fmt: skip
         best = ev.pnl[f"gross_h{r['halflife']:g}"].to_numpy()
         return self.store.add_test(row, eng.dates, g, best, check), r if check else None
 
-    def _counted(self, conf: str) -> bool:
-        return (
-            self.store.row("SELECT 1 FROM tests WHERE config = ? AND status = 'ok'", conf)
-            is not None
-        )
-
     def score(self, a: Alpha) -> np.ndarray:
-        guard.by_hand.clear()
         with guard.fence():
             raw = np.asarray(a.fn(self.p, self.ctx.view(a.at)))
         self.unchanged()
+        if switched := self.library.switched():  # (the worker ends after this job)
+            raise guard.Refused(f"the idea changed {', '.join(switched[:5])}, a setting of the lab")
         if raw.shape != self.p.ret.shape:
             raise guard.Refused(f"the score has shape {raw.shape}, the panel {self.p.ret.shape}")
         if raw.dtype.kind not in "fiub":
@@ -505,8 +481,8 @@ class Worker:
                 raise
             look["real"] = "error: " + guard.where(e, code)
         self.same_tables(i, r)
-        look.pop("stopped", None)
-        r["verdict"] = answer.verdict(r)
+        for k in ("stopped", "pending"):
+            look.pop(k, None)
         self.store.update_result(i, r)
         self.store.tested(job["id"], a.name, i)
 
