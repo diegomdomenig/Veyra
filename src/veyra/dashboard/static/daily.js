@@ -118,7 +118,7 @@ function dailyPage(main, A) {
     return;
   }
   const R = Y.range, P = A.stats[R] || {}, [i0, i1] = dailyCut(A.daily.date, R), x = Object.fromEntries(Object.entries(A.daily).map(([k, v]) => [k, v.slice(i0, i1)]));
-  const out = { "industry+style": "The market, the industry and the usual styles (size, momentum, volatility and others) are taken out.", industry: "The market and the industry are taken out.", market: "The market is taken out." };
+  const out = { "industry+style": "Industry, beta, volatility and size are taken out, so it bets on none of them.", industry: "The market and the industry are taken out.", market: "The market is taken out." };
   const rules = h("div", { class: "card" }, h("h2", {}, "How it trades"),
     h("dl", { class: "rules" }, [["Signal", A.signal], ["Stocks", `The 2,000 largest US stocks; ${fmt.int(A.held.positions)} positions on an average day, the largest about ${money(A.held.largest * A.capital)}`],
       ["Trades", `Decided at ${when[0]} on everything known by then, traded in ${when[1]}`], ["Smoothing", halfLife(L.net_halflife)],
