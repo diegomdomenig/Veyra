@@ -1442,7 +1442,7 @@ def _stored(orig, p: Panel, name: str) -> np.ndarray | None:
 
 
 def default_cuts(p: Panel, seed: int = 0) -> list[int]:
-    """Two sessions of 2012-2021 on which much becomes known: the last session of a January,
+    """Two sessions of 2012-2023 on which much becomes known: the last session of a January,
     April, July or October (a month end, a universe formation and the earnings season) of the
     first half, and a random session inside a calendar week, month, quarter and year
     (:func:`_mid_week`; the second or third week of a February, May, August or November: 10-Q and
@@ -1450,7 +1450,7 @@ def default_cuts(p: Panel, seed: int = 0) -> list[int]:
     day of the period shows only when the period goes on after the cut. The later one costs
     more: the alpha runs on every session before it."""
     rng = np.random.default_rng(seed)
-    lo, hi = P.IS_START, P.EX_END
+    lo, hi = P.IS_START, P.IS_END
     d = p.dates.astype("datetime64[D]")
     mid = np.datetime64(date(lo.year + (hi.year - lo.year + 1) // 2, 1, 1))
     ok = (d >= np.datetime64(lo)) & (d <= np.datetime64(hi))
@@ -1473,11 +1473,11 @@ def default_cuts(p: Panel, seed: int = 0) -> list[int]:
 
 
 def january(p: Panel) -> list[int]:
-    """The second Monday of January 2021, a third cut (none when it is not one of the panel's
+    """The second Monday of January 2023, a third cut (none when it is not one of the panel's
     sessions): a rule that looks ahead in some months, on some days of the week or in late
-    years only passes on all other days. What works in December or before a holiday alone
-    still passes."""
-    k = np.flatnonzero(p.dates.astype("datetime64[D]") == np.datetime64("2021-01-11"))
+    years only (2022 and 2023 come from files of their own) passes on all other days. What works
+    in December or before a holiday alone still passes."""
+    k = np.flatnonzero(p.dates.astype("datetime64[D]") == np.datetime64("2023-01-09"))
     return [int(x) for x in k if 0 < x < p.T - 1]
 
 
@@ -1524,7 +1524,7 @@ def _changes(x: np.ndarray, univ: np.ndarray, lo: int = 1, hi: int | None = None
 
 def choose_cuts(p: Panel, x: np.ndarray, seed: int = 0, new_year: bool = False) -> list[int]:
     """``default_cuts``, except that a session on which fewer than ``FEW_CHANGES`` scores move
-    gives way to the busiest session of 2012-2021 (an alpha on rare events shows a look-ahead of
+    gives way to the busiest session of 2012-2023 (an alpha on rare events shows a look-ahead of
     a day or two only near an event); one inside a week and a month to another such one. With ``new_year`` also
     :func:`january`."""
     more = january(p) if new_year else []
@@ -1532,7 +1532,7 @@ def choose_cuts(p: Panel, x: np.ndarray, seed: int = 0, new_year: bool = False) 
     quiet = [c for c in cuts if _changes(x, p.primary, c, c + 1)[c] < FEW_CHANGES]
     if not quiet:
         return sorted({*cuts, *more})
-    lo, hi = max(p.index(P.IS_START), 1), p.index(P.EX_END)
+    lo, hi = max(p.index(P.IS_START), 1), p.index(P.IS_END)
     if hi - lo < 20:
         lo, hi = p.T // 2, p.T - 2
     n = _changes(x, p.primary, lo, hi + 1)

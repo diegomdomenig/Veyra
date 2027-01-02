@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from veyra.lab.store import Store
 
 ANN = 252
+NOTHING_LEFT = 0.99  # R2 on the nearest alphas above which the rest is rounding, whatever its Sharpe
 COPY = 0.85  # correlation of daily P&L from which two alphas are the same bet
 SAME = 0.8  # a twin with less than this part of the Sharpe is weaker, and what is new no copy
 WEAK_T = 2.0  # t of the gross P&L below which there is nothing to see
@@ -427,8 +428,9 @@ def text(t: dict) -> str:
                    + f"  Sharpe {_f(n['sharpe'])}" + ("  (same file)" if n.get("sibling") else ""))  # fmt: skip
     if r["rest_r2"] is not None:
         others = sum(not n.get("sibling") for n in r["nearest"])
-        out.append(f"  after a regression on the {others} not of this file: Sharpe {_f(r['rest_sharpe'])}"
-                   f" (t {_f(r['rest_t'], '.1f')}, R2 {_f(r['rest_r2'], '.0%')})")  # fmt: skip
+        out.append(f"  after a regression on the {others} not of this file: " + (
+            f"Sharpe {_f(r['rest_sharpe'])} (t {_f(r['rest_t'], '.1f')}, R2 {_f(r['rest_r2'], '.0%')})"
+            if r["rest_r2"] < NOTHING_LEFT else "nothing of its own is left (R2 over 99%)"))  # fmt: skip
     out.append(f"Look-ahead   synthetic data: {look['synthetic'][:300]}")
     out.append(f"             real data: {look['real'][:300]}")
     out += [f"             {look[k][:300]}" for k in ("note", "stopped") if look.get(k)]

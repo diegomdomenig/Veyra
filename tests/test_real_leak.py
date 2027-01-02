@@ -623,7 +623,7 @@ def test_default_cuts_are_in_the_research_years(data):
         np.searchsorted(dates, np.datetime64(d), side="right")) - 1)  # fmt: skip
     for seed in range(5):
         a, b = (dates[c] for c in L.default_cuts(q, seed))
-        assert np.datetime64("2012-01-03") <= a < b <= np.datetime64("2021-12-31")
+        assert np.datetime64("2012-01-03") <= a < b <= np.datetime64("2023-12-31")
         assert dates[L.default_cuts(q, seed)[0] + 1].astype("datetime64[M]") != a.astype(
             "datetime64[M]"
         )
@@ -847,13 +847,13 @@ def test_a_leak_inside_wide_groups_shows_by_the_order():
 
 
 def test_a_rule_for_january_alone_is_seen():
-    """Tomorrow's return in January, on Mondays or from 2020 on: only the third cut lies there."""
+    """Tomorrow's return in January, on Mondays or from 2023 on: only the third cut lies there."""
     dates = leak.sessions("2010-01-04", 3500)
     q = types.SimpleNamespace(dates=dates, T=len(dates), index=lambda d: int(
         np.searchsorted(dates, np.datetime64(d), side="right")) - 1)  # fmt: skip
     (k,) = L.january(q)
     d = dates[k].astype("datetime64[D]").astype(object)
-    assert (d.month, d.weekday()) == (1, 0) and d.year > 2019
+    assert (d.month, d.weekday()) == (1, 0) and d.year == 2023  # the years opened last
     q.primary = np.ones((q.T, 30), dtype=bool)
     x = np.random.default_rng(0).normal(0, 1, q.primary.shape)
     assert L.by_calendar(lambda p, c: p.dates.astype("datetime64[M]"))

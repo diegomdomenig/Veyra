@@ -204,6 +204,7 @@ def test_a_copy_is_named(lab):
     r = j["tests"][0]["result"]
     assert r["verdict"] == f"{first['verdict']}; copy of lab_rev2 (#{first['id']})"
     assert r["nearest"][0]["corr"] > 0.99 and r["rest_sharpe"] is None or abs(r["rest_t"]) < 2
+    assert "nothing of its own is left" in answer.text(j["tests"][0])
 
 
 def test_faulty_code_fails_alone(lab):
