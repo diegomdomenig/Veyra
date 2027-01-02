@@ -73,3 +73,10 @@ A dash between the two ends of a range is read as 0: "$1.43 - $1.53" gives the p
 - **Short interest as the sign for "hard to borrow" is good from 2018 on and nearly blind before.** Quote a short side of 2012-2017 only with this warning.
 - **Two kinds of shorts look too good to be had:** names with many fails to deliver (over 0.05% of the shares) and companies listed for less than two years. Show what your short side earns without them.
 - **Results from before 05:20 today carry old costs** (too low at the open, too high at the close). 34 ideas are being repeated; until then don't compare their net with that of later tests.
+
+## 2027-01-02, 12:20: outside sources and order flow, first rounds done
+
+- **Readers of a company's Wikipedia page (#837)** are the one find among outside sources: own of everything we have, all years positive, mostly on the long side. The direction was learned from the same years: count on 1.2 gross and 0.6 net. Patents, federal spending, lobbying, approvals, recalls and trades in Congress give nothing.
+- **The quarterly index day** is the one place where forced trades leave a mark: companies with new shares rise before it, the week's moves go too far on it, the quarter's winners go on after it. #1027 holds all three (gross 1.80, net 0.33); invested 40 to 57 days a year, so a piece for a book and no book. The cost model takes an ordinary auction for these days, whose auctions are 1.6 to 6 times larger: impact is probably overstated.
+- **Plain 5-day reversal makes 45% of its profit on 7% of the days.** Signed order flow says nothing beyond the price.
+- **Order of the look-ahead checks:** code that never passed goes first, repeats afterwards.

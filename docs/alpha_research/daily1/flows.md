@@ -3,9 +3,20 @@
 Gross Sharpe, 2012-2023, unless said. "Own analysis": a script of mine with a quick copy of the lab's book (rank book, neutral to industry, beta, volatility, size) or an event table of residual returns. Looks there don't count in the lab; I count them here.
 Top-K book: 150 stocks long and 150 short at equal weight out of the more liquid two thirds, costs of the closing auction for $1 million (the owner's size since 2027-01-02, 11:00; before that the assignment said $100,000).
 
-## What I believe now
+## What I believe now (2027-01-02, after six cycles; 27 tests in the lab, about 700 looks of my own)
 
-(empty: nothing tested yet)
+1. **Forced trades on a known day leave a mark; flow in general does not.** What worked has three things together: a rule everybody can read, a day known long before, and one large side in the closing auction. Signed flow as such, in any cut, says nothing that the price does not say.
+2. **The quarterly index day is the best place** (third Friday of March, June, September, December). Before it companies with new shares rise, on it the moves of the week are pushed too far, after it the winners of the quarter come back. One book of the three: **#1027, 1.80**, every year above zero, controls at or below zero. For the winners I saw the sale itself in the trades: this one I am sure of. For the share counts half to fairly sure.
+3. **Reversal is paid on few days.** Plain 5-day reversal makes 45% of its P&L on 7% of the days. On the 202 known days the fade earns 1.5, on the others almost nothing. It is over after one day and two thirds of it sits in the least liquid stocks.
+4. **The moves of the last 15 minutes, summed over two months, come back** (#1028, 1.37, 2020-23 1.51). Alike in both halves, and unrelated to our other reversal alphas. Three of my four explanations were wrong, so I know that it works and not why.
+5. **Dividends move the stock around the pay day** (#1038, 1.62), up before and down after, but by less than the trade costs.
+6. Money: the cheapest forms of the index days make about 0.8 after costs at $1M, 1.3 to 1.7% a year, because they are in the market on 20 to 57 days a year only. They are pieces for a larger book, none is a business of its own. These net numbers are from my own copy of the lab's book and were looked for among 30 variants; the lab's own net for all 2000 stocks is 0.33 to 0.67.
+
+**Not proven yet:** the lab's look-ahead check is pending for every one of these. I checked the calendar shifts by hand (days, counters, delay of share counts, end of today's move at 15:45); nobody has rebuilt the results independently.
+
+**Next questions:** (a) S&P additions for size fall 141 bp between the first day after the news and the day the funds buy (64 cases, t -3.4): does that hold for S&P 400 and 600 changes, where there are many more? (b) Who buys some stocks for months in the last 15 minutes: compare with funds' holdings or flows into funds; without an answer #1028 stays a pattern. (c) The sale of the winners: does it grow with the money in equal-weight funds, and does the weight really needed (from the price since the last change) beat the plain return?
+
+**Faults:** my own kit called the liquid third "liquid two thirds" in the tables of cycles 1 to 3 (marked there). The lab's look-ahead check can't judge alphas on the 15-minute table with no date column (#506, #507: "untestable"). The cost model takes an ordinary auction; on index days it is 1.6 to 6 times larger, so the cost there is overstated.
 
 ## Plan of questions, written before the first look (2027-01-02)
 
@@ -147,3 +158,40 @@ For the share counts the flow of the day shows nothing (11 bp of a day's volume,
 | losers before the day added | 1.2 to 1.5 | | less | | | |
 
 The winners' gain in the book is lower than the table of fifths promised (I had expected 1.3): ranks spread the bet over the middle, where there is little.
+
+**What the lab said** (all at the close)
+
+| Test | What | Sharpe | t | 12-17 / 18-23 | 2020-23 | Turnover | Net $1M, best half-life | Thirds: liquid / middle / least |
+|---|---|---|---|---|---|---|---|---|
+| #1025 | winners of the quarter, five sessions after the quarterly day | 0.95 | 3.2 | 0.92 / 1.01 | 0.89 | 3% | 0.53 (0) | 0.37 / 0.75 / 1.33 |
+| #1026 | control: other third Fridays | -0.25 | | | | | | |
+| **#1027** | the three parts as one book | **1.80** | 6.0 | 1.87 / 1.88 | 1.78 | 17% | 0.33 (0) | 1.10 / 1.25 / 1.87 |
+| #1028 | fade of the last 15 minutes, 42 sessions, over volatility | 1.37 | 4.5 | 1.32 / 1.45 | 1.51 | 16% | 0.67 (5) | 0.53 / 0.78 / 0.88 |
+| **#1038** | long the payers in the five sessions up to the pay day, short in the five after, by size of dividend | **1.62** | 6.4 | 1.89 / 1.32 | 1.32 | 50% | -1.66 | liquid 1.29 |
+| #1039 | only the part after | 0.86 | 3.0 | 1.37 / 0.41 | 0.43 | 43% | -0.16 (60) | |
+| #1040 | control: 25 sessions later | -0.32 | | | | | | |
+
+The round has all 12 years above zero and no style behind it (1.86 after the styles), but 1.80, not the 2.1 I had written: the winners are weaker in a book of ranks. In all 2000 stocks it pays 0.33 after costs; the version for money is the one with 300 cheap stocks above. The pay day is the surprise: I had it down as a side question, and it has the highest t of all my tests. So it gets the last cycle.
+
+## Cycle 6: the pay day closer
+
+**Written before the look:** the rise is spread from the ex-day to the pay day and ends with it; the same stocks 21 and 42 sessions later show nothing; more where more is paid; bought above normal before the day, sold after it; a book of the larger dividends from the ex-day on pays for its trades.
+
+Own analysis (`a19`, 41,000 dividends, 17 looks). Return beyond the usual factors, larger half of dividends, bp (t):
+
+| Session | -10 to -6 | -5 | -4 | -3 | -2 | -1 | pay day | +1 | +2 | +3 | +4 to +9 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| | none | 3.0 (2.9) | 0.7 | 3.8 (3.4) | 2.8 (2.3) | 2.7 (2.1) | -1.4 (-1.6) | -4.7 (-4.8) | -3.4 (-3.6) | -2.9 (-2.5) | none |
+
+- Same stocks 21 or 42 sessions later: nothing. So it is the payment, not the middle or the end of a month.
+- The larger half shows about twice as much as the smaller before the day and after it; but a book of the top fifth is no better.
+- The flow is there, a little later than I had written: +14 and +18 bp of a day's volume in the two sessions before, **+40 on the pay day (t 5.5)**, +23 the day after, then normal; private investors buy on the pay day only (+9, t 5.9). Somebody else buys before them, and the price falls back while the money still comes in: others know the date.
+- Wrong: the time from the ex-day to session -6 earns nothing, so there is no slower book.
+
+| Own copy of the book, $1M | Gross | 12-17 / 18-23 | 2020-23 | Turnover | bp per dollar traded / cost | Net |
+|---|---|---|---|---|---|---|
+| five before, five after, liquid two thirds | 1.87 | 2.51 / 1.43 | 1.55 | 48% | 2.6 / 3.4 | -0.55 |
+| from the ex-day to the pay day, five after, larger half | 0.59 | 1.52 / -0.10 | 0.06 | 28% | 1.4 / 3.3 | -0.79 |
+| the same 21 / 42 sessions later (controls) | -0.30 / 0.29 | | | | | |
+
+A true pattern that is smaller than its cost. Good for an input of a model and for the timing of trades in payers that are made anyway (buy before session -5 or after +3, sell on the last day before the pay day), not for a book.
