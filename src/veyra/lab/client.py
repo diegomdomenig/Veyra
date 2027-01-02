@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 
 POLL = 0.25
+RESTS = "paused until"  # how the state of a service begins that gives way to live trading
 
 
 def add_parser(sub) -> None:
@@ -33,6 +34,8 @@ def add_parser(sub) -> None:
 
     c = cmd("serve", "run the service (one per PC) until 'veyra lab stop'")
     c.add_argument("--workers", type=int, default=3)
+    c.add_argument("--always", action="store_true",
+                   help="work on while live trading needs the PC (without it the lab rests then)")  # fmt: skip
     cmd("stop", "stop the service: running tests finish first")
     cmd("status", "the service, its workers and the queue")
     for name, what, text in (
@@ -60,7 +63,8 @@ def add_parser(sub) -> None:
     c = cmd("holdout", "chosen tests on the sealed years 2024-2026: one look, which is logged")
     c.add_argument("tests", type=number, nargs="+")
     c.add_argument("--yes", action="store_true", help="the holdout is to be opened for this")
-    c.add_argument("--approved", default="", help="by whom, and when or in which words (for the log)")
+    c.add_argument("--approved", default="", metavar="TEXT",
+                   help="by whom, and when or in which words (required, it goes into the log)")  # fmt: skip
 
 
 def number(text: str) -> int:
@@ -72,7 +76,7 @@ def number(text: str) -> int:
 
 def run(args: argparse.Namespace) -> None:
     if args.action == "serve":
-        return _serve(args.workers)
+        return _serve(args.workers, args.always)
     from veyra.lab.store import Store
 
     st = Store()
@@ -102,19 +106,20 @@ def run(args: argparse.Namespace) -> None:
         _count(st, args.json)
 
 
-def _serve(workers: int) -> None:
+def _serve(workers: int, always: bool) -> None:
     import logging
 
-    from veyra.lab import service, store
+    from veyra.lab import memory, service, store
 
     folder = store.lab_dir()
     folder.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(message)s", force=True,
-        handlers=[logging.StreamHandler(), logging.FileHandler(folder / "service.log")],
+        handlers=[logging.StreamHandler(), service.Log(folder / "service.log")],
     )  # fmt: skip
+    memory.give_way()
     try:
-        service.Service(workers).run()
+        service.Service(workers, always=always).run()
     except service.Busy as e:
         sys.exit(str(e))
 
@@ -166,11 +171,18 @@ def _send(st, args) -> None:
     if not s or not s["alive"]:
         _unanswered(f"job j{job} is queued, but the service is not running (veyra lab serve)")
     if not args.wait:
-        print(json.dumps({"job": job}) if args.json else f"queued: veyra lab show j{job}")
+        rests = f" (the lab is {s['state']})" if s["state"].startswith(RESTS) else ""
+        print(json.dumps({"job": job}) if args.json else f"queued: veyra lab show j{job}{rests}")
         return
+    told = ""
     while (j := st.job(job))["state"] in ("queued", "running"):
-        if not st.service()["alive"]:
+        s = st.service()
+        if not s["alive"]:
             _unanswered(f"the service stopped; the answer will be at: veyra lab show j{job}")
+        if s["state"] != told and s["state"].startswith(RESTS):
+            told = s["state"]
+            print(f"the lab is {told}; the job waits (later: veyra lab show j{job})",
+                  file=sys.stderr, flush=True)  # fmt: skip
         time.sleep(POLL)
     _print_job(st, j, args.json)
     if j["state"] == "failed":
@@ -251,21 +263,19 @@ def _holdout(st, args) -> None:
     tests = list(dict.fromkeys(args.tests))
     if bad := holdout.problems(st, tests):
         sys.exit("\n".join(bad))
-    if not args.yes:
+    if not (args.yes and args.approved.strip()):
         names = ", ".join(f"#{i} {st.test(i)['name']}" for i in tests)
         sys.exit(f"this opens the sealed years 2024-2026 for {names}. Each look makes the next one "
-                 f"worth less, and is written in {holdout.LOG.name}. Add --yes to go on.")  # fmt: skip
-    if code := holdout.start(st, tests, args.approved or holdout.NO_NAME, config.DATA_DIR / holdout.ROOT):
+                 f"worth less, and is written in {holdout.LOG.name}. Add --yes and --approved TEXT (by whom, when) to go on.")  # fmt: skip
+    if code := holdout.start(st, tests, args.approved, config.DATA_DIR / holdout.ROOT):
         sys.exit(code)
 
 
 def _count(st, as_json: bool) -> None:
-    from veyra.lab.answer import luck_bar
+    from veyra.lab.answer import AT_LEAST
 
-    c = st.count()
-    n = c["ideas"] + c["library"]
-    c["bar"] = luck_bar(n, c["sessions"])
-    c["bar_lab"] = luck_bar(c["ideas"], c["sessions"])
+    c = st.count() | st.luck()
+    n = max(c["ideas"] + c["library"], AT_LEAST)
     if as_json:
         print(json.dumps(c))
         return

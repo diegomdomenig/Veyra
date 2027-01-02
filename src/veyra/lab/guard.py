@@ -39,6 +39,7 @@ import tempfile
 import time
 import types
 import warnings
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
 
@@ -56,6 +57,9 @@ IMPORTS = {
     "functools", "itertools", "math", "numba", "numpy", "operator", "polars", "re", "scipy",
     "statistics", "typing", "veyra", "warnings",
 }  # fmt: skip
+# modules that ours and others hold as attributes: the way to the settings of the process
+# (one text: ``real_leak`` takes a file that names one of them on its own for one that uses it)
+SYSTEM = frozenset("os sys builtins importlib ctypes shutil subprocess gc inspect".split())  # noqa: SIM905
 CLOSED = (  # evaluation, results, downloads: no idea reaches them, and ``Library`` skips them
     "veyra.lab", "veyra.cli", "veyra.dashboard", "veyra.ingest", "veyra.massive", "veyra.llm",
     *(f"veyra.research.{m}" for m in (
@@ -74,7 +78,7 @@ CALLS = {"open", "eval", "exec", "compile", "__import__", "input", "breakpoint",
 METHODS = {
     "save", "savez", "savez_compressed", "savetxt", "tofile", "memmap", "to_csv", "to_parquet",
     "to_pickle", "dump", "write_text", "write_bytes", "unlink", "rmtree", "mkdir", "makedirs",
-    "touch", "putenv", "environ", "setflags", "seterr", "seterrcall", "set_num_threads", "seed", "set_state",
+    "touch", "putenv", "environ", "environb", "getenv", "getenvb", "unsetenv", "setflags", "seterr", "seterrcall", "set_num_threads", "seed", "set_state",
     "Config", "set_random_seed", "enable_string_cache", "disable_string_cache", "setfirstweekday",
     "use_store", "evict",
 }  # fmt: skip
@@ -90,6 +94,11 @@ CLOSED_PATH = re.compile(
     r"|ho_root|ho_book|strategy1|research[/\\]strategies"
     r"|(^|[/\\])(registry|reports|scores)[/\\]", re.I,
 )  # fmt: skip
+# calls whose texts are paths, whatever they look like; elsewhere only what looks like one
+OPENS = {"Path", "joinpath", "with_name", "with_stem", "glob", "rglob", "scan_parquet", "read_parquet",
+         "events"}  # fmt: skip
+LIKE_A_PATH = re.compile(r"[/\\]|\.(parquet|np[yz]|json|csv|md|txt|sqlite|py|env)$", re.I)
+SPECIAL = re.compile(r"(?<!\w)__\w+__(?!\w)")  # Python's own names, which lead everywhere
 
 
 # results and later years under ``data/``, by path from there
@@ -163,8 +172,10 @@ def scan(code: str) -> list[str]:
         if isinstance(n, ast.FunctionDef):  # descriptions in decorators are text, not paths
             docs |= {id(c) for d in n.decorator_list for c in ast.walk(d)}
     packages = _packages(tree)
+    paths = {id(c) for n in ast.walk(tree) for c in _paths(n)}
+    called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
     for n in ast.walk(tree):
-        bad = _refused(n, docs, packages)
+        bad = _refused(n, docs, packages, paths, called)
         if bad:
             out.append(f"line {n.lineno}: {bad}")
     return sorted(set(out), key=lambda s: int(re.search(r"\d+", s).group()))
@@ -177,7 +188,47 @@ NO_KEEPER = ("it keeps results under a name all ideas share: use ctx.get(name, l
              "names are your own")  # fmt: skip
 
 
-def _refused(n: ast.AST, docs: set[int], packages: dict[str, str]) -> str | None:
+def _paths(n: ast.AST) -> Iterator[ast.Constant]:
+    """The texts of a path that is put together here: ``a / "b"``, ``Path("a", "b")``."""
+    parts = []
+    if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Div):
+        parts = [n.left, n.right]
+    elif isinstance(n, ast.Call):
+        f = n.func
+        if (f.id if isinstance(f, ast.Name) else getattr(f, "attr", "")) in OPENS:
+            parts = list(n.args[:1] if getattr(f, "attr", "") == "events" else n.args)
+    while parts:
+        x = parts.pop()
+        if isinstance(x, ast.Constant) and isinstance(x.value, str):
+            yield x
+        elif isinstance(x, ast.BinOp):
+            parts += [x.left, x.right]
+        elif isinstance(x, (ast.JoinedStr, ast.List, ast.Tuple)):
+            parts += getattr(x, "values", None) or getattr(x, "elts", [])
+        elif isinstance(x, ast.IfExp):
+            parts += [x.body, x.orelse]
+
+
+BY_NAME = ("getattr", "attrgetter", "methodcaller")
+
+
+def _by_name(n: ast.Call, called: str, packages: dict[str, str]) -> str | None:
+    """Why this ``getattr`` (or one of its relatives) is refused: what it asks for must be there to
+    read, and be something the file may ask for with a dot."""
+    given = n.args[1:2] if called == "getattr" else n.args[:1] if called == "methodcaller" else n.args
+    for a in given:
+        if not (isinstance(a, ast.Constant) and isinstance(a.value, str)):
+            return f"{called} with a name that is made as it runs: write the name itself"
+        for name in a.value.split("."):
+            package = packages.get(_root(n.args[0]), "") if called == "getattr" else ""
+            if (name.startswith("_") or _no_use(name) or name in KEEPERS or name in SYSTEM
+                    or _reads(package, name)):  # fmt: skip
+                return f"{called} of {a.value!r}"
+    return None
+
+
+def _refused(n: ast.AST, docs: set[int], packages: dict[str, str], paths: set[int],
+             calls: set[int]) -> str | None:  # fmt: skip
     if isinstance(n, (ast.Import, ast.ImportFrom)):
         if isinstance(n, ast.ImportFrom) and n.level:
             return "relative import"
@@ -213,16 +264,18 @@ def _refused(n: ast.AST, docs: set[int], packages: dict[str, str]) -> str | None
             return (
                 f"{called}(cache=...): an idea's compiled loops are not kept on disk; leave it out"
             )
-        if called == "getattr" and any(
-            isinstance(a, ast.Constant) and isinstance(a.value, str)
-            and (a.value.startswith("_") or _no_use(a.value)
-                 or a.value in KEEPERS
-                 or _reads(packages.get(_root(n.args[0]), ""), a.value)) for a in n.args[1:2]
-        ):  # fmt: skip
-            return f"getattr of {n.args[1].value!r}"
+        if called in BY_NAME:
+            return _by_name(n, called, packages)
+    elif isinstance(n, ast.Name):
+        if n.id in BY_NAME and id(n) not in calls:
+            return f"{n.id} without the name it is to ask for"
     elif isinstance(n, ast.Attribute):
         if isinstance(n.ctx, (ast.Store, ast.Del)) and _root(n) != "self":
             return f"changes the attribute .{n.attr} of an object it does not own"
+        if n.attr in BY_NAME and id(n) not in calls:
+            return f"{n.attr} without the name it is to ask for"
+        if n.attr in SYSTEM:
+            return f"use of .{n.attr}: an idea needs nothing of the process it runs in"
         if _no_use(n.attr):
             return f"use of .{n.attr}: an idea writes nothing and changes no setting"
         if _reads(packages.get(_root(n), ""), n.attr):
@@ -234,9 +287,11 @@ def _refused(n: ast.AST, docs: set[int], packages: dict[str, str]) -> str | None
             return f"use of .{n.attr}: the lab evaluates"
         if n.attr.startswith("__" if helper else "_") and _root(n) != "self":
             return f"use of the private name .{n.attr}"
-    elif (isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs
-          and CLOSED_PATH.search(n.value)):  # fmt: skip
-        return f"names a closed place: {n.value[:60]!r}"
+    elif isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs:
+        if CLOSED_PATH.search(n.value) and (id(n) in paths or LIKE_A_PATH.search(n.value)):
+            return f"names a closed place: {n.value[:60]!r}"
+        if m := SPECIAL.search(n.value):
+            return f"names {m[0]}, a part of Python an idea has no use for"
     return None
 
 
@@ -468,6 +523,16 @@ def where(e: BaseException, code: str) -> str:
     return f"{text} (line {line}: {src[line - 1].strip()[:120]})" if 0 < line <= len(src) else text
 
 
+KEYS = re.compile(r"KEY|SECRET|TOKEN|PASSW|CREDENTIAL|USER_AGENT", re.I)
+
+
+def no_keys() -> None:
+    """Take the keys of the data suppliers out of this process's environment before an idea runs:
+    what is not there gets into no error text and no log. Nothing here downloads."""
+    for name in [k for k in os.environ if KEYS.search(k)]:
+        del os.environ[name]
+
+
 # --------------------------------------------------------------------------- the library's memory
 
 
@@ -565,11 +630,31 @@ def _same(was, now) -> bool:
     return was is now or (len(was) == len(now) and all(map(_same, was, now)))
 
 
+def _switches() -> dict:
+    """The constants that say what is open and what counts: plain values in capitals, of the
+    settings, of the lab and of all the library's modules, those closed to ideas too."""
+    import datetime
+
+    plain = (int, float, str, tuple, frozenset, datetime.date, Path, re.Pattern, type(None))
+    return {(name, k): v for name, m in list(sys.modules.items())
+            if m is not None and name.startswith("veyra.")
+            for k, v in vars(m).items() if k.isupper() and isinstance(v, plain)}  # fmt: skip
+
+
 class Library:
-    """The functions and constant containers of the library's modules as they were."""
+    """The functions and constants of the library's modules as they were, and the switches
+    (``_switches``): an idea that got past the scan and opened the holdout must not be followed
+    by another one in the same process."""
 
     def __init__(self):
         self.was = {k: _kept(v) for k, v in self._look().items()}
+        self.switches = _switches()
+
+    def switched(self) -> list[str]:
+        """The switches that are no longer as they were."""
+        now = _switches()
+        return [".".join(k) for k, v in self.switches.items()
+                if type(now.get(k)) is not type(v) or now[k] != v]  # fmt: skip
 
     def _look(self) -> dict:
         out = {}
@@ -584,7 +669,8 @@ class Library:
     def changed(self) -> list[str]:
         """What is no longer as it was (a module loaded since then is not judged)."""
         now = self._look()
-        return [".".join(k) for k, v in self.was.items() if not _same(v, now.get(k))]
+        was = [".".join(k) for k, v in self.was.items() if not _same(v, now.get(k))]
+        return self.switched() + was
 
 
 # --------------------------------------------------------------------------- the fence

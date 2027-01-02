@@ -3,7 +3,8 @@
 Everything is about gross P&L on 2012-2023, judged without smoothing (``h0``), as in the
 library (decisions 14 and 16 of docs/alpha_research/decisions.md); costs are shown beside it.
 The verdict informs, it removes nothing: first how strong the result is, then what to know
-about it (a copy, one year, one name).
+about it (a copy, one year, one name). A result holds facts alone; how strong it is depends on how
+many ideas there are by now, so the verdict is made when it is shown (``Store._judge``).
 
 ``Known`` holds the daily gross P&L of everything tested before at one auction, the library's and
 the lab's, and finds the nearest ones by correlation: a day from open to open is another one than
@@ -34,16 +35,20 @@ SAME = 0.8  # a twin with less than this part of the Sharpe is weaker, and what 
 WEAK_T = 2.0  # t of the gross P&L below which there is nothing to see
 ONE_YEAR, ONE_NAME = 0.5, 0.25  # shares of the P&L from which the verdict names them
 NEAR = 5
+AT_LEAST = 100  # ideas the luck bar counts from the start: the first ten are not lucky for nothing
 UNCHECKED = "not checked"
 
 
 def luck_bar(n: int, sessions: int) -> float:
     """The annualised Sharpe ratio expected of the best of ``n`` independent worthless ideas
     over ``sessions`` days: each one's daily Sharpe is luck with variance 1 / sessions. Tests
-    that resemble each other make the true bar a little lower."""
+    that resemble each other make the true bar a little lower. It never counts fewer than
+    ``AT_LEAST``: who sends the first idea has thrown others away before."""
     from veyra.research import stats
 
-    return stats.expected_max_sharpe(n, 1 / sessions) * math.sqrt(ANN) if sessions else 0.0
+    if not sessions:
+        return 0.0
+    return stats.expected_max_sharpe(max(n, AT_LEAST), 1 / sessions) * math.sqrt(ANN)
 
 
 # --------------------------------------------------------------------------- everything before
@@ -153,11 +158,14 @@ class Known:
             x = self.lab["pnl"][len(self.lab_sd) :][:1000]
             self.lab_sd = np.concatenate([self.lab_sd, _spread(x)])
 
-    def nearest(self, y: np.ndarray, name: str = "", config: str = "", job: int = 0) -> dict:
+    def nearest(self, y: np.ndarray, name: str = "", config: str = "", idea: int | None = None
+                ) -> dict:  # fmt: skip
         """The ``NEAR`` alphas whose daily P&L correlates most with ``y``, either sign, and what
         is left of ``y`` after a regression on them. ``name`` (a library alpha) and ``config``
-        are the tested alpha itself, left out. Variants from the same ``job`` that are as near
-        come on top, marked: the regression is on the others, or nothing would remain."""
+        are the tested alpha itself, left out. Variants from the same file (``idea``), whenever they
+        were tested, that are as near come on top, marked: the regression is on the others, or
+        nothing would remain. Of repeats the newest counts; one that seems to see the future is
+        nobody's neighbour."""
         import numpy as np
 
         from veyra.research import stats
@@ -172,10 +180,13 @@ class Known:
         for i, c in _strongest(self.pnl, self.sd, yc, norm):
             if self.names[i] != name:
                 found.append((c, {"name": self.names[i], "id": None}, self.pnl[i]))
-        rows = self.store.rows("SELECT id, name, job, config FROM tests WHERE config = ? OR job = ?",
-                               config, job)  # fmt: skip
-        mine = np.isin(self.lab["id"], [r["id"] for r in rows if r["config"] == config])
-        file = np.isin(self.lab["id"], [r["id"] for r in rows]) & ~mine
+        ids = lambda sql, *args: np.isin(  # noqa: E731
+            self.lab["id"], [r["id"] for r in self.store.rows(f"SELECT id FROM tests {sql}", *args)]
+        )
+        mine = ids("WHERE config = ? OR suspect", config)
+        mine |= ids("WHERE status = 'ok' AND id NOT IN (SELECT MAX(id) FROM tests "
+                    "WHERE status = 'ok' GROUP BY config)")  # fmt: skip
+        file = ids("WHERE idea = ?", idea) & ~mine
         siblings = []
         for skip, sibling, into in ((mine | file, False, found), (~file, True, siblings)):
             for i, c in _strongest(self.lab["pnl"], self.lab_sd, yc, norm, skip):
@@ -226,8 +237,9 @@ def _sharpe(x) -> float:
 # --------------------------------------------------------------------------- numbers
 
 
-def result(ev, near: dict, count: dict, factors, names_a_day: float) -> dict:
-    """What is stored and shown of an evaluation (``fast_eval``, both neutralisations)."""
+def result(ev, near: dict, factors, names_a_day: float, later: dict | None = None) -> dict:
+    """What is stored and shown of an evaluation (``fast_eval``, both neutralisations); ``later``:
+    what ``trading`` adds of an opening alpha whose trades are done at 09:35."""
     from veyra.research import risk, timing
 
     s, a = ev.summary, ev.alpha
@@ -265,14 +277,10 @@ def result(ev, near: dict, count: dict, factors, names_a_day: float) -> dict:
         "after_styles": style["sharpe_resid_net"], "style_r2": style["style_r2"],
         "styles": dict(sorted(corr.items(), key=lambda kv: -abs(kv[1]))[:3]),
         "coverage": s["coverage"], "names_a_day": names_a_day, "zeros": s["sparsity"],
-        **near,
-        "count": count, "bar": luck_bar(count["ideas"] + count["library"], count["sessions"]),
-        "bar_lab": luck_bar(count["ideas"], count["sessions"]),
+        **(later or {}), **near,
         "lookahead": {"synthetic": UNCHECKED, "real": UNCHECKED, "note": ""},
     }  # fmt: skip
-    n = _plain(n)
-    n["verdict"] = verdict(n)
-    return n
+    return _plain(n)
 
 
 def _plain(x):
@@ -310,28 +318,31 @@ def judge_check(problems: list[str]) -> str:
     return text if text.startswith("untestable") else f"untestable: {text}"
 
 
-def verdict(r: dict) -> str:
-    """How strong the result is, then what to know about it, in words; the numbers it rests on
-    stand beside it in the answer (``_plain`` ones: None for what is no number)."""
-    look = r["lookahead"]
-    if any(look[k].startswith("found") for k in ("synthetic", "real")):
+def suspected(r: dict) -> bool:
+    """Whether a look-ahead check found something."""
+    return any(r["lookahead"].get(k, "").startswith("found") for k in ("synthetic", "real"))
+
+
+def verdict(r: dict, bar: float) -> str:
+    """How strong the result is beside the luck bar ``bar`` (of today), then what to know about
+    it, in words; the numbers it rests on stand beside it in the answer (``_plain`` ones: None for
+    what is no number)."""
+    if suspected(r):
         return "look-ahead suspected"
-    return "; ".join([_strength(r), *_remarks(r)])
+    strength = _strength(r, bar)
+    if r["lookahead"].get("pending"):
+        strength = "above the luck bar" if strength.startswith("clear") else strength
+        return "; ".join(["look-ahead check pending", strength, *_remarks(r)])
+    return "; ".join([strength, *_remarks(r)])
 
 
-def pending(r: dict) -> str:
-    """The verdict while the look-ahead checks are still to come."""
-    strength = "above the luck bar" if (s := _strength(r)).startswith("clear") else s
-    return "; ".join(["look-ahead check pending", strength, *_remarks(r)])
-
-
-def _strength(r: dict) -> str:
+def _strength(r: dict, bar: float) -> str:
     t, look = r["t"], r["lookahead"]
     if t is None:
         return "nothing: hardly a day with a P&L"
     if t < WEAK_T:
         return "nothing" if t > -WEAK_T else f"nothing as sent, the opposite sign has t {-t:.1f}"
-    if (r["sharpe"] or 0.0) <= r["bar"]:
+    if (r["sharpe"] or 0.0) <= bar:
         return "weak"
     unseen = look["real"].startswith(NOTHING_TO_COMPARE)  # else the check saw what it can judge
     if look["real"] == "pass" or (look["synthetic"] == "pass" and unseen):
@@ -342,7 +353,8 @@ def _strength(r: dict) -> str:
 def _remarks(r: dict) -> list[str]:
     s, out = r["sharpe"] or 0.0, []
     # (a twin with the other sign is no copy: one of the two is wrong)
-    twin = next((n for n in r["nearest"] if n["corr"] >= COPY and not n.get("sibling")), None)
+    twin = next((n for n in r["nearest"] if n["corr"] >= COPY
+                 and not n.get("sibling") and not n.get("suspect")), None)  # fmt: skip
     if twin:
         weaker = s > 0 and twin["sharpe"] < SAME * s
         out.append(f"{'like' if weaker else 'copy of'} {twin['name']}"
@@ -378,7 +390,8 @@ def text(t: dict) -> str:
     if t["status"] != "ok":
         return f"{head}\nFAILED: {t['error']}" + _notes(t)
     r = t["result"]
-    c, look = r["count"], r["lookahead"]
+    luck, look = t["luck"], r["lookahead"]
+    n = luck["ideas"] + luck["library"]
     extra = "".join(f", {x}" for x in (r["transform"] != "rank" and "z-scores",
                                        r["scale"] != "rank" and "sized by volatility",
                                        r["gated"] and "gated") if x)  # fmt: skip
@@ -392,8 +405,9 @@ def text(t: dict) -> str:
         f"Sharpe       {_f(r['sharpe'])} unsmoothed (t {_f(r['t'])}, {_f(r['ann'], '.1%')} a year);"
         f" best {_f(r['sharpe_best'])} at half-life {_f(r['halflife'], 'g')};"
         f" {r['other_neutral']}: {_f(r['other_sharpe'])}",
-        f"Luck bar     {_f(r['bar'])} = best of {c['ideas'] + c['library']:,} worthless ideas"
-        + (f" ({c['ideas']:,} of the lab, alone {_f(r['bar_lab'])})" if c["library"] else ""),
+        f"Luck bar     {_f(luck['bar'])} today = best of {max(n, AT_LEAST):,} worthless ideas"
+        + (f" ({luck['ideas']:,} of the lab, alone {_f(luck['bar_lab'])})" if luck["library"] else "")
+        + (f" (so far there are {n:,})" if n < AT_LEAST else ""),
         f"Rank IC      {_f(r['ic'], '.4f')} (t {_f(r['ic_t'], '.1f')}) next day; 5th day"
         f" {_f(r['ic_5'], '.4f')}, 20th {_f(r['ic_20'], '.4f')}",
         "By year      " + "  ".join(f"{y[2:]}: {_f(v, '.1f')}" for y, v in r["years"].items()),
@@ -401,10 +415,14 @@ def text(t: dict) -> str:
         f" short {_f(r['short_sharpe'])} ({_f(r['short_ann'], '.1%')})",
         f"By liquidity {size}",
         *([SMALL_OPEN] if r["at"] == "open" else []),
+        *([f"Five min on  auction {_f(r['sharpe'])}, 09:35 {_f(r['sharpe_0935'])} (t {_f(r['t_0935'])},"
+           f" {_f(r['ann_0935'], '.1%')} a year): the same book traded at the first price from 09:35 on"]
+          if "sharpe_0935" in r else []),
         f"Turnover     {_f(r['turnover'], '.0%')} a day unsmoothed, {_f(r['turnover_best'], '.0%')}"
         " at the best half-life",
         f"Net of 5 bps {_f(r['net'])} unsmoothed; best {_f(r['net_best'])} at half-life"
-        f" {_f(r['net_halflife'], 'g')} ({_f(r['net_model'])} with modelled spread and impact)",
+        f" {_f(r['net_halflife'], 'g')} ({_f(r['net_model'])} for a book of $1M with"
+        " modelled spread, and impact on the dollars of the auction)",
         f"Outliers     {_f(r['clipped'])} with daily returns cut at 30%; top 10 names"
         f" {_f(r['top10_names'], '.0%')} of P&L ({', '.join(r['top_names'])}), top 1% of"
         f" name-days {_f(r['top1pct_days'], '.0%')}",
@@ -425,7 +443,8 @@ def text(t: dict) -> str:
                + ("" if r["nearest"] else ": none yet"))  # fmt: skip
     for n in r["nearest"]:
         out.append(f"  {n['corr']:+.2f}  {n['name']}" + (f" (#{n['id']})" if n["id"] else " (library)")
-                   + f"  Sharpe {_f(n['sharpe'])}" + ("  (same file)" if n.get("sibling") else ""))  # fmt: skip
+                   + f"  Sharpe {_f(n['sharpe'])}" + ("  (same file)" if n.get("sibling") else "")
+                   + ("  (look-ahead suspected since)" if n.get("suspect") else ""))  # fmt: skip
     if r["rest_r2"] is not None:
         others = sum(not n.get("sibling") for n in r["nearest"])
         out.append(f"  after a regression on the {others} not of this file: " + (

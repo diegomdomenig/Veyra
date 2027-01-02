@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import logging
 import math
 import multiprocessing
 import os
@@ -24,7 +25,7 @@ import polars as pl
 import pytest
 
 from veyra import config
-from veyra.lab import answer, guard, memory, service, store, worker
+from veyra.lab import answer, client, guard, hours, memory, service, store, trading, worker
 from veyra.research import slots, timing
 from veyra.research.alphas.base import REGISTRY
 
@@ -81,7 +82,7 @@ def bench(threads: int):
     """The engine of the test's workers. The file ``FUND`` plays the tables behind the arrays
     that come ready made."""
     from veyra.lab.worker import LabCtx
-    from veyra.research import costs, evaluate, fast_eval, opening, panel
+    from veyra.research import evaluate, fast_eval, opening, panel
 
     evaluate.WINDOWS["is"] = WINDOW
     opening.auctions = no_auctions
@@ -90,7 +91,7 @@ def bench(threads: int):
     p, snap, fund = made_up()
     ctx = LabCtx(p, start_row=60, fund=fund, snapshot=snap)
     ctx.stamps = ({(f := str(config.DATA_DIR / FUND)): guard.stamp(f)}, {}, {})
-    return fast_eval.Engine(p, ctx, costs.model(p), "is", threads)
+    return trading.prepare(fast_eval.Engine(p, ctx, None, "is", threads), "close")
 
 
 class Lab:
@@ -140,7 +141,7 @@ def lab(tmp_path_factory):
             root / f"clean/bars/{year}/x.parquet")  # fmt: skip
     x = Lab(root)
     s = service.Service(2, x.store.path, {"score": SCORE_LIMIT}, "test_lab:bench",
-                        free=lambda: x.free)  # fmt: skip
+                        free=lambda: x.free, always=True)  # fmt: skip
     errors = []
 
     def run():
@@ -176,7 +177,7 @@ def test_an_idea_gets_its_answer(lab):
     assert r["window"].startswith("2012-01-03") and set(r["years"]) == {"2012", "2013"}
     assert r["sharpe"] > 3 and r["t"] > 3 and r["other_neutral"] == "industry"
     assert r["lookahead"]["synthetic"] == "pass"
-    assert r["verdict"].startswith("clear") and t["verdict"] == r["verdict"]
+    assert t["verdict"].startswith("clear") and "verdict" not in r and "bar" not in r
     assert "daily returns" in t["data"] and "ctx.lr" in t["data"]
     text = answer.text(t)
     assert len(text.splitlines()) < 40 and "VERDICT: clear" in text and "Luck bar" in text
@@ -202,7 +203,7 @@ def test_a_copy_is_named(lab):
     first = lab.ask(REVERSAL)["tests"][0]
     j = lab.ask(idea("lab_rev2_again", "return -3 * ops.delay(ctx.lr, LAG) + 0.01"))
     r = j["tests"][0]["result"]
-    assert r["verdict"] == f"{first['verdict']}; copy of lab_rev2 (#{first['id']})"
+    assert j["tests"][0]["verdict"] == f"{first['verdict']}; copy of lab_rev2 (#{first['id']})"
     assert r["nearest"][0]["corr"] > 0.99 and r["rest_sharpe"] is None or abs(r["rest_t"]) < 2
     assert "nothing of its own is left" in answer.text(j["tests"][0])
 
@@ -248,7 +249,7 @@ def test_an_idea_cannot_write_or_change_its_inputs(lab, tmp_path):
 def test_look_ahead_is_reported(lab):
     t = lab.ask(idea("lab_future", "return ops.delay(ctx.lr, LAG) * 0 + np.roll(p.ret, -1, 0)"))
     r = t["tests"][0]["result"]
-    assert r["verdict"] == "look-ahead suspected" and "future_rows" in r["lookahead"]["synthetic"]
+    assert t["tests"][0]["verdict"] == "look-ahead suspected" and "future_rows" in r["lookahead"]["synthetic"]
 
 
 LOOP = "x = 0\nwhile True:\n    x += {k}\nreturn ctx.lr"
@@ -691,19 +692,19 @@ def test_the_holdout_run_is_logged_and_kept_apart(tmp_path, monkeypatch):
     st = store.Store(tmp_path / "lab.sqlite")
     monkeypatch.setattr(opening, "auctions", no_auctions)
     ctx, code = to_2025(), idea("lab_later", "return ops.delay(ctx.lr, LAG)", "both")
-    eng = {"close": fast_eval.Engine(ctx.p, ctx, worker.cost_model(ctx), "is", 2)}
-    eng["open"] = opening.engine(ctx.p, ctx, None, "is", 2, close=eng["close"])
+    eng = {"close": trading.prepare(fast_eval.Engine(ctx.p, ctx, None, "is", 2), "close")}
+    eng["open"] = worker.open_engine(eng["close"], 2)
     job, ids = st.submit(code, "tester", "i.py"), []
     with guard.private(code) as alphas:
         for a in alphas:
             ev = eng[a.at].evaluate(a, a.fn(ctx.p, ctx.view(a.at)), two_way=True)
             near = {"nearest": [], "rest_sharpe": None, "rest_t": None, "rest_r2": None}
-            r = answer.result(ev, near, {"ideas": 1, "library": 0, "sessions": 3000}, eng[a.at].factors, 80.0)
+            r = answer.result(ev, near, eng[a.at].factors, 80.0)
             g = ev.pnl["gross_h0"].to_numpy()
             ids.append(st.add_test({
                 "job": job, "idea": st.job(job)["idea"], "author": "x", "name": a.name, "at": a.at, "source": "lab",
                 "thesis": "", "data": "", "status": "ok", "config": guard.fingerprint(a, code), "panel": "x",
-                "verdict": r["verdict"], "sharpe": r["sharpe"], "t": r["t"], "result": json.dumps(r),
+                "sharpe": r["sharpe"], "t": r["t"], "result": json.dumps(r),
             }, eng[a.at].dates, g, g))  # fmt: skip
     before = dict(st.count()), [st.test(i) for i in ids]
     monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(Path(__file__).parent), *sys.path]))
@@ -711,8 +712,9 @@ def test_the_holdout_run_is_logged_and_kept_apart(tmp_path, monkeypatch):
     for look in (1, 2):
         assert holdout.start(st, ids, "the owner | in a test", root, log, "test_lab:to_2025") == 0
         rows = log.read_bytes().split(b"\r\n")
-        assert len(rows) == 3 + look and rows[-1] == b""
-        row = rows[-2].decode()
+        assert len(rows) == 3 + 2 * look and rows[-1] == b""
+        begun, row = (x.decode() for x in rows[-3:-1])
+        assert "begun" in begun and "`lab_later__open`" in begun and "the owner / in a test" in begun
         assert row.count("|") == 6 and "`lab_later__open`" in row and "the owner / in a test" in row
         assert "2024-01-02" in row
     (looks,) = root.rglob("looks.jsonl")
@@ -734,10 +736,10 @@ def test_no_holdout_without_a_yes(tmp_path):
 
     st = store.Store(tmp_path / "lab.sqlite")
     base = {"job": 1, "author": "x", "at": "close", "source": "lab", "thesis": "", "data": "", "status": "ok",
-            "config": "c", "result": json.dumps({"lookahead": {}})}  # fmt: skip
+            "config": "c"}  # fmt: skip
     day, x = np.array(["2012-01-03"], "datetime64[D]"), np.zeros(1)
-    good, bad = (st.add_test(base | {"name": n, "verdict": v}, day, x, x)
-                 for n, v in (("lab_a", "weak"), ("lab_b", "look-ahead suspected")))  # fmt: skip
+    good, bad = (st.add_test(base | {"name": n, "result": json.dumps(base_result(lookahead={"real": v}))}, day, x, x)
+                 for n, v in (("lab_a", "pass"), ("lab_b", "found: x")))  # fmt: skip
 
     def run(*args):
         p = subprocess.run([sys.executable, "-m", "veyra.cli", "lab", "holdout", *map(str, args)], text=True,
@@ -746,12 +748,46 @@ def test_no_holdout_without_a_yes(tmp_path):
         return p.returncode, p.stdout + p.stderr
 
     code, text = run(good)
-    assert code == 1 and "#1 lab_a" in text and "--yes" in text
+    assert code == 1 and "#1 lab_a" in text and "--yes" in text and "--approved" in text
+    for given in ((), ("--approved", " ")):
+        code, text = run(good, "--yes", *given)
+        assert code == 1 and "--approved" in text
     code, text = run(good, bad, 99, "--yes")
     assert code == 1 and "look-ahead suspected" in text and "#99: no such test" in text
     assert not (tmp_path / "data").exists()
     with pytest.raises(PermissionError):  # only the command opens the holdout
-        holdout.main([str(st.path), str(good)])
+        holdout.main([str(st.path), str(good), "--approved", "nobody"])
+
+
+def test_an_error_on_the_holdout_is_told_without_its_text(tmp_path, monkeypatch):
+    """What an idea prints, and the text of its error, may hold a number of the closed years: only
+    the kind of error and its line are shown. The look is logged before it takes place."""
+    from veyra.lab import holdout
+
+    root, log = tmp_path / "ho", tmp_path / "log.md"
+    log.write_bytes(b"| a |\r\n")
+    st = store.Store(tmp_path / "lab.sqlite")
+    seen = "x = 'SEEN %r' % float(p.ret[p.dates > np.datetime64('2025-01-01')].mean())\nprint(x)\n"
+    day, x, ids = np.array(["2012-01-03"], "datetime64[D]"), np.zeros(1), []
+    for k, end in enumerate(("raise ValueError(x)", "raise Odd(x)", "raise SystemExit(x)")):
+        code = idea(f"lab_later{k}", seen + end).replace("LAG = 1", "class Odd(Exception):\n    pass\n")
+        job = st.submit(code, "t", "i.py")
+        ids.append(st.add_test({"job": job, "idea": st.job(job)["idea"], "author": "x", "name": f"lab_later{k}",
+                                "at": "close", "source": "lab", "thesis": "", "data": "", "status": "ok",
+                                "config": str(k), "result": json.dumps(base_result())}, day, x, x))  # fmt: skip
+    monkeypatch.setenv("PYTHONPATH", os.pathsep.join([str(Path(__file__).parent), *sys.path]))
+    (root / "research").mkdir(parents=True)
+    cmd = ("import sys; from pathlib import Path; from veyra.lab import holdout, store; "
+           f"sys.exit(holdout.start(store.Store(Path({str(st.path)!r})), {ids}, 'nobody', "
+           f"Path({str(root)!r}), Path({str(log)!r}), 'test_lab:to_2025'))")  # fmt: skip
+    p = subprocess.run([sys.executable, "-c", cmd], capture_output=True, text=True)
+    said, rows = p.stdout + p.stderr, log.read_text("utf-8").splitlines()
+    assert p.returncode == 1 and "SEEN" not in said + "".join(rows), said
+    assert "lab_later0: ValueError, line " in said and "lab_later1: an error of its own, line " in said
+    assert "lab_later2: SystemExit, line " in said
+    assert len(rows) == 3 and "begun" in rows[1] and "Nothing came out" in rows[2]
+    assert not list(root.rglob("looks.jsonl"))
+    assert holdout.kind(RuntimeError("secret")).startswith("RuntimeError,")
 
 
 def test_one_supervisor_only(lab, monkeypatch):
@@ -765,7 +801,7 @@ def test_one_supervisor_only(lab, monkeypatch):
 
 def test_no_worker_without_memory(tmp_path, monkeypatch):
     monkeypatch.setattr(slots, "LOCK_DIR", tmp_path / "locks")
-    s = service.Service(1, tmp_path / "lab.sqlite", free=lambda: service.KEEP_FREE + 1)
+    s = service.Service(1, tmp_path / "lab.sqlite", free=lambda: service.KEEP_FREE + 1, always=True)
     th = threading.Thread(target=s.run)
     th.start()
     st = store.Store(tmp_path / "lab.sqlite")
@@ -801,7 +837,8 @@ def test_a_failed_start_does_not_end_the_service(tmp_path, monkeypatch):
         real(self)
 
     monkeypatch.setattr(spawn, "start", refused)
-    s = service.Service(1, tmp_path / "lab.sqlite", setup="test_lab:no_such", free=lambda: 99.0)
+    s = service.Service(1, tmp_path / "lab.sqlite", setup="test_lab:no_such", free=lambda: 99.0,
+                        always=True)
     th = start(s)
     st, seen, end = store.Store(s.path), set(), time.monotonic() + 90
     while len(calls) < 5 and time.monotonic() < end:
@@ -840,7 +877,7 @@ from veyra.research import slots, timing
 if __name__ == "__main__":
     slots.LOCK_DIR = Path({str(tmp_path)!r})
     Path({str(tmp_path / "pid")!r}).write_text(str(__import__("os").getpid()))
-    service.Service(1, slots.LOCK_DIR / "lab.sqlite", None, "test_lab:spin", lambda: 99.0).run()
+    service.Service(1, slots.LOCK_DIR / "lab.sqlite", None, "test_lab:spin", lambda: 99.0, True).run()
 """
     file = tmp_path / "serve_it.py"
     file.write_text(code, encoding="utf-8")
@@ -896,12 +933,220 @@ for line in sys.stdin:
     assert [p.wait(10) is not None for p in ps] == [True, True]
 
 
+def ny(text: str) -> float:
+    return datetime.fromisoformat(text).replace(tzinfo=config.NY).timestamp()
+
+
+def test_when_the_lab_rests():
+    """A trading day, a half day, a holiday and a Saturday; the clock of summer and of winter."""
+    for at, until in (
+        ("2026-12-31 05:14", None), ("2026-12-31 05:15", "16:15"), ("2026-12-31 16:14", "16:15"),
+        ("2026-12-31 16:15", None), ("2026-12-24 12:00", "13:15"), ("2026-12-24 13:15", None),
+        ("2027-01-01 12:00", None), ("2027-01-01 20:30", "20:45"), ("2027-01-02 12:00", None),
+        ("2027-01-02 22:49", "22:50"), ("2027-01-02 22:50", None), ("2026-07-15 05:20", "16:15"),
+    ):  # fmt: skip
+        got = hours.pause(ny(at))
+        assert (got and got[0]) == (until and ny(f"{at[:10]} {until}")), at
+    assert hours.pause(ny("2026-12-31 12:00"))[1] == "live trading"
+    assert hours.clock(ny("2026-12-31 16:15")) == "Thu 31 Dec 16:15 New York"
+
+
+def test_the_lab_rests_while_others_need_the_pc(tmp_path, monkeypatch):
+    """No worker is left: one without a job ends at once, a running job gets a moment to finish and
+    goes back to the queue unblamed. Then it goes on."""
+    monkeypatch.setattr(service, "REST_WAIT", 0.3)
+    st, job = queued(tmp_path, REVERSAL, "lab_rev2")
+    st.stage(2, "idle")
+    until = time.time() + 3600
+    rest = [(until, "live trading")]
+    s = service.Service(2, st.path, free=lambda: 99.0, pause=lambda: rest[0] if rest else None)
+    with st.write():
+        st.db.execute("INSERT INTO service (id, seen, state) VALUES (1, 0, '')")
+    s.store, s.procs = st, [Gone(1), Gone(2)]
+    state = s._rest(time.time())
+    s._settle()
+    assert [p.pid for p in s.procs] == [1] and st.job(job)["state"] == "running"
+    row = st.row("SELECT state, hold FROM service")
+    assert row == {"state": state, "hold": 1}
+    assert state == f"paused until {hours.clock(until)}: live trading"
+    s._rest(time.time() + 1)
+    s._settle()
+    j = st.job(job)
+    assert not s.procs and (j["state"], j["attempts"], j["returns"]) == ("queued", 0, 1)
+    rest.clear()
+    started = []
+    monkeypatch.setattr(s, "_start", lambda: started.append(1))
+    assert s._rest(time.time()) == "" and s._staff({}) == "running" and started
+    s._report("running")
+    assert st.row("SELECT hold FROM service")["hold"] == 0
+    assert service.Service(1, st.path, always=True, pause=lambda: (until, "x"))._rest(time.time()) == ""
+
+
+def test_a_waiting_client_is_told_that_the_lab_rests(tmp_path, capsys):
+    st = store.Store(tmp_path / "lab.sqlite")
+    with st.write():
+        st.db.execute("INSERT INTO service (id, seen, state, started, pid) VALUES "
+                      "(1, ?, 'paused until 16:15 New York: live trading', 0, 1)", (time.time() + 99,))  # fmt: skip
+    f = tmp_path / "i.py"
+    f.write_text(REVERSAL, encoding="utf-8")
+    args = types.SimpleNamespace(author="x", leak=False, again=False, action="test", file=f, wait=False, json=False)
+    client._send(st, args)
+    assert "(the lab is paused until 16:15 New York: live trading)" in capsys.readouterr().out
+    assert "service: paused until 16:15 New York" in client.status(st)
+    th = threading.Thread(target=lambda: (time.sleep(0.5), store.Store(st.path).abandon(2, "over")))
+    th.start()
+    with pytest.raises(SystemExit):
+        client._send(st, types.SimpleNamespace(**vars(args) | {"wait": True}))
+    th.join()
+    assert capsys.readouterr().err.count("the lab is paused until 16:15 New York") == 1
+
+
+def test_strength_is_measured_by_the_bar_of_today(tmp_path):
+    """The first idea is held against the bar of a hundred, and later against that of all."""
+    st = store.Store(tmp_path / "lab.sqlite")
+    st.set_counter("sessions", 3000)
+    day, x = np.array(["2012-01-03"], "datetime64[D]"), np.zeros(1)
+    base = {"job": 1, "author": "x", "at": "close", "source": "lab", "thesis": "", "data": "", "status": "ok"}
+    r = {"sharpe": 0.8, "t": 2.9}
+    i = st.add_test(base | r | {"name": "lab_a", "config": "a", "result": json.dumps(base_result(**r))}, day, x, x)
+    assert 0.6 < st.luck()["bar"] < 0.8 and st.test(i)["verdict"] == "clear"
+    st.set_counter("library", 5000)
+    assert st.luck()["bar"] > 1
+    assert [t["verdict"] for t in (st.test(i), st.top()[0], st.search("lab_a")[0])] == ["weak"] * 3
+    # a neighbour that turns out to see the future is no longer one
+    twin = {"nearest": [{"name": "lab_a", "id": i, "corr": 0.99, "sharpe": 0.8}]}
+    k = st.add_test(base | r | {"name": "lab_b", "config": "b", "result": json.dumps(base_result(**r, **twin))},
+                    day, x, x)  # fmt: skip
+    assert st.test(k)["verdict"] == "weak; copy of lab_a (#1)"
+    st.update_result(i, base_result(**r, lookahead={"real": "found: x"}))
+    assert st.test(k)["verdict"] == "weak" and [t["id"] for t in st.top()] == [k]
+    assert st.search("suspected")[0]["verdict"] == "look-ahead suspected"
+
+
+def test_notes_belong_to_all_repeats(tmp_path):
+    st = store.Store(tmp_path / "lab.sqlite")
+    job = st.submit(REVERSAL, "x", "f.py")
+    first = add(st, job, "lab_a")
+    st.note(first, "a zebra", "critic")
+    second = add(st, job, "lab_a")
+    st.note(second, "two of them", "critic")
+    other = add(st, job, "lab_b")
+    for i in (first, second):
+        assert [n["text"] for n in st.test(i)["notes"]] == ["a zebra", "two of them"]
+    assert not st.test(other)["notes"]
+    assert [t["id"] for t in st.search("zebra two")] == [second]
+    st.register(1)
+    failed = [st.failed(st.claim(1) or st.job(job), "lab_c", e) for e in ("first", "second")]
+    st.note(failed[0], "needs another table", "critic")
+    assert st.test(failed[1])["notes"] and [t["id"] for t in st.search("lab_c")] == failed[1:]
+
+
+def test_long_texts_are_cut(tmp_path):
+    st, job = queued(tmp_path, REVERSAL, "lab_a")
+    st.lost(job, "lab_a", "y" * 10**6, "score")
+    assert len(st.test(1)["error"]) < 2100 and len(st.job(job)["error"]) < 2100
+    log = service.Log(tmp_path / "worker.log")
+    log.SIZE = 20_000
+    for k in range(12):
+        log.emit(log_record(f"{k} " + "z" * 10**6))
+    a, b = (tmp_path / f"worker.{x}" for x in ("log", "old"))
+    assert 4000 < a.stat().st_size < 25_000 and b.stat().st_size < 25_000
+    assert "11 zzz" in a.read_text("utf-8")
+
+
+def log_record(text: str):
+    return logging.LogRecord("x", logging.INFO, "f", 1, text, (), None)
+
+
+def test_what_a_worker_prints_goes_nowhere(tmp_path):
+    code = ("import os; from veyra.lab import guard, service; os.environ['MY_API_KEY'] = 'k123456'; "
+            "service.silence(); guard.no_keys(); print('a'); os.write(1, b'b'); os.write(2, b'c'); "
+            "raise ValueError(os.environ.get('MY_API_KEY') or 'none')")  # fmt: skip
+    p = subprocess.run([sys.executable, "-c", code], capture_output=True)
+    assert p.returncode == 1 and p.stdout + p.stderr == b""
+    keys = "import os; from veyra.lab import guard; guard.no_keys(); print([k for k in os.environ if 'KEY' in k])"
+    p = subprocess.run([sys.executable, "-c", keys], capture_output=True, text=True,
+                       env=os.environ | {"MY_API_KEY": "k123456"})  # fmt: skip
+    assert p.stdout.strip() == "[]"
+
+
+# --------------------------------------------------------------------------- what trading adds
+
+
+def test_nobody_trades_a_stock_that_does_not_trade():
+    """A stock is halted for three sessions and comes back at half its price. A score that knows it
+    on the day of the halt changes nothing: the place in the book is that of the evening before."""
+    from veyra.lab.worker import LabCtx
+    from veyra.research import evaluate, fast_eval
+    from veyra.research.alphas import Alpha
+
+    p, snap, fund = made_up()
+    t, i = 400, 7
+    close, ret = np.array(p.close), np.array(p.ret)
+    close[t : t + 3, i], ret[t : t + 3, i], ret[t + 3, i] = np.nan, np.nan, -0.5
+    p = replace(p, close=close, ret=ret)
+    old = evaluate.WINDOWS.get("is")
+    evaluate.WINDOWS["is"] = WINDOW
+    try:
+        ctx = LabCtx(p, start_row=60, fund=fund, snapshot=snap)
+        eng = trading.prepare(fast_eval.Engine(p, ctx, None, "is", 2), "close")
+    finally:
+        evaluate.WINDOWS["is"] = old
+    first = t - eng.b0
+    assert [(a, j.tolist()) for a, j in eng.stuck] == [(first + k, [i]) for k in range(3)]
+    x = np.array(-np.nan_to_num(ctx.lr), np.float32)
+    x[t - 1, i], x[t : t + 3, i] = 0.0, -9.0
+    a = Alpha("lab_h", "", "", "", None)
+    w = eng.book(eng.weights(eng.prepare(eng.transformed(x), a.neutral), a.neutral, 0)).copy()
+    assert (w[first : first + 3, i] == w[first - 1, i]).all() and w[first + 3, i] != w[first, i]
+    ev, later = trading.evaluated(eng, a, x)
+    g = ev.pnl["gross_h0"].to_numpy()
+    k = t + 3 - eng.lo
+    assert later == {} and g[k] == pytest.approx(np.nansum(w[first + 2] * np.nan_to_num(p.ret[t + 3])), abs=1e-6)
+    eng.stuck = []  # as outside the lab: sold at the last close before the halt
+    assert trading.evaluated(eng, a, x)[0].pnl["gross_h0"][k] > g[k] + 0.001
+
+
+def test_the_price_at_0935():
+    from veyra.research import opening
+
+    p = made_up()[0]
+    days, names = np.repeat(p.dates, p.N), np.tile(np.array(p.ids), p.T)
+    px = (p.open * 1.01).astype(np.float32)
+    df = pl.DataFrame({"session_date": days, "security_id": names, "price": px.ravel()})
+    df = df.with_columns(pl.col("session_date").cast(pl.Date)).drop_nans()
+    got = trading.at_0935(p, df)
+    assert np.allclose(got, np.nan_to_num(opening.open_to_open(p, px)[0]), atol=1e-5)
+    t, i = 300, 4  # without a price: to the close, and from it
+    less = df.filter((pl.col("session_date") != p.dates[t].item()) | (pl.col("security_id") != p.ids[i]))
+    changed = trading.at_0935(p, less) != got
+    assert np.argwhere(changed).tolist() == [[t, i], [t + 1, i]]
+    on = (1 + p.ret[t, i]) * p.close[t - 1, i] / px[t - 1, i] - 1
+    assert trading.at_0935(p, less)[t, i] == pytest.approx(on, abs=1e-5)
+    assert trading.at_0935(p) is None  # made-up data have no trades
+
+
+def test_the_costs_are_those_of_the_auction():
+    from veyra.research import costs
+
+    p = made_up()[0]
+    dollars = np.full(p.ret.shape, 1e6)
+    dollars[:, 1] = np.nan  # no auction
+    k, t = trading.impact(p, dollars), 300
+    sigma, adv = costs._inputs(p)
+    assert k[t, 0] == pytest.approx(costs.K_IMPACT * sigma[t, 0] / 1e3, rel=1e-4)
+    share = np.median((1e6 / adv[t])[p.member[t] & (np.arange(p.N) != 1)])
+    assert k[t, 1] == pytest.approx(costs.K_IMPACT * sigma[t, 1] / math.sqrt(adv[t, 1] * share), rel=1e-4)
+    dollars[t] = 1e12  # of the day itself: not known at the decision
+    assert np.array_equal(trading.impact(p, dollars)[t], k[t])
+
+
 def test_luck_bar_is_the_best_of_worthless_ideas():
     n, T = 300, 1000
     x = np.random.default_rng(1).normal(size=(60, n, T), scale=0.01).astype(np.float32)
     best = (x.mean(2) / x.std(2)).max(1).mean() * math.sqrt(answer.ANN)
     assert answer.luck_bar(n, T) == pytest.approx(best, rel=0.05)
-    assert answer.luck_bar(1, T) == answer.luck_bar(100, 0) == 0
+    assert answer.luck_bar(100, 0) == 0 and answer.luck_bar(0, T) == answer.luck_bar(100, T) > 2 / math.sqrt(T / 252)
 
 
 def test_nearest_in_library_and_lab(tmp_path):
@@ -926,7 +1171,7 @@ def test_nearest_in_library_and_lab(tmp_path):
         np.column_stack([np.ones(len(y)), x[:3].T]), y, rcond=None)[0]  # fmt: skip
     assert near["rest_r2"] == pytest.approx(1 - left.var() / y.var(), abs=1e-4)
     base = {"job": 1, "author": "x", "name": "lab_y", "at": "close", "source": "lab", "thesis": "", "data": "",
-            "status": "ok", "config": "c1", "verdict": "weak"}  # fmt: skip
+            "status": "ok", "config": "c1"}  # fmt: skip
     i = st.add_test(base, days, y, y)
     assert known.nearest(y)["nearest"][0] == {
         "name": "lab_y", "id": i, "sibling": False, "corr": pytest.approx(1, abs=1e-5),
@@ -948,12 +1193,18 @@ def test_nearest_in_library_and_lab(tmp_path):
     assert known.lab["id"].tolist() == [i, i + 1, i + 2] and not known.lab.flags.owndata
     assert np.array_equal(known.lab["pnl"][2], x[1].astype(np.float32))
 
-    # variants of the same file stand in the list, marked, but not in the regression
+    # variants of the same file stand in the list, marked, but not in the regression, whichever job
+    # they were sent with; of repeats the newest; and nobody who seems to see the future
     y = x[2] + rng.normal(0, 0.001, len(days))
-    st.add_test(base | {"name": "lab_w", "config": "c4", "job": 2}, days, y, y)
-    near = known.nearest(y, config="c5", job=2)
-    assert near["nearest"][0]["name"] == "lab_w" and near["nearest"][0]["sibling"]
+    w = base | {"name": "lab_w", "config": "c4", "idea": 7}
+    w = [st.add_test(w | {"job": k}, days, y, y) for k in (2, 3)]
+    near = known.nearest(y, config="c5", idea=7)
+    assert [n["id"] for n in near["nearest"] if n.get("sibling")] == w[1:]
+    assert near["nearest"][0]["sibling"]
     assert near["rest_r2"] < 1 and near["rest_sharpe"] is not None
+    assert not any(n.get("sibling") for n in known.nearest(y, config="c5", idea=8)["nearest"])
+    st.update_result(w[1], base_result(lookahead={"real": "found: x"}))
+    assert not {n["id"] for n in known.nearest(y, config="c5", idea=8)["nearest"]} & set(w)
 
 
 def test_store_survives_a_kill(tmp_path):
@@ -965,7 +1216,7 @@ import numpy as np
 from veyra.lab.store import Store
 st, days = Store({str(path)!r}), np.arange(2000).astype("datetime64[D]")
 base = dict(job=1, author="x", name="lab_k", at="close", source="lab", thesis="t", data="", status="ok",
-            config="c", verdict="weak")
+            config="c")
 while True:
     st.add_test(base, days, np.ones(2000), np.ones(2000))
 """
@@ -979,7 +1230,8 @@ while True:
     tests, m = st.pnl(np.arange(2000).astype("datetime64[D]"))
     n = st.count()["tests"]
     assert len(tests) == len(m) == min(n, 1000) and m.min() == 1
-    assert len(st.search("lab_k", limit=10**6)) == n
+    assert st.row("SELECT COUNT(*) n FROM words WHERE words MATCH 'lab_k'")["n"] == n
+    assert [r["id"] for r in st.search("lab_k")] == [n]  # of repeats the newest
 
 
 def test_a_check_out_of_time_keeps_the_result(tmp_path):
@@ -989,17 +1241,18 @@ def test_a_check_out_of_time_keeps_the_result(tmp_path):
     st.claim(1)
     st.loaded(job, {"lab_rev2": "close"})
     days = np.arange(9).astype("datetime64[D]")
-    result = {"lookahead": {"synthetic": answer.UNCHECKED}, "verdict": "weak"}
+    result = base_result(sharpe=0.1, lookahead={"synthetic": answer.UNCHECKED, "real": answer.UNCHECKED, "pending": True})
     i = st.add_test({"job": job, "idea": 1, "author": "x", "name": "lab_rev2", "source": "lab",
                      "thesis": "", "data": "", "status": "ok", "config": "c",
-                     "verdict": "look-ahead check pending; weak", "sharpe": 1.0,
+                     "sharpe": 1.0,
                      "result": json.dumps(result)}, days, np.ones(9), np.ones(9), True)  # fmt: skip
+    st.set_counter("sessions", 3000)
     assert [r["verdict"] for r in st.top()] == ["look-ahead check pending; weak"]
     st.lost(job, "lab_rev2", "over the time limit", "look-ahead, real data")
     j = st.job(job)
     assert j["state"] == "done" and j["tests"] == [i] and st.test(i)["status"] == "ok"
     assert st.test(i)["result"]["lookahead"]["stopped"] == "over the time limit"
-    assert st.top()[0]["verdict"] == "weak" and not st.search("pending")
+    assert st.top()[0]["verdict"] == "weak" and "pending" not in st.test(i)["result"]["lookahead"]
 
 
 def queued(tmp_path, code: str, *names: str) -> tuple[store.Store, int]:
@@ -1015,10 +1268,10 @@ def queued(tmp_path, code: str, *names: str) -> tuple[store.Store, int]:
 
 def add(st: store.Store, job: int, name: str, check: bool = False) -> int:
     days = np.arange(9).astype("datetime64[D]")
-    result = {"lookahead": {"synthetic": answer.UNCHECKED}, "verdict": "weak"}
+    result = base_result(lookahead={"synthetic": answer.UNCHECKED, "real": answer.UNCHECKED})
     return st.add_test({"job": job, "idea": 1, "author": "x", "name": name, "at": "close", "source": "lab",
                         "thesis": "", "data": "", "status": "ok", "config": name,
-                        "verdict": "weak", "result": json.dumps(result)},
+                        "result": json.dumps(result)},
                        days, np.ones(9), np.ones(9), check)  # fmt: skip
 
 
@@ -1172,6 +1425,22 @@ def test_a_job_that_crashes_its_worker_is_not_repeated_for_ever(tmp_path, monkey
     assert n == store.MAX_ATTEMPTS and "exit code" in st.job(job)["error"]
 
 
+def test_the_variants_beside_a_crash_are_tested(tmp_path):
+    """Only the alpha that the worker was on is blamed; the others begin anew, without it."""
+    st, job = queued(tmp_path, REVERSAL, "lab_a", "lab_b", "lab_c")
+    st.tested(job, "lab_a", add(st, job, "lab_a"))
+    for _ in range(store.MAX_ATTEMPTS):
+        st.stage(1, "score", "lab_b")
+        st.requeue(job, "a crash", blame=True)
+        assert st.job(job)["state"] == "queued"
+        st.claim(1)
+    j = st.job(job)
+    assert list(st.loaded(job, {})) == ["lab_c"] and j["attempts"] == 1
+    assert [st.test(i)["error"] for i in j["tests"]] == [None, "a crash (3 attempts)"]
+    st.requeue(job, "a crash", blame=True)
+    assert st.job(job)["state"] == "queued"
+
+
 @pytest.mark.parametrize(
     "free, held, blamed", [(2.9, 1.0, False), (9.0, 1.0, True), (2.9, 5.0, True)]
 )
@@ -1302,7 +1571,14 @@ def test_scan():
                  "from veyra.research import relations\nrelations.screen(1, 2)",
                  "from veyra.research.relations import screen",
                  "x = 'data/research/u2000/registry/pnl'", "x = 'reports/holdout/a.md'",
-                 "x = 'clean/intraday/daily_features_holdout.parquet'"):  # fmt: skip
+                 "x = 'clean/intraday/daily_features_holdout.parquet'",
+                 "getattr(ops, 'de' + 'lay')", "getattr(ops, '__' + 'dict__')", "f = getattr", "map(getattr, [1], ['a'])",
+                 "import operator\noperator.attrgetter('_session')(p)", "from operator import attrgetter\nattrgetter(p)",
+                 "import operator\noperator.methodcaller('write_' + 'parquet', 'x')", "'{0.__class__}'.format(p)",
+                 "from veyra import config\nconfig.os", "from veyra import config\ngetattr(config, 'os')",
+                 "import datetime\ndatetime.sys", "from veyra import config\nx = config.DATA_DIR / 'registry'",
+                 "x = pl.scan_parquet(f'registry')",
+                 "x = pl.DataFrame().joinpath('a', 'hold' + 'out', 'holdout')"):  # fmt: skip
         assert len(guard.scan(idea("lab_x", f"{pl_too}{body}\nreturn 1"))) == 1, body
     keeper = guard.scan(idea("lab_x", "from veyra.research.derived import load_or_build\nreturn 1"))
     assert "ctx.get" in keeper[0]
@@ -1312,6 +1588,10 @@ def test_scan():
             "x = 'clean/intraday/trades/parts_holdout/2023/*.parquet'\n"
             "from veyra.macro import asof\nfrom veyra.research.alphas.dx import _fl_data")
     assert guard.scan(idea("lab_x", f"{fine}\nreturn 1")) == []
+    words = ("import polars as pl\nx = pl.col('title').str.contains('holdouts|registry')\n"
+             "y = pl.col('registry') == 'holdout'\nz = pl.col('holdouts') / pl.col('2022_2023')\n"
+             "n = 'lab_a__b__c'\nv = getattr(ctx, 'vol63')")
+    assert guard.scan(idea("lab_x", f"{words}\nreturn 1")) == []
     assert "default_rng" in guard.scan(idea("lab_x", "from numpy.random import rand\nreturn 1"))[0]
 
 
@@ -1329,6 +1609,7 @@ def world_of_files(root: Path) -> Path:
 def test_what_an_idea_may_read(tmp_path, monkeypatch):
     data = world_of_files(tmp_path / "data")
     monkeypatch.setattr(config, "DATA_DIR", data)
+    monkeypatch.setattr(guard, "_by_name", lambda *a: None)  # what gets past the scan, the fence sees
     own = tmp_path / "own.parquet"
     pl.DataFrame({"x": [1]}).write_parquet(own)
 
@@ -1396,7 +1677,7 @@ def test_what_an_idea_may_read(tmp_path, monkeypatch):
 
 
 def base_result(**kw) -> dict:
-    return {"t": 5.0, "sharpe": 2.0, "bar": 1.0, "nearest": [], "years": dict.fromkeys("abcd", 1.0),
+    return {"t": 5.0, "sharpe": 2.0, "nearest": [], "years": dict.fromkeys("abcd", 1.0),
             "lookahead": {"synthetic": "pass", "real": "pass"}} | kw  # fmt: skip
 
 
@@ -1420,14 +1701,14 @@ def test_verdicts():
         ({"t": None}, "nothing: hardly a day with a P&L"),
         ({"t": -3.0, "sharpe": -1.0}, "nothing as sent, the opposite sign has t 3.0"),
     ):  # fmt: skip
-        assert answer.verdict(base_result(**kw)) == want
-    unseen = look(answer.UNCHECKED)
-    assert answer.pending(base_result(**unseen)) == "look-ahead check pending; above the luck bar"
-    assert answer.pending(base_result(sharpe=0.9, nearest=[twin], **unseen)) == (
+        assert answer.verdict(base_result(**kw), 1.0) == want
+    unseen = {"lookahead": {"synthetic": answer.UNCHECKED, "real": answer.UNCHECKED, "pending": True}}
+    assert answer.verdict(base_result(**unseen), 1.0) == "look-ahead check pending; above the luck bar"
+    assert answer.verdict(base_result(sharpe=0.9, nearest=[twin], **unseen), 1.0) == (
         "look-ahead check pending; weak; copy of a (#3)"
     )
     assert answer.judge_check([undated]) == undated and answer.judge_check([]) == "pass"
-    assert answer.verdict(base_result(**look(answer.judge_check([few, undated])))) == open_
+    assert answer.verdict(base_result(**look(answer.judge_check([few, undated]))), 1.0) == open_
     assert answer.judge_check(["stale: a", "look-ahead: b"]).startswith("found")
     assert answer.judge_check(["stale: a"]).startswith("not ruled out: stored arrays out of date")
 
@@ -1665,6 +1946,24 @@ def test_the_library_is_guarded(tmp_path, monkeypatch):
     assert not m._MEMO and library.changed() == [f"{name}.TABLE"]
 
 
+def test_a_switch_that_was_changed_is_seen(monkeypatch):
+    """An idea that got past the scan and opened the holdout is refused, and ends its worker."""
+    library = guard.Library()
+    assert not library.switched()
+    for owner, name, value in ((config, "HOLDOUT_OPEN", True), (config, "RESEARCH_END", date(2026, 12, 31)),
+                               (guard, "LAST", date(2026, 12, 31)), (guard, "LATER", re.compile("x")),
+                               (answer, "WEAK_T", 0.0)):  # fmt: skip
+        with monkeypatch.context() as m:
+            m.setattr(owner, name, value)
+            assert library.switched() == [f"{owner.__name__}.{name}"] and library.changed()
+            w = worker.Worker.__new__(worker.Worker)
+            w.p, w.library, w.lists = types.SimpleNamespace(ret=np.zeros((2, 2))), library, {}
+            w.ctx = types.SimpleNamespace(view=lambda at: None)
+            with pytest.raises(guard.Refused, match=name):
+                w.score(types.SimpleNamespace(fn=lambda p, c: p.ret, at="close"))
+    assert not library.switched()
+
+
 BETA = "b = ctx.get('beta_own', lambda: ops.ts_beta(p.ret, ctx.mkt, {}, 30))\n" \
        "return -ops.delay(ctx.lr - b * ctx.mkt[:, None], 1)"  # fmt: skip
 
@@ -1709,6 +2008,12 @@ def test_the_example_of_the_readme(lab):
                           "accepted": [datetime(d.year, d.month, d.day, 15) for d in days]})  # fmt: skip
     (lab.root / "clean/sec").mkdir(parents=True, exist_ok=True)
     filed.write_parquet(lab.root / "clean/sec/events.parquet")
+    (lab.root / "clean/benzinga").mkdir(parents=True, exist_ok=True)
+    at_eight = [datetime(d.year, d.month, d.day, 13) for d in days]  # UTC
+    filed.select("security_id", date="known", known_best="known", fiscal_period=pl.lit("Q1"),
+                 known_best_source=pl.lit("sec"), announced_at=pl.Series(at_eight).dt.replace_time_zone("UTC"),
+                 sec_accepted=pl.Series(at_eight).dt.replace_time_zone("UTC")
+                 ).write_parquet(lab.root / "clean/benzinga/earnings.parquet")  # fmt: skip
     kinds = []
     for code in ideas:
         # (the names of the test move less in a day than real ones)

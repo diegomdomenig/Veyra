@@ -15,6 +15,11 @@ to the queue and comes again later, and nobody begins another one. When others t
 memory, the largest worker is stopped; while there is too little for a job, idle workers are
 ended one after the other, all but the last, so that this one gets the room it needs.
 
+Live trading comes first: at the times of ``hours`` no worker is there at all, so their memory is
+free (``_rest``). What runs when such a time begins gets ``REST_WAIT`` seconds to finish, then it
+goes back to the queue and on from there later. ``always`` (``serve --always``) works through.
+Supervisor and workers run below the normal priority at any time.
+
 What goes wrong with one job, one start of a worker or a blocked database is logged, and the
 service goes on. A worker caps its own memory and ends itself when it has grown (``worker``).
 Evaluation slots are not taken: see ``worker.real_engine`` for the reason. One supervisor runs
@@ -24,6 +29,7 @@ with it (``memory.Pen``), and jobs it left running go back to the queue at the n
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import multiprocessing
 import os
@@ -35,7 +41,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from veyra import config
-from veyra.lab import memory
+from veyra.lab import guard, hours, memory
 from veyra.lab.store import LOCK, Store
 from veyra.research import slots
 
@@ -43,7 +49,7 @@ log = logging.getLogger("veyra.lab.service")
 
 WORKERS = 3
 THREADS = 4  # numba, BLAS and polars threads of a worker
-KEEP_FREE = 2.0  # GB of the PC's memory that stay free, whatever waits
+KEEP_FREE = 3.0  # GB of the PC's memory that stay free, whatever waits
 MARGIN = 0.5  # GB more that the workers may not take: others' memory may grow within a tick
 SLACK = 0.5  # GB of a worker's memory that is reserved but never used (0.2 to 0.4 measured)
 TICK = 0.05  # seconds between two looks at the memory
@@ -54,6 +60,7 @@ PAUSE = 20.0  # seconds without a new worker after one was stopped for want of m
 NO_START = 60.0  # the same after a start that Windows refused, or three workers that died in it
 POLL = 0.2
 GAP = 5.0  # seconds the loop stood still (the PC slept) that do not count against a time limit
+REST_WAIT = 60.0  # seconds running jobs get to finish when the lab begins to rest
 STOP_WAIT = 30.0  # seconds running jobs get to finish at a stop
 LOCK_WAIT = 2.0  # a service that has just said it stopped lets go of the lock a moment later
 LIMITS = {  # seconds a worker may stay in a stage
@@ -66,9 +73,48 @@ class Busy(RuntimeError):
     """Another supervisor is running."""
 
 
+class Log(logging.Handler):
+    """A log that several processes write and that stays small: an entry has at most ``ENTRY``
+    characters (an error can be 5 MB long), and a file above ``SIZE`` bytes makes room for a new
+    one; the last of them is kept as ``.old``. It is open only while an entry is written, or Windows
+    would not let another process rename it."""
+
+    ENTRY, SIZE = 4000, 5 << 20
+
+    def __init__(self, path: Path):
+        super().__init__()
+        self.path = path
+        self.setFormatter(logging.Formatter("%(asctime)s %(process)d %(name)s %(message)s"))
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            text = self.format(record)
+            if len(text) > self.ENTRY:
+                text = f"{text[: self.ENTRY // 2]}\n ... \n{text[-self.ENTRY // 2 :]}"
+            with contextlib.suppress(OSError):  # not there yet, or another process is writing
+                if self.path.stat().st_size > self.SIZE:
+                    os.replace(self.path, self.path.with_suffix(".old"))
+            with open(self.path, "a", encoding="utf-8", errors="replace") as f:
+                f.write(text + "\n")
+        except Exception:  # noqa: BLE001 - as every handler: a log must not stop the work
+            self.handleError(record)
+
+
+def silence() -> None:
+    """Nothing this process or its compiled code prints is shown or kept: an idea can print a
+    gigabyte, or a number that nobody may see."""
+    nowhere = os.open(os.devnull, os.O_WRONLY)
+    for fd in (1, 2):
+        os.dup2(nowhere, fd)
+    os.close(nowhere)
+    sys.stdout = sys.stderr = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115 - for good
+
+
 def _worker(path: str, setup: str, threads: int) -> None:
-    logging.basicConfig(filename=Path(path).parent / "worker.log", level=logging.INFO,
-                        format="%(asctime)s %(process)d %(name)s %(message)s")  # fmt: skip
+    logging.basicConfig(level=logging.INFO, handlers=[Log(Path(path).parent / "worker.log")])
+    memory.give_way()
+    silence()
+    guard.no_keys()
     try:
         from veyra.lab import worker  # heavy: only in the new process
     except Exception:  # nobody reads what a worker prints
@@ -85,12 +131,15 @@ SHORT = (memory.SHORT, 0xC0000409, 0xC0000017, 0xC000012D)
 class Service:
     def __init__(self, workers: int = WORKERS, path: Path | None = None, limits: dict | None = None,
                  setup: str = "veyra.lab.worker:real_engine",
-                 free: Callable[[], float] = memory.free_gb):  # fmt: skip
+                 free: Callable[[], float] = memory.free_gb, always: bool = False,
+                 pause: Callable[[], tuple[float, str] | None] = hours.pause):  # fmt: skip
         if config.HOLDOUT_OPEN:
             raise PermissionError("the lab never runs with the holdout open")
         self.target, self.setup, self.free = workers, setup, free
         self.limits = LIMITS | (limits or {})
         self.path = path
+        self.pause = (lambda: None) if always else pause
+        self.resting = 0.0  # since when the lab rests, or 0
         self.procs: list[multiprocessing.process.BaseProcess] = []
         self.paused_until, self.paused_for = 0.0, ""
         self.failures = 0  # workers in a row that died before they were ready
@@ -152,7 +201,7 @@ class Service:
                 rows = {r["pid"]: r for r in self.store.rows("SELECT * FROM workers")}
                 self._watch(rows, now)
                 self._settle()
-                state = self._staff(rows)
+                state = self._rest(now) or self._staff(rows)
                 if now - said > 2.0:
                     said = now
                     self._report(state)
@@ -161,8 +210,9 @@ class Service:
             time.sleep(POLL)
 
     def _report(self, state: str) -> None:
-        hold = self.free() < KEEP_FREE + MARGIN + HOLD
-        self.held_back = (self.held_back or time.monotonic()) if hold else 0.0
+        short = self.free() < KEEP_FREE + MARGIN + HOLD
+        self.held_back = (self.held_back or time.monotonic()) if short else 0.0
+        hold = short or bool(self.resting)
         with self.store.write():
             self.store.db.execute("UPDATE service SET seen = ?, state = ?, hold = ?",
                                   (time.time(), state, hold))  # fmt: skip
@@ -271,6 +321,24 @@ class Service:
             with self.store.write():
                 self.store.db.execute("DELETE FROM workers WHERE pid = ?", (x["pid"],))
             del self.open[0]
+
+    def _rest(self, now: float) -> str:
+        """While the lab rests: no worker, and the state that says until when; else ""."""
+        rest = self.pause()
+        if rest is None:
+            self.resting = 0.0
+            return ""
+        until, why = rest
+        state = f"paused until {hours.clock(until)}: {why}"
+        if not self.resting:
+            self.resting = now
+            log.info(state)
+            self._report(state)  # from here on nobody begins another job
+        late = now - self.resting > REST_WAIT
+        busy = {r["pid"] for r in self.store.rows("SELECT pid FROM workers WHERE job > 0")}
+        for p in [p for p in self.procs if late or p.pid not in busy]:
+            self._bury(p, "the lab rests", only_if=-1)
+        return state
 
     def _staff(self, rows: dict[int, dict]) -> str:
         """Start a worker when one is missing, the last one is ready and there is room."""

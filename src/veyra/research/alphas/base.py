@@ -400,6 +400,8 @@ class Ctx:
         The rules per table, with the reasons, are in ``veyra.research.timing``."""
         from veyra.research import timing
 
+        if ".." in str(path).replace("\\", "/").split("/"):
+            raise ValueError(f"{path}: a path for ctx.events starts at data/ and has no '..' in it")
         return timing.events(self.p, self.decides, path, columns)
 
     def by_now(self, x: np.ndarray) -> np.ndarray:
