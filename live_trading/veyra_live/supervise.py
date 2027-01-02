@@ -182,8 +182,10 @@ def frozen(out: IO[str]) -> Path:
 
 
 def whole(session: date) -> set[str]:
-    """The names in ``EXTRAS`` whose program has ended well for the session."""
-    return {name for name, *_ in EXTRAS if _mark(session, name).exists()}
+    """The names in ``EXTRAS`` whose program has ended well for the session, and after the newest list of the month: what was built
+    before it lacks the new members. (2026-12-31: the event trades' tables were ready on the evening before the January list.)"""
+    lists = [f.stat().st_mtime for f in (LIVE / "norms" / "universe").glob("*.parquet")]
+    return {name for name, *_ in EXTRAS if (m := _mark(session, name)).exists() and m.stat().st_mtime >= max(lists, default=0)}
 
 
 def _mark(session: date, name: str) -> Path:
