@@ -100,3 +100,8 @@ A dash between the two ends of a range is read as 0: "$1.43 - $1.53" gives the p
 - **Busy companies (#1061) stand, without a known reason.** They lose 31 bp in the session after their results, and none of 19 reported numbers explains it: with those numbers taken out the alpha is the same (#1065, gross 2.13). The count is not a stand-in for a bad balance sheet. But "we know where, not why", with weak fresh years (2009-2011), is a reason for less trust.
 - **Holding it larger around the results does not pay:** the added trades earn 6 bp per dollar, about what they cost. Use for the book: a trade in such a name that is due anyway is better done before the results than after.
 - **The lists of new listings, lock-up ends and spin-offs were made with hindsight:** they hold only companies that joined our universe later. Don't test on them until they are made again from the price table and the filings of the time.
+
+## 2027-01-02, 13:05: the rule for version 2 has run
+
+- **25 members, chosen once by the rule as written**, before any number of the book was seen. The rule asks for clean checks and for difference, not for strength: its limit of four per table removed four of the strongest (#396, #207, #143, #326) and let weak ones in (#419, #369, #114, #113, net 0.05 to 0.2) at equal weight. Expected, before measuring: weaker than version 1 on 2012-2023. Nothing is changed by hand.
+- **For version 3:** strength counts, likeness is measured and not guessed from the table, and the rule is judged by choosing on one half of the years and measuring on the other. It is written down before it runs.
