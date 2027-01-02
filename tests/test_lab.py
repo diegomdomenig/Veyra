@@ -1713,7 +1713,7 @@ def test_the_readme_has_the_times_of_the_decisions():
     page = (config.PROJECT_ROOT / "docs" / "lab" / "README.md").read_text(encoding="utf-8")
     row = next(x for x in page.splitlines() if x.startswith("| decided |"))
     half = timing.clock(day=date(2023, 11, 24))
-    assert re.findall(r"\d\d:\d\d", row) == [timing.clock(), half, timing.clock("open")]
+    assert re.findall(r"\d\d:\d\d", row) == [timing.clock(), half, "15:50", timing.clock("open")]
 
 
 def test_the_readme_names_what_there_is():

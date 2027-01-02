@@ -31,8 +31,8 @@ gives an idea the rows with the session that may use them, and ``real_leak`` cut
 **Arrays that are there already.** ``ctx.fund``, ``ctx.news_count`` and ``ctx.macro`` give each kind
 what it knows (the end of this file). What the library's helpers return has on row t:
 
-- what was known at 15:30 of t, or less, right for the closing auction (``research.fund.load``: reports a day after filing):
-  ``alphas.dx._fl_data.news_count`` (take ``ctx.news_count``),
+- what was known at 15:30 of t, or less (``research.fund.load``: reports a day after filing), which
+  is right for the closing auction: ``alphas.dx._fl_data.news_count`` (take ``ctx.news_count``),
   ``macro.asof`` (``ctx.macro``), ``research.fund.load`` (``ctx.fund``), and the graphs of customers,
   suppliers, competitors and similar reports (``relations.from_links`` of ``customer`` and
   ``supplier``, ``alphas.rx``), which move with the 10-Ks of the day: for the open kind one session
@@ -594,10 +594,9 @@ def row_of(dates: np.ndarray, known, stamp=None, at: str = "close") -> np.ndarra
 
     At the close: the first session on or after ``known``, or the day of ``stamp`` (when it came out,
     UTC) when that is from 15:30 to before 15:45 and ``known`` the session after. At the open: the
-    first on or after ``known`` when
-    ``stamp`` is before its 09:25 or ``known`` is no session (it was out before), else the next one.
-    Without a stamp always the next one: what is out the evening before, and every other case,
-    ``events`` knows by the table."""
+    first on or after ``known`` when ``stamp`` is before its 09:25 or ``known`` is no session (it was
+    out before), else the next one; without a stamp always the next one. What is out the evening
+    before, and every other case, ``events`` knows by the table."""
     k = _days(known)
     early = np.zeros(len(k), dtype=bool)
     if stamp is None:

@@ -51,6 +51,7 @@ from veyra.lab import answer, guard, memory
 from veyra.lab.guard import freeze
 from veyra.lab.store import Store
 from veyra.research import (
+    closing,
     costs,
     evaluate,
     fast_eval,
@@ -151,7 +152,7 @@ def tables() -> tuple[list[str], list[str], list[str]]:
 
     built = panel.research_dir()  # (the panel's own file: ``evaluate.current_panel``)
     own = [f for f in fund._sources() if not f.is_relative_to(built)] + snapshot.features_paths()
-    own += preclose.files() + premarket.files()
+    own += premarket.files() + preclose.files()
     own += [fundamentals.FACTS_PATH, filings.FILINGS_PATH, filings.FILING_CIKS_PATH]  # ``fund_ontime``
     helpers = [config.DATA_DIR / q for q in sources.research_inputs()]
     return tuple([str(f) for f in x] for x in (own, helpers, [trades.OUT_DIR / "parts*/*/*.parquet"]))
@@ -160,7 +161,7 @@ def tables() -> tuple[list[str], list[str], list[str]]:
 class LabCtx(Ctx):
     """The shared context, protected from the ideas that read it."""
 
-    on_time = True  # decides at 15:45, and knows what was public by then
+    on_time = True  # closing alphas decide at 15:45, with all that was public by then
 
     # state of ``tables`` when the worker started, by file or pattern; none on made-up data
     stamps: tuple[dict[str, str], ...] = ({}, {}, {})
@@ -216,7 +217,7 @@ def real_engine(threads: int) -> fast_eval.Engine:
     stamps = tuple({f: guard.stamp(f) for f in files} for files in tables())
     ctx = real_context()
     ctx.stamps = stamps
-    from veyra.research import closing, opening
+    from veyra.research import opening
 
     fund_ontime.build(ctx.p)  # (a few minutes after a change of the filings, else nothing)
     for hour in (closing, opening):  # the prices at 15:45 and 09:25, so that no idea has to write

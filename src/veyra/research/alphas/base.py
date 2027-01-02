@@ -607,6 +607,21 @@ class Ctx:
         cap = self._fund_of("mcap", own) * q
         return cap if self._digits is None else self._digits(key, cap)
 
+    @property
+    def r_1545(self) -> np.ndarray:
+        """Total return from the close of t-1 to 15:45 of t."""
+        return self.snap("r_1545")
+
+    @property
+    def logp_1545(self) -> np.ndarray:
+        """Log total-return index at 15:45 of t."""
+        return self.snap("logp_1545")
+
+    @property
+    def r_id_1545(self) -> np.ndarray:
+        """Open -> 15:45 return of session t."""
+        return self.snap("r_id_1545")
+
     # ---- the last price before the decision, for both kinds
     @property
     def r_now(self) -> np.ndarray:
@@ -614,7 +629,7 @@ class Ctx:
         the open ``r_0925``, and 0 for a stock that has a close at t-1 and did not trade before
         09:25: nothing is known of it, and a split or dividend of t is no gain or loss."""
         if self.at == "close":
-            return self.snap("r_1545") if self.on_time else self.r_1530
+            return self.r_1545 if self.on_time else self.r_1530
 
         def f():
             r = np.asarray(self.snap("r_0925"))
@@ -629,7 +644,7 @@ class Ctx:
         return since the close of t-k. ``logp_1545`` at the close, ``logp_0925`` at the open
         (the index of t-1 without a trade before 09:25)."""
         if self.at == "close":
-            return self.snap("logp_1545") if self.on_time else self.logp_1530
+            return self.logp_1545 if self.on_time else self.logp_1530
 
         def f():
             x = np.asarray(self.snap("logp_0925"), dtype=np.float64)

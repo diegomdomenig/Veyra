@@ -32,6 +32,9 @@ class IdeaCtx(Ctx):
     on_time = True
 
 
+# The days the check chooses by itself find these only by luck: the graph of customers has 614 links
+# of 2012-2023, is renewed every Wednesday, and a link of that very day must be among them
+CUTS = {"graph_of_1530": ("2015-11-25", "2018-11-28")}
 NO_TABLES = set()  # work on made-up prices, too
 
 
@@ -526,7 +529,8 @@ def main(only):
             if only and not any(o in name for o in only):
                 continue
             info, t = {}, time.time()
-            got = real_leak.check(Alpha(f"lab_{name}", "X", "-", "", fn, at=at), p, ctx, info=info)
+            a = Alpha(f"lab_{name}", "X", "-", "", fn, at=at)
+            got = real_leak.check(a, p, ctx, cuts=CUTS.get(name), info=info)
             ok = was_found(got) if found else not got
             bad += not ok
             took = str(timedelta(seconds=round(time.time() - t)))

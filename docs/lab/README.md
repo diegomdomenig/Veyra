@@ -6,11 +6,11 @@ An idea trades once a day, always at the same time of day. There are **two kinds
 
 | | `at="close"` (the default) | `at="open"` |
 |---|---|---|
-| decided | 15:45 New York of day *t* (12:45 on half days) | 09:25 of day *t* |
+| decided | 15:45 New York of day *t* (12:45 on half days): orders for the auction must be in before 15:50 | 09:25 of day *t* |
 | traded | closing auction of *t* | opening auction of *t* |
 | earns | close of *t* to close of *t*+1 | open of *t* to open of *t*+1 |
 
-`at="both"` makes one of each from one function. Each kind is a test of its own. **"The decision"** below is the time in the first row, for the kind in question. (Orders for the closing auction must be in before 15:50. The library's older alphas decide at 15:30, and many tables and names still carry that hour: `known`, `_1530`. `ctx.events`, `ctx.fund` and the names with `_now` know the difference.)
+`at="both"` makes one of each from one function. Each kind is a test of its own. **"The decision"** below is the time in the first row, for the kind in question. (The library's older alphas decide at 15:30, and many tables and names still carry that hour: `known`, `_1530`. `ctx.events`, `ctx.fund` and the names with `_now` know the difference.)
 
 ## Closed: what you must not open
 
@@ -91,7 +91,7 @@ Everything else that describes whole days gets `ops.delay(x, 1)` in both kinds. 
 
 ### Events: `ctx.events`
 
-**Use it for every table of filings, news, earnings, insiders, owners, short sales and links.** It knows for each table when a row came out, and gives the first decision that may use it, for the kind it is asked by. Dates worked out by hand are the most common mistake: `known` in the tables is the day for a decision at 15:30: often a day too early for the open, and a day late for what came out in the last quarter of an hour before the decision at the close.
+**Use it for every table of filings, news, earnings, insiders, owners, short sales and links.** It knows for each table when a row came out, and gives the first decision that may use it, for the kind it is asked by. Dates worked out by hand are the most common mistake: `known` in the tables is the day for a decision at 15:30, as the older alphas had it: a day too late for what came out from 15:30 to 15:45, and often a day too early for 09:25.
 
 - `e = ctx.events("clean/sec/events.parquet", ["event_type"])` is a polars frame with your columns and two more: `_t`, the row of the panel, and `_i`, the stock's column. **Add no further day.** A pattern (`clean/finra/short_volume/*.parquet`) reads several files.
 - Name the columns you need: some tables have 10 million rows.
@@ -109,7 +109,7 @@ e = e.filter(pl.col("code") == "P").join(mine, on="issuer_cik")
 `p.cik` holds each stock's latest CIK, which misses the years before a company changed it; `clean/sec/security_ciks.parquet` has the periods. Two share classes of a company both get the event.
 
 - **Fundamentals: take `ctx.fund(item)`, not the table.** It goes by the time of acceptance: a 10-Q of 7:00 counts the same day in both kinds. The table has only a date, so its rows come a day later for 44% of the reports at the close.
-- `ctx.row_of(known, stamp)` does the same for dates of your own: `known` is the day as the tables have it, `stamp` the time in UTC when it came out. Without a stamp a row counts from `known` at the close and one session later at the open.
+- `ctx.row_of(known, stamp)` does the same for dates of your own: `known` is the day for 15:30, `stamp` the time in UTC when it came out. Without a stamp a row counts from `known` at the close and one session later at the open.
 
 What an opening alpha gets, measured on the tables:
 
@@ -196,7 +196,7 @@ def among_themselves(p, ctx):
 - `p.ret`, `p.close`, `p.open`, `p.high`, `p.low`, `p.vwap`, `p.volume`, `p.trades`, `p.dv` (dollar volume). Prices are as traded and not adjusted for splits: across sessions use returns or `p.logp`.
 - `ctx.lr` (log return), `ctx.mkt`, `ctx.beta`, `ctx.vol63`, `ctx.rel_lr` (against the industry), `ctx.dv_mean(w)`, `ctx.fund(...)` with the items listed in `src/veyra/research/fund.py`.
 - `veyra.research.ops`: `delay`, `delta`, `ts_sum`, `ts_mean`, `ts_std`, `ts_rank`, `ts_corr`, `ts_beta`, `ts_max`, `ts_min`, `ewm`, `ffill`, `gate`, `cs_rank`, `cs_zscore`.
-- **Other firms**: `relations.peer_mean(relations.from_links(p, kind), x)` from `veyra.research` is the mean of `x` over a stock's linked firms; kinds `customer`, `supplier`, `tnic3`, `tenk`, `own13f`, `news_bz`. A link itself is known at the close's decision of its row: with `at="open"` or `"both"` wrap the result in `ctx.by_now(...)` and let `x` end yesterday (`ops.delay(x, 1)`).
+- **Other firms**: `relations.peer_mean(relations.from_links(p, kind), x)` from `veyra.research` is the mean of `x` over a stock's linked firms; kinds `customer`, `supplier`, `tnic3`, `tenk`, `own13f`, `news_bz`. A link itself is known by the closing decision of its row: with `at="open"` or `"both"` wrap the result in `ctx.by_now(...)` and let `x` end yesterday (`ops.delay(x, 1)`).
 - **Columns of the minute bars and trades as arrays**: `from veyra.research.alphas.ix import _ix_data`, then `_ix_data.feats(p, "ret_first30")` (columns of `daily_features`) and `_ix_data.trades(p, "retail_oib")` (columns of `trades`). Row *t* is the day itself: whole-day columns need `ops.delay(x, 1)` in both kinds, `_1530`, `_first30` and the opening auction too in the open kind.
 - **S&P 500 membership**: `from veyra.research.alphas.dx import _fl_data`, `_fl_data.sp500_members_pit(p.dates, p.ids, ops.delay(ctx.fund("mcap"), 1), among=p.member)`; `ctx.by_now(...)` around it.
 - There is no library of finished alphas: it was emptied on 2026-12-31 for a fresh start. What helpers return is often kept for the next caller: copy it (`x = x.copy()`) before you change it.
@@ -211,16 +211,16 @@ def among_themselves(p, ctx):
 | `ctx.snap("last_0925")` and the other fields of 09:25 | yes | yes |
 | `p.split`, `p.div` (what takes effect this morning) | yes | yes |
 | `p.open`, `p.r_on` (the night before), the opening auction | yes | **no**: you trade in it |
-| `ctx.snap("last_1545")`, `high_1545`, `low_1545`, `vwap_1545`, `volume_1545`, `trades_1545`, `r_id_1545` (open to 15:45); the same with `_1530` | yes | **no**: the lab stops with `TooEarly` |
+| `ctx.snap(...)` with `last_1545, high_1545, low_1545, vwap_1545, volume_1545, trades_1545, n_minutes_1545` (the session from 9:30 and before 15:45), `ctx.r_1545`, `ctx.r_id_1545` (open to 15:45), `ctx.logp_1545`; the same fields with `_1530`, which end 15 minutes earlier | yes | **no**: the lab stops with `TooEarly` |
 | `p.close`, `p.high`, `p.low`, `p.vwap`, `p.volume`, `p.trades`, `p.dv`, `p.ret`, `p.logp`, `p.r_id`, `p.r_vwap`, `p.suspect`, the closing auction | no | no |
-| everything `ctx` makes from them: `lr`, `mkt`, `beta`, `vol63`, `rel_lr`, `dv_mean`; `q_1545` and `q_1530` (they hold the close) | no | no |
+| everything `ctx` makes from them: `lr`, `mkt`, `beta`, `vol63`, `rel_lr`, `dv_mean`; `ctx.snap("q_1545")` and `q_1530` (they hold the close) | no | no |
 
 In practice: wrap everything of the last two lines in `ops.delay(x, 1)`. An opening alpha of day *t* so knows the whole of day *t*-1 and the night; the 15:45 values of yesterday are fine with a delay, too, but yesterday's close is newer. Compare the volume up to 15:45 with the volume up to 15:45 of earlier days, never with whole days. Look back at most 4 years.
 
 Never use a later row, and no fact that was known only later (today's sector, a list of survivors, a corrected number). More of the rules:
 
-- A stock without a trade by 15:45 has NaN in the fields of 15:45 that day.
-- About 84% of the volume of the regular session trades by 15:45 (78% by 15:30), and whole-day volume also holds the auctions and the hours outside the session: that is why part-days and whole days don't compare.
+- A stock without a trade by 15:45 has no snapshot that day.
+- About 84% of the volume of the regular session trades by 15:45 (88% in 2012, 81% in 2023; 15 minutes earlier it is 78%), and whole-day volume also holds the auctions and the hours outside the session: that is why part-days and whole days don't compare.
 - **Earnings per share in `benzinga/earnings` are adjusted for splits that came later.** Against a price of the day use the columns with `_raw` (`actual_eps_raw`, `estimated_eps_raw`). The look-ahead check finds the others when you divide them by a price.
 - **Analysts' consensus (Benzinga) was edited afterwards.** Don't pick records by `updated_after_days` or `last_updated`: nobody knew then which would be edited later, and the look-ahead check suspects every such idea. Instead, send a twin without consensus along with every idea on the surprise against consensus: the change from the year before in the numbers first reported to the SEC, or the price reaction to the release. If only the one with consensus works, the edits may be the reason.
 - **Clinical trials**: status, stop and completion dates, enrollment, start date and collaborators are today's, not those of the day. Use only the first-posting date, the phase and the date the results were posted.
@@ -267,7 +267,7 @@ When one alpha of a file hangs, it fails and the others are still tested; after 
 
 `test ... --wait` ends with exit code 0 when at least one alpha of the file has a result, 1 when none has, and 2 when the job is queued but no service is running (its answer comes later, `show j45`). `show j45 --json` on a job that waits gives `{"job": 45, "state": "queued"}`.
 
-The same code gives the same answer without a new test. Other comments, docstrings or a new name of the function don't make a new idea. A change of the code does, also outside your alpha functions (constants, helpers, imports), and so does a table that was built again: one the idea reads, the fundamentals and the prices at 15:45, 15:30 and 09:25 (every answer depends on them), and, with helpers of the library, the tables behind these. When a table is replaced while your idea is being checked, the check gives no verdict and the idea is tested again by itself: the job then has a newer number.
+The same code gives the same answer without a new test. Other comments, docstrings or a new name of the function don't make a new idea. A change of the code does, also outside your alpha functions (constants, helpers, imports), and so does a table that was built again: one the idea reads, the fundamentals and the snapshots of 15:45, 15:30 and 09:25 (every answer depends on them), and, with helpers of the library, the tables behind these. When a table is replaced while your idea is being checked, the check gives no verdict and the idea is tested again by itself: the job then has a newer number.
 
 A lambda, a closure, a class, a `partial` or a function made in a loop hides its values. Such an alpha counts as the whole file: any change of the file makes it a new idea, a new variant too. Plain functions under `@alpha`, with the numbers written inside or at the top of the file, are better.
 
@@ -322,10 +322,10 @@ Paths are relative to `config.DATA_DIR`. Not every column is listed: `pl.scan_pa
 
 **`ctx.events(path, columns)` does all of this for you**, for both kinds: see [Events](#events-ctxevents). What follows is what stands in the files, for reading them with `pl.scan_parquet`.
 
-- **`known` is the first day whose 15:30 decision may use the row.** The delay is already in it: a filing accepted at 17:00 has the next day. It can be a weekend. `avail`, and `known_best` of the earnings, mean the same. **It is not the day for 09:25**: a filing accepted at 10:00 has the day itself. An opening alpha that takes `known` by hand uses news of the day before it came out, and the look-ahead check finds it.
-- **`date` or `session_date` of prices and intraday tables is the day itself.** Whole-day values may be used from the session after, columns ending in `_1530` or `_1545` on the same day.
+- **`known` is the first day whose 15:30 decision may use the row.** The delay is already in it: a filing accepted at 17:00 has the next day. So has one of 15:35, which a closing alpha may use the same day: `ctx.events` gives it that day. It can be a weekend. `avail`, and `known_best` of the earnings, mean the same. **It is not the day for 09:25**: a filing accepted at 10:00 has the day itself. An opening alpha that takes `known` by hand uses news of the day before it came out, and the look-ahead check finds it.
+- **`date` or `session_date` of prices and intraday tables is the day itself.** Whole-day values may be used from the session after, columns ending in `_1545` or `_1530` on the same day at the close.
 - **`filed`, `accepted`, `published`, `event_date`, `period`, `end`, `trans_date` say when something happened or what it is about**, not when you may use it. A quarter ends weeks before anyone knows its numbers.
-- Times ending in "UTC" in their type are UTC: 15:30 in New York is 19:30 or 20:30.
+- Times ending in "UTC" in their type are UTC: 15:45 in New York is 19:45 or 20:45.
 - Tables without a date of knowledge (marked *no date*) can be read, but not with `ctx.events`, and the look-ahead check can't judge them: the verdict ends in "look-ahead not ruled out". Join them to a table that has one.
 
 `security_id` (like `AAPL@2004-01-02`) is what `p.ids` lists, column by column. SEC tables have `cik`, a text of ten digits; `p.cik` gives each stock's latest CIK, `clean/sec/security_ciks.parquet` the CIK of each period. `ctx.events` gives the stock's column where the table has a `security_id`.
@@ -338,8 +338,8 @@ Paths are relative to `config.DATA_DIR`. Not every column is listed: `pl.scan_pa
 | `clean/price_events.parquet` | splits, dividends and repaired prices: `security_id, prev_close, close, split_factor, bad_close, ret_suspect, identity_break, ret` | `date` |
 | `clean/delistings.parquet` | `security_id, last_date, last_close, ret_5, ret_60, class, reason, dlret` | `first_missing` |
 | `clean/intraday/daily_features.parquet` | one row per stock and session from minute bars: whole day (`open, high, low, close, volume, vwap, trades, close_auction, close_auction_volume, vwap_last30, volume_last30, share_last30, pre_volume, post_volume, overnight_volume`), first half hour (`ret_first30`), until 15:30 (`last_1530, high_1530, low_1530, volume_1530, trades_1530, vwap_1530`) | `session_date`: `_1530`, `ret_first30` and `pre_volume` the same day, the rest the session after |
-| `clean/intraday/preclose/YEAR.parquet` | the regular trades before 15:45: `last_1545, high_1545, low_1545, vwap_1545, volume_1545, trades_1545, n_minutes_1545`. Easier: `ctx.snap("last_1545")` | `session_date`: the same day at the close, the session after at the open |
 | `clean/intraday/premarket/YEAR.parquet` | the trades from 04:00 and before 09:25: `last_0925, high_0925, low_0925, vwap_0925, volume_0925, trades_0925, n_minutes_0925`. Easier: `ctx.snap("last_0925")` | `session_date`, the same day in both kinds |
+| `clean/intraday/preclose/YEAR.parquet` | the session from 9:30 and before 15:45 (12:45 on half days): `last_1545, high_1545, low_1545, vwap_1545, volume_1545, trades_1545, n_minutes_1545`. Easier: `ctx.snap("last_1545")` | `session_date`, the same day at the close |
 | `clean/intraday/trades/parts*/*/*.parquet` | order flow and auctions: `open_auction_price, open_auction_volume, close_auction_price, close_auction_volume, close_auction_share, ofi_tick, retail_oib, retail_buy_volume, retail_sell_volume, trf_volume_share, block_volume_share, odd_lot_volume_share, mean_trade_size`, some also with `_1530` or `_first30` | `known` is the session after `session_date`; `_1530`, `_first30` and the opening auction may be used on `session_date` |
 | `clean/intraday/trade_buckets/parts*/YEAR/*.parquet` (from 2011), `clean/intraday/retail_prints/parts*/YEAR/*.parquet` (from 2012) | the same per five minutes: `bucket` 0 is 9:30 to 9:35, -1 before the open, 78 after the close; `volume, first, high, low, last, vwap, buy_vol, sell_vol, odd_*, block_*, retail_*, trf_vol` | `session_date`: `ctx.events` gives the session after. By 15:45 of the day itself: `bucket` up to 74, on half days up to 38, read by hand |
 | `clean/intraday/quote_spreads_u2000.parquet` | quoted and effective half spreads by `bucket`: `quoted_hs_bps, eff_hs_bps, bid_depth, ask_depth`; ends on 2023-12-13 | `session_date`: the session after |
@@ -358,7 +358,7 @@ Paths are relative to `config.DATA_DIR`. Not every column is listed: `pl.scan_pa
 | Table | Rows and columns | Date |
 |---|---|---|
 | `clean/sec/fundamentals.parquet`, `fundamentals_ext.parquet` | `cik, item, end, value, filed, avail`; items like `revenue_q`, `net_income_ttm`, `assets`, `tax_expense_q`. Easier: `ctx.fund("...")` | `avail` |
-| `clean/sec/facts.parquet`, `facts_ext.parquet` | the reported numbers behind them: `cik, item, tag, start, end, val, form, accn, filed` | `filed`, or the day after when accepted after 15:30 (`accepted` in `filings.parquet`, by `accn`) |
+| `clean/sec/facts.parquet`, `facts_ext.parquet` | the reported numbers behind them: `cik, item, tag, start, end, val, form, accn, filed` | `filed`, or the day after when accepted from 15:45 on (`accepted` in `filings.parquet`, by `accn`) |
 | `clean/sec/fsds/segments.parquet` | numbers by business, region and product: `cik, accn, item, end, qtrs, axis, member, value` | `known` |
 | `clean/sec/fsds/class_shares.parquet`, `class_map.parquet` | shares by class | `known` |
 | `clean/benzinga/earnings.parquet` | releases and consensus from 2010: `security_id, date, time, announced_at, fiscal_year, fiscal_period, actual_eps, estimated_eps, previous_eps, eps_surprise_percent, actual_revenue, estimated_revenue, eps_method, updated_after_days`. The `_raw` EPS are in the shares of that day, the others adjusted for later splits | `known_best` (it corrects `known`). `sec_eps` came later and has no date. On consensus see [The time rule](#the-time-rule) |
@@ -367,7 +367,7 @@ Paths are relative to `config.DATA_DIR`. Not every column is listed: `pl.scan_pa
 
 | Table | Rows and columns | Date |
 |---|---|---|
-| `clean/sec/filings.parquet` | every filing: `cik, accn, form, items, filed, report, accepted` | `accepted` before 15:30 of the day, else the day after |
+| `clean/sec/filings.parquet` | every filing: `cik, accn, form, items, filed, report, accepted` | `accepted` before 15:45 of the day, else the day after |
 | `clean/sec/events.parquet` | `security_id, cik, event_type, form, item, event_date, role, counterparty, detail`; types like `8k_5.02`, `offering`, `merger_communication`, `form_144`, `stake_13d` | `known`. Rows of type `ipo` carry the first trading day; about 100 of the 1,634 of type `lockup_expiry` have a `known` up to three days before their prospectus was public: use these rows from the day after `filed`, if that is later |
 | `clean/sec/events_sp500.parquet` | additions and deletions: `security_id, action, announced, effective, reason` | `known`; `trade_day` and its columns only after that day |
 | `clean/sec/events_ipos.parquet` | `security_id, first_date, kind` (IPO, spin-off ...); ends in December 2022 | `first_date` |
