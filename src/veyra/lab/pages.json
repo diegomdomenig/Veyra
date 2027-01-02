@@ -118,7 +118,7 @@
    "idea": "Hedge funds and short sellers judge companies on their own. Mutual funds, banks and insurers often buy because money came in, and over a year they lean the wrong way.",
    "signal": "Mean of five ranks: money and shares that hedge funds added (bought), a high share of short selling (sold), and what the other institutions added over a year (sold).",
    "data": "13F lists from the day each became public, short volume",
-   "watch": "An independent check of a close relative expected only 0.3 to 0.5 net. Part of the profit comes from shorting companies that later left the market, which can be hard or costly to borrow."
+   "watch": "An independent check of a close relative expected only 0.3 to 0.5 net."
   },
   "lab_holders_others_year": {
    "title": "Against the large, slow institutions",

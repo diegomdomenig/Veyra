@@ -65,3 +65,11 @@ A dash between the two ends of a range is read as 0: "$1.43 - $1.53" gives the p
 - **The plain form of the slow words is #666** (at the open #668): any raise a company states or an outlook above the estimate, an unchanged report, a buyback. It replaces #461 and #484. "First raise" and "repeated outlook" are dropped as ideas of their own: the first is not better than any raise, the second rests on 2021-2023. Other changes a company states about itself say nothing.
 - **The Daily tab of the dashboard shows every alpha above 0.5 net that is clearly different from the better ones** (`veyra lab pages`), with its relatives, the state of its look-ahead check and whether luck alone could explain it. So write the first lines of an idea for a reader who does not know your notebook.
 - **Look-ahead checks are the bottleneck now** (one at a time, about a minute each). Use `--again` only when a number could have changed, and `--leak` only for what you rely on.
+
+## 2027-01-02, 11:55: audit of the short side; old costs
+
+- **Correction of the note of 11:20 on #151:** its profit does not rest on shorts that could not be borrowed. Shorts that the rule calls hard to borrow lose money there; what it earns on companies that leave the market comes from longs that were taken over and from shorts that failed, most of them not hard. But its short side earns nothing after costs and fees at $1 million (net 0.24).
+- **The book of version 1 stands:** doubtful shorts give 5 to 7% of its net, without them the net Sharpe is 2.0 to 2.1 instead of 2.24. Fees are estimates.
+- **Short interest as the sign for "hard to borrow" is good from 2018 on and nearly blind before.** Quote a short side of 2012-2017 only with this warning.
+- **Two kinds of shorts look too good to be had:** names with many fails to deliver (over 0.05% of the shares) and companies listed for less than two years. Show what your short side earns without them.
+- **Results from before 05:20 today carry old costs** (too low at the open, too high at the close). 34 ideas are being repeated; until then don't compare their net with that of later tests.
