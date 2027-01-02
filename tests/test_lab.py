@@ -8,6 +8,7 @@ import json
 import math
 import multiprocessing
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -1255,7 +1256,7 @@ def test_the_registry_stays_as_it_was():
     with guard.private(idea("lab_x", "return ctx.lr")) as alphas:
         assert [a.name for a in alphas] == ["lab_x"] and guard.MODULE in sys.modules
         assert "lab_x" not in REGISTRY
-    broken = IDEA.format(name="lab_y", body="return 1") + "\n1 / 0\n"
+    broken = IDEA.format(name="lab_y", at="close", body="return 1") + "\n1 / 0\n"
     with pytest.raises(ZeroDivisionError), guard.private(broken):
         pass
     assert before == REGISTRY and guard.MODULE not in sys.modules
@@ -1682,12 +1683,37 @@ def test_the_look_ahead_check_keeps_ideas_apart(tmp_path, monkeypatch):
 def test_the_example_of_the_readme(lab):
     page = (config.PROJECT_ROOT / "docs" / "lab" / "README.md").read_text(encoding="utf-8")
     ideas = [x.split("```")[0] for x in page.split("```python\n")[1:]]
-    assert len(ideas) == 2
+    p = made_up()[0]
+    days = [p.dates[t].item() for t in range(100, 540, 4)]
+    filed = pl.DataFrame({"security_id": [p.ids[k % 50] for k in range(len(days))], "event_type": "8k_5.02",
+                          "filed": days, "known": days,
+                          "accepted": [datetime(d.year, d.month, d.day, 15) for d in days]})  # fmt: skip
+    (lab.root / "clean/sec").mkdir(parents=True, exist_ok=True)
+    filed.write_parquet(lab.root / "clean/sec/events.parquet")
+    kinds = []
     for code in ideas:
         # (the names of the test move less in a day than real ones)
         j = lab.ask(code.replace("FALL = -0.08", "FALL = -0.02"), leak=True)
-        assert [t["status"] for t in j["tests"]] == ["ok", "ok"], j
-        assert [t["result"]["lookahead"]["synthetic"] for t in j["tests"]] == ["pass", "pass"]
+        assert {t["status"] for t in j["tests"]} == {"ok"}, j
+        assert {t["result"]["lookahead"]["synthetic"] for t in j["tests"]} == {"pass"}, j
+        assert not any("found" in t["result"]["lookahead"]["real"] for t in j["tests"]), j
+        kinds.append([t["at"] for t in j["tests"]])
+    assert kinds == [["close", "open"], ["open"], ["close", "close"]]
+
+
+def test_the_readme_names_what_there_is():
+    """Every table, every function of ``ops`` and every path of ``ctx`` named there exists."""
+    from veyra.research import ops
+    from veyra.research.alphas.base import Ctx
+
+    page = (config.PROJECT_ROOT / "docs" / "lab" / "README.md").read_text(encoding="utf-8")
+    for name in set(re.findall(r"`ctx\.([a-z_0-9]+)", page)) | set(re.findall(r"\bctx\.([a-z_0-9]+)\(", page)):
+        assert hasattr(Ctx, name) or name == "at", name
+    line = next(x for x in page.splitlines() if x.startswith("- `veyra.research.ops`"))
+    names = re.findall(r"`(\w+)`", line)
+    assert len(names) > 10 and all(hasattr(ops, n) for n in names)
+    for name in re.findall(r"`veyra\.[\w.]+`", page):
+        assert importlib.util.find_spec(name.strip("`")) or name == "`veyra.research`", name
 
 
 def test_client_is_light(tmp_path):
