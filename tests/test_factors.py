@@ -6,7 +6,7 @@ from datetime import date
 import numpy as np
 import pytest
 
-from veyra.research import factors, figures, leak, ops
+from veyra.research import factors, figures, leak, ops, panel, real_leak
 from veyra.research.alphas.base import Alpha, Ctx
 
 
@@ -167,6 +167,44 @@ def test_no_look_ahead_on_made_up_data(at):
     assert leak.check_alpha(Alpha("lab_x", "PX", "-", "", idea, at=at), same_day=True, **run) == []
     bad = Alpha("lab_y", "PX", "-", "", lambda p, c: factors.model(c, ["beta"]).day_resid, at=at)
     assert leak.check_alpha(bad, same_day=True, **run)
+
+
+@pytest.mark.parametrize("at", ["close", "open"])
+def test_no_look_ahead_in_a_world_cut_at_a_day(made, at):
+    p, c = made
+
+    def honest(p, c):
+        m = factors.model(c, "barra")
+        return m.residual(5) / m.specific_risk() + factors.pca(c, 3, 100).resid_now
+
+    def cheat(p, c):
+        return factors.model(c, "core").day_returns[:, :1] * factors.exposure(c, "beta")
+
+    def check(fn):
+        return real_leak.check(Alpha("lab_x", "PX", "-", "", fn, at=at), p, c, cuts=(330, 395))
+
+    try:
+        assert check(honest) == []
+        assert {x.kind for x in check(cheat)} == {real_leak.LOOK_AHEAD}
+    finally:
+        real_leak.close_worlds()
+
+
+def test_what_a_panel_file_gives_is_kept_and_equal(made, tmp_path, monkeypatch):
+    p, c = made
+    monkeypatch.setattr(figures, "research_dir", lambda: tmp_path)
+    monkeypatch.setattr(figures, "_FOLDERS", {})
+    panel.save(p, tmp_path / "p.npz")
+    q = panel.load_file(tmp_path / "p.npz")
+    first = factors.model(Ctx(q, fund=c._fund, snapshot=c._snapshot), "core")
+    got = first.residual(5), first.specific_risk(), first.day_returns
+    want = factors.model(c, "core")
+    for a, b in zip(got, (want.residual(5), want.specific_risk(), want.day_returns), strict=True):
+        np.testing.assert_allclose(a, b, rtol=1e-4, atol=1e-7)
+    monkeypatch.setattr(factors, "_regress", None)  # it is read from now on
+    again = factors.model(Ctx(q, fund=c._fund, snapshot=c._snapshot), "core")
+    np.testing.assert_array_equal(again.day_resid, first.day_resid)
+    assert isinstance(again.day_resid.base, np.memmap) and not again.day_resid.flags.writeable
 
 
 # --------------------------------------------------------------------------- figures
