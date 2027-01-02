@@ -114,7 +114,7 @@ function dailyPage(main, A) {
       h("span", { class: "pill" }, "Long and short"), h("span", { class: "pill" }, "Tested " + fmt.date(A.created.slice(0, 10))), h("span", { class: "pill" }, `Test #${A.id}`)),
     h("p", { class: "desc" }, A.idea));
   if (A.missing) {
-    main.replaceChildren(h("div", { class: "page" }, dailyCrumbs(A.title), head, h("div", { class: "card" }, h("h2", {}, "Not computed yet"), h("p", { class: "note" }, A.error || "Run `veyra lab pages`."))));
+    main.replaceChildren(h("div", { class: "page" }, dailyCrumbs(A.title), head, h("div", { class: "card" }, h("h2", {}, "Not computed yet"), h("p", { class: "note" }, A.trouble || "Run `veyra lab pages`."))));
     return;
   }
   const R = Y.range, P = A.stats[R] || {}, [i0, i1] = dailyCut(A.daily.date, R), x = Object.fromEntries(Object.entries(A.daily).map(([k, v]) => [k, v.slice(i0, i1)]));

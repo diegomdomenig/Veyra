@@ -70,7 +70,7 @@ class Alphas:
     def _base(self, a: dict) -> dict:
         w = a.get("words") or {}
         text = [x.strip() for x in a["thesis"].split("\n") if x.strip()]
-        out = {k: a[k] for k in ("id", "name", "at", "author", "created", "check", "lab", "error")}
+        out = {k: a[k] for k in ("id", "name", "at", "author", "created", "check", "lab")} | {"trouble": a["error"]}
         return out | {"title": w.get("title") or text[0][:90], "idea": w.get("idea") or " ".join(text[1:])[:600]}
 
     def row(self, a: dict) -> dict:

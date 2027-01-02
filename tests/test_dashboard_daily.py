@@ -115,7 +115,7 @@ def test_build_and_read(lab, monkeypatch):
     assert s["all"]["ret_gross"] - s["all"]["ret_cost"] - s["all"]["ret_borrow"] == pytest.approx(s["all"]["ret_net"], abs=1e-5)
     assert s["early"]["days"] + s["late"]["days"] == s["all"]["days"] and "2023" in s
     assert [c["id"] for c in p["corr"]] == [ids["at_open"]] and p["like"][0]["name"] == "close_to_best"
-    assert daily.alpha_page(str(ids["other"]))["missing"] and daily.alpha_page("nope") is None
+    assert "no data" in daily.alpha_page(str(ids["other"]))["trouble"] and "error" not in daily.alpha_page(str(ids["other"])) and daily.alpha_page("nope") is None
     daily._cache.clear()
 
 
