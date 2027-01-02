@@ -272,8 +272,9 @@ class Store:
                 forget: int | None = None) -> None:  # fmt: skip
         """Back to the queue: its worker ended and the job is not known to be the cause. With
         ``blame`` it may be, and after ``MAX_ATTEMPTS`` of these the alpha it was on fails, and the
-        others of the file are tried without it; without, the job fails after ``MAX_RETURNS``. ``wait``: not at once, the PC is short of memory. ``forget``:
-        a test of the job that is to be done anew; until then its check counts as stopped."""
+        others of the file are tried without it; without, the job fails after ``MAX_RETURNS``.
+        ``wait``: not at once, the PC is short of memory. ``forget``: a test of the job that is to be
+        done anew; until then its check counts as stopped."""
         with self.write():
             j = self.row("SELECT * FROM jobs WHERE id = ? AND state = 'running'", job)
             if j is None:
@@ -578,7 +579,8 @@ class Store:
         configuration, without those whose look-ahead check found something."""
         best = self.rows(
             f"SELECT {LINE} FROM tests t WHERE t.id IN (SELECT MAX(id) FROM tests "
-            "WHERE status = 'ok' GROUP BY config) AND NOT t.suspect AND (? = '' OR t.family = ? COLLATE NOCASE) AND instr(lower(t.data), lower(?)) > 0 "
+            "WHERE status = 'ok' GROUP BY config) AND NOT t.suspect "
+            "AND (? = '' OR t.family = ? COLLATE NOCASE) AND instr(lower(t.data), lower(?)) > 0 "
             "AND ? IN ('', t.at) ORDER BY t.sharpe DESC LIMIT ?", family, family, data, at, limit,
         )  # fmt: skip
         self._judge(best)

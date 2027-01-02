@@ -266,7 +266,8 @@ def _holdout(st, args) -> None:
     if not (args.yes and args.approved.strip()):
         names = ", ".join(f"#{i} {st.test(i)['name']}" for i in tests)
         sys.exit(f"this opens the sealed years 2024-2026 for {names}. Each look makes the next one "
-                 f"worth less, and is written in {holdout.LOG.name}. Add --yes and --approved TEXT (by whom, when) to go on.")  # fmt: skip
+                 f"worth less, and is written in {holdout.LOG.name}. Add --yes and --approved TEXT (by "
+                 "whom, when) to go on.")  # fmt: skip
     if code := holdout.start(st, tests, args.approved, config.DATA_DIR / holdout.ROOT):
         sys.exit(code)
 
