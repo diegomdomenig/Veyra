@@ -103,8 +103,8 @@ import polars as pl
 from scipy.stats import rankdata
 
 from veyra import config
+from veyra.research import fund_ontime, snapshot, timing
 from veyra.research import panel as P
-from veyra.research import snapshot, timing
 from veyra.research.alphas.base import SNAP_0925, Alpha, Ctx
 from veyra.research.leak import FULL_DAY, SUSPECT_FLIP, SUSPECT_LOG
 from veyra.research.panel import Panel
@@ -608,7 +608,7 @@ class World:
             for old in [x for x, v in _MCAPS.items() if v[0] is not self.base]:
                 del _MCAPS[old]
             _MCAPS[k] = (self.base, None)
-            from veyra.research import fund, fund_ontime
+            from veyra.research import fund
 
             with suppress(Exception), _no_writes():
                 f = _scratch() / f"mcap_{k[0]}{'_own' if own else ''}.npy"
@@ -715,9 +715,8 @@ class World:
         """When each report and earnings release was accepted (``fund_ontime.on_time``), read once
         from the full table."""
         if self._times is None:
-            from veyra.research import fund_ontime
-
-            self._times = fund_ontime.reports(), fund_ontime.releases()
+            with _outside():
+                self._times = _TIMES[0](), _TIMES[1]()
         return self._times
 
     def _out_by_0925(self, lf: pl.LazyFrame, rel: str, k: str) -> pl.LazyFrame:
@@ -798,8 +797,6 @@ class World:
             lf = self._out_by_0925(lf, rel, k)
         elif k == "known" and timing.by_report(rel):
             # from the acceptance (``ctx.fund``) or, as the library's arrays have it, a day later
-            from veyra.research import fund_ontime
-
             lf = fund_ontime.on_time(lf, "close", self.times())
             lf = lf.filter((pl.col("_day") <= d) | (pl.col(r.col) <= d)).drop("_day")
         elif k == "known":
@@ -1471,17 +1468,27 @@ def _inside(w: World):
         mcap = w.shared("library_mcap", lambda: load_fund(p, ["mcap"])["mcap"])
         return out | {"mcap": w.one_company(np.array(mcap, dtype=p.ret.dtype))}
 
-    def load_on_time(p, item, at):
+    def load_on_time(p, item, at, *a):
         if p is not w.p:
-            return load_own(p, item, at)
-        out = w.shared(f"{item}_{at}", lambda: load_own(p, item, at)).astype(p.ret.dtype, copy=False)
+            return load_own(p, item, at, *a)
+        out = w.shared(f"{item}_{at}", lambda: load_own(p, item, at, *a))
+        out = out.astype(p.ret.dtype, copy=False)
         return w.one_company(np.array(out), own=True) if item == "mcap" and at == "close" else out
 
-    from veyra.research import fund, fund_ontime
+    def whole_spans(ids):  # (who a stock was is no secret of the day; its end is cut in the tables)
+        with _outside():
+            return companies(ids)
 
+    from veyra.research import fund
+
+    companies = fund_ontime.companies
     load_fund, load_own = fund.load, fund_ontime.load
     swap = {id(_RESEARCH_DIR): research_dir, id(load_fund): load, id(load_own): load_on_time,
-            id(_NP_LOAD): _load}
+            id(companies): whole_spans}
+    # a report whose time is long after its date would else look like one without a time
+    swap |= {id(fund_ontime.reports): lambda: w.times()[0],
+             id(fund_ontime.releases): lambda: w.times()[1],
+             id(_NP_LOAD): _load}
     for mod, fn, prefix in SESSION_ARRAYS:
         if mod in sys.modules:
             orig = getattr(sys.modules[mod], fn)
@@ -1510,6 +1517,7 @@ def _inside(w: World):
 
 
 _RESEARCH_DIR = P.research_dir
+_TIMES = (fund_ontime.reports, fund_ontime.releases)
 
 
 def _stored(orig, p: Panel, name: str) -> np.ndarray | None:
