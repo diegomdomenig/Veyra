@@ -616,6 +616,46 @@ def test_share_classes_of_one_company_move_with_their_own_close(data, monkeypatc
     w.close()
 
 
+def test_the_market_cap_of_a_cut_world_is_made_once(data, tmp_path, monkeypatch):
+    """Ideas for both auctions have six worlds and none is made twice; another process finds the
+    market caps in the shared folder, and the check says the same with them."""
+    from veyra.research import fund
+
+    _, p, ctx = data
+    made = []
+
+    def load(q, items):
+        if "mcap" in items:
+            made.append(len(q.dates))
+        return {i: np.nan_to_num(np.asarray(q.close) * 1e6).astype(np.float32) for i in items}
+
+    monkeypatch.setattr(fund, "load", load)
+    monkeypatch.setattr(L, "SHARED", tmp_path / "worlds")
+    L.close_worlds()
+    c = Ctx(p, snapshot=ctx()._snapshot)
+    cuts = [180, 230, 260]
+
+    def good(q, x):
+        return ops.delay(ops.ts_mean(q.ret, 5, 3), 1) * np.log(x.mcap_now)
+
+    def bad(q, x):
+        return np.log(x.fund("mcap")) if x.at == "close" else q.open / x.mcap_now
+
+    def answers():
+        return [L.check(f, p, c, cuts=cuts, same_day=True, at=at) for f in (good, bad) for at in ("close", "open")]
+
+    first = answers()
+    worlds = len(made)
+    assert [bool(x) for x in first] == [False, False, True, True], first
+    assert len(list((tmp_path / "worlds").glob("mcap_*.npy"))) == 6
+    assert answers() == first
+    L.close_worlds()
+    del made[:]
+    assert answers() == first
+    assert sum(n < p.T for n in made) == 0 < worlds
+    L.close_worlds()
+
+
 def test_default_cuts_are_in_the_research_years(data):
     _, p, _ = data
     dates = leak.sessions("2010-01-04", 3500)

@@ -321,11 +321,17 @@ def test_a_shortage_of_memory_is_not_the_idea_s_fault(lab):
             lab.store.db.execute("UPDATE jobs SET after = 0 WHERE id = ?", (job,))
         assert lab.wait(job, 60)["tests"][0]["status"] == "ok"
 
-        job = lab.send(idea("lab_slow", "for i in range(3 * 10**7): pass\nreturn ctx.lr * 0.5"))
-        while not lab.store.row("SELECT 1 FROM workers WHERE job = ? AND stage = 'score'", job):
-            time.sleep(0.02)
+        # it holds more than the worker without a job, so it is the one that is stopped first: the
+        # next follows a second later, when a job as short as this might be over
+        slow = idea("lab_slow", "x = np.ones(1 << 27)\nfor i in range(3 * 10**7): pass\nreturn ctx.lr * x[0] / 2")
+        job, end = lab.send(slow), time.monotonic() + 60
+        row = "SELECT pid FROM workers WHERE job = ? AND stage = 'score'"
+        while not (w := lab.store.row(row, job)) or memory.private_gb(w["pid"]) < 1:
+            assert time.monotonic() < end and not lab.store.job(job)["tests"], "it was not seen at work"
+            time.sleep(0.01)
         lab.free = 1.0
         while lab.store.row("SELECT COUNT(*) n FROM workers")["n"]:
+            assert time.monotonic() < end
             time.sleep(0.02)
     finally:
         lab.free = 99.0

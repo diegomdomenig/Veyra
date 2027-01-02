@@ -61,6 +61,7 @@ from veyra.research import (
     real_leak,
     snapshot,
     sources,
+    timing,
     views,
 )
 from veyra.research.alphas.base import KINDS, REGISTRY, Alpha, Ctx
@@ -211,6 +212,7 @@ def real_engine(threads: int) -> fast_eval.Engine:
     stamps = tuple({f: guard.stamp(f) for f in files} for files in tables())
     ctx = real_context()
     ctx.stamps = stamps
+    timing.build(ctx.p)  # fundamentals as of 09:25: made once, for an idea may not write
     return fast_eval.Engine(ctx.p, ctx, cost_model(ctx), WINDOW, threads)
 
 
@@ -235,6 +237,7 @@ class Worker:
             setattr(self.p, k, guard.Fixed(v))
         guard.keep = store.path.parent / "cache"
         guard.sweep()
+        real_leak.SHARED = guard.keep / "worlds"  # one worker makes what all of them need
         views.recording = False
         self.keep: set[str] = set()
         self.warm("close")
