@@ -60,6 +60,7 @@ from numba import njit, prange  # noqa: E402  isort: skip
 log = logging.getLogger(__name__)
 
 CLIP = 3.0  # exposures end at this many standard deviations
+FEW = 0.05  # share of the universe that must have a value of an exposure
 SMALL = 5  # stocks an industry needs on a day for a factor of its own
 START = 252  # first session of a model: nothing has a history before
 BLOCK = 128  # sessions handled at a time, to bound memory
@@ -188,7 +189,12 @@ SETS: dict[str, tuple[tuple[str, ...], str]] = {
 
 def _in_universe(ctx, x: np.ndarray) -> np.ndarray:
     """Mean 0 and deviation 1 over the universe of each session, ended at +-``CLIP``; the same scale for
-    the other stocks. Missing is 0, the average, for a stock that traded the day before."""
+    the other stocks. Missing is 0, the average, for a stock that traded the day before.
+
+    First, values far outside the middle 95% are brought to its edge, as far out as it is wide. Without
+    this one company with assets of 10 dollars (a shell before a merger) makes the deviation of a ratio
+    so large that all others have the same exposure, and the factor is that one stock. For the same
+    reason a session on which under ``FEW`` of the universe have a value has no exposure: 0 for all."""
     out = np.empty(x.shape, dtype=np.float32)
     there = np.isfinite(ops.delay(ctx.p.close, 1)) | ctx.univ
     for lo in range(0, len(x), BLOCK):
@@ -203,17 +209,30 @@ def _in_universe(ctx, x: np.ndarray) -> np.ndarray:
 @njit(parallel=True, cache=True, error_model="numpy")
 def _scale(x, univ, there, clip, out):
     for t in prange(x.shape[0]):
-        n, m, s = 0, 0.0, 0.0
+        n, m, s, members = 0, 0.0, 0.0, 0
+        v = np.empty(x.shape[1])
+        for j in range(x.shape[1]):
+            members += univ[t, j]
+            if univ[t, j] and x[t, j] == x[t, j]:
+                v[n] = x[t, j]
+                n += 1
+        if n:
+            v = np.sort(v[:n])
+            lo, hi = v[int(0.025 * (n - 1))], v[n - 1 - int(0.025 * (n - 1))]
+            if hi > lo:  # (else nearly all are the same: a mark of a few stocks)
+                lo, hi = lo - (hi - lo), hi + (hi - lo)
+                for j in range(x.shape[1]):
+                    if x[t, j] == x[t, j]:
+                        x[t, j] = min(max(x[t, j], lo), hi)
         for j in range(x.shape[1]):
             if univ[t, j] and x[t, j] == x[t, j]:
-                n += 1
                 m += x[t, j]
         m /= max(n, 1)
         for j in range(x.shape[1]):
             if univ[t, j] and x[t, j] == x[t, j]:
                 s += (x[t, j] - m) ** 2
         s = np.sqrt(s / max(n, 1))
-        flat = not s > 1e-6 * abs(m)
+        flat = not s > 1e-6 * abs(m) or n < FEW * members
         for j in range(x.shape[1]):
             if not there[t, j]:
                 out[t, j] = np.nan
@@ -224,8 +243,8 @@ def _scale(x, univ, there, clip, out):
 
 
 def standardize(ctx, x: np.ndarray) -> np.ndarray:
-    """``x`` as an exposure: mean 0 and deviation 1 over the universe, ended at 3, 0 where it is
-    missing. ``model`` does this to the exposures in ``own``."""
+    """``x`` as an exposure: outliers brought in, mean 0 and deviation 1 over the universe, ended at 3,
+    0 where it is missing. ``model`` does this to the exposures in ``own``."""
     return _in_universe(ctx, x)
 
 

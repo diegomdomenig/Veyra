@@ -232,7 +232,7 @@ def distance(p, ctx):
 
 | | |
 |---|---|
-| `factors.model(ctx, exposures, own=, industry=, weights=)` | You give the exposures, a regression across stocks gives each day's factor returns. `exposures`: a list of names from `factors.EXPOSURES` (each with a line that says what it is), or the name of a set in `factors.SETS` (`market`, `industry`, `core`, `quality5`, `barra`). `own={"name": array}` adds yours, raw: they are standardised over the universe, ended at 3 deviations, and 0 where missing. `industry`: `"none"`, `"sector"` (15), `"sic2"` (about 65), `"sic3"` (about 200), or an array of your own codes. `weights`: `"sqrtcap"` or `"equal"` |
+| `factors.model(ctx, exposures, own=, industry=, weights=)` | You give the exposures, a regression across stocks gives each day's factor returns. `exposures`: a list of names from `factors.EXPOSURES` (each with a line that says what it is), or the name of a set in `factors.SETS` (`market`, `industry`, `core`, `quality5`, `barra`). `own={"name": array}` adds yours, raw: outliers are brought in, they are standardised over the universe, ended at 3 deviations, and 0 where missing. On a day on which fewer than one in 20 stocks have a value the exposure is 0 for all: to mark a few stocks give the others 0. `industry`: `"none"`, `"sector"` (15), `"sic2"` (about 65), `"sic3"` (about 200), or an array of your own codes. `weights`: `"sqrtcap"` or `"equal"` |
 | `factors.pca(ctx, k, window, every)` | The factors are the `k` largest principal components of the last `window` sessions' returns, found again every `every` sessions. Later days are explained with the loadings known before |
 | `factors.timeseries(ctx, day, now, window)` | The factor returns are series you have (ETFs: `factors.etf_returns(ctx, ["SPY", "XLK"])` gives `day` and `now`), the exposures are each stock's rolling betas to them |
 
@@ -292,7 +292,7 @@ def paid_ahead(p, ctx):
 | `figures.spread(ctx, item, n=8, change=False)` | standard deviation over the last `n` quarters, or of the changes from the year before |
 | `figures.period(ctx, item)` | last day of the latest period, in days since 1970 |
 
-- Many companies report some items only once a year or not at all: look at how many stocks have a value before you compare. Values are in dollars. Earnings per share are as reported (`eps_q`, `eps_ttm`): to compare quarters take `eps_adj_q`, which is on one share basis, and only its ratios and signs mean something.
+- Many companies report some items only once a year or not at all: look at how many stocks have a value before you compare. Values are as filed: a shell before a merger has assets of 10 dollars, and a ratio over them is a million. Rank ratios or bound them (`factors.standardize(ctx, x)` does). Values are in dollars. Earnings per share are as reported (`eps_q`, `eps_ttm`): to compare quarters take `eps_adj_q`, which is on one share basis, and only its ratios and signs mean something.
 - Reports in this form begin in 2009 to 2011, smaller companies last: a value four quarters back is rare before 2011.
 - The market cap is no figure of a report: `ctx.mcap_now`.
 

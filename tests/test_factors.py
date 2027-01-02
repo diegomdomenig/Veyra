@@ -77,6 +77,24 @@ def test_an_exposure_is_standardised_over_the_universe_and_ends_yesterday(made):
     assert abs(np.corrcoef(own, beta)[0, 1]) < 1e-3 and abs(np.corrcoef(own, size)[0, 1]) < 1e-3
 
 
+def test_one_impossible_value_does_not_flatten_an_exposure(made):
+    p, c = made
+    x = np.random.default_rng(4).normal(size=p.ret.shape).astype(np.float32)
+    bad = x.copy()
+    i = np.flatnonzero(p.primary[300])[3]
+    bad[300, i] = 1e9  # a ratio over assets of 10 dollars
+    a, b = factors.standardize(c, x)[300], factors.standardize(c, bad)[300]
+    rest = p.primary[300].copy()
+    rest[i] = False
+    assert b[i] == factors.CLIP
+    assert np.abs(a - b)[rest].max() < 0.5  # (at 6 deviations it still counts a little among 100)
+    mark = np.zeros_like(x)  # a mark of a few stocks stays one
+    mark[:, np.flatnonzero(p.primary[300])[:2]] = 1
+    assert len(set(factors.standardize(c, mark)[300][rest])) == 2
+    few = np.where(mark == 1, x, np.nan)  # values of two stocks are no exposure
+    assert (factors.standardize(c, few)[300][rest] == 0).all()
+
+
 @pytest.mark.parametrize("at", ["close", "open"])
 def test_residual_adds_todays_part_to_whole_days(made, at):
     p, c = made
