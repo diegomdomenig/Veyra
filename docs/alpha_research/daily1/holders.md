@@ -10,9 +10,9 @@ Newest cycle last. Gross, neutral to industry, beta, volatility and size, close 
 
 **3. Opinions of different people add up.** Hedge funds, the short share of the volume (126 days) and, with a minus, what all other institutions took up: each works with the others held constant. Mean of five slow lines **#488: 1.93** (2.02 / 1.96; 2020-23 2.15; after styles 1.83; both sides; no losing year; net at $1M 1.28). It is 2.5% a year on a gross of 1, chosen after seeing its parts: an upper limit.
 
-**4. What the other institutions take up is worth less than they think**, above all where the company itself issued nothing (1.08). A part of the sellers, those who are right, report to nobody.
+**4. The other institutions are wrong, not their sellers right** (second round; my first version of this point was wrong). No group that sells to them knows anything except hedge funds: not founders, officers, private investors, nor the company itself. What they add over a year, sold, earns #499 1.10 (2020-23 1.51), a third of it on release days; only their trades against the price (bought what fell, cut what rose) are wrong, those with it cost them nothing. In the mean of five it is a little better than the last quarter alone: #501 2.04, net at $1M 1.47.
 
-**5. News does not overturn an opinion** (weak evidence): after good news stocks that hedge funds left fall again; after bad news only they go on falling.
+**5. The opinion decides what becomes of bad news on the second session.** Cash given up where the opinion is against it: #502 3.70 (18-23 3.18, 20-23 2.58), net at $1M 1.66 against 1.45 for #476. About as good as the cash and the opinions held side by side, and a little of it is new since 2018. The sign of the release's own move adds nothing (#504).
 
 **6. Reports of single people are taken up in one day, mostly in the opening price**: insider purchases +103 bp on the day, 70-80% of it before one can trade. Real, and not payable (#470: 3.35 at the open, 146% turnover, far below zero at $1M).
 
@@ -478,3 +478,50 @@ Two things to note: the strength lies in 2018-23 (0.38 before, without an issue)
 
 Written before any look. Opinion = the mean of five as in #488, its best and worst third. **(A) Cash** (#476, closing auction): from the second session on (age 1 and more) a long position in a stock of the worst third, or a short one in a stock of the best third, is given up. Control: the same number of positions given up where the opinion *agrees*. **(B) The move of the release**, held from the second close for 20 sessions, sign of the move; only where the opinion agrees. Control: the opinion alone in the same stocks and sessions.
 **Expected.** (A) Most of #476 is made on day 1, where the filter does nothing. So little: 2.97 to 3.05, net +0.05; control 2.85. (B) The plain move has been dead since 2018: 0.3; with agreement 0.9; the opinion alone in the same stocks 0.8. So the move adds next to nothing. **Worth it only if** (A) beats #476 by 0.15 and the control by 0.3 in both halves, and (B) beats the opinion alone by 0.3. Four tests, no variants.
+
+**Results of cycle 17** (own scorer 7 scores and a split by days, then 3 in the lab).
+
+| Own scorer, sold where bought over four quarters, issue constant | 2012-23 | 12-17 / 18-23 | 2020-23 |
+|---|---|---|---|
+| lists of $10 billion and more / smaller / all | 0.88 / 0.16 / **1.00** | 0.66 / 0.30 / 0.92 (18-23) | 1.03 / 0.54 / 1.37 |
+| large lists, price went along with them / **against them** | 0.08 / **0.76** | 0.03 / 0.64 (18-23) | 0.01 / 1.08 |
+| mean of five with the year of large lists / of all in place of the quarter | 1.97 / 1.98 | 1.89 / 1.95 (18-23) | 2.12 / 2.19 |
+
+| Lab (close) | Gross | 12-17 / 18-23 | 2020-23 | After styles | Turnover | Net at $1M |
+|---|---|---|---|---|---|---|
+| #499 all others, a year | 1.10 | 1.19 / 1.06 | 1.51 | 1.39 | 8% | 0.58 |
+| #500 only lists of $10 billion and more | 1.01 | 1.20 / 0.90 | 1.28 | 1.36 | 7% | 0.55 |
+| **#501 mean of five with the year** | **2.04** | 2.20 / 2.01 | 2.23 | 1.95 | 7% | **1.47** (#488: 1.28) |
+
+Gain per day on release days against others, all lists: 4.7 to 0.33 bp (12-17), 6.7 to 0.34 (18-23); 34% and 41% of the whole gain.
+
+**What it means. It is an error, not pressure.** (2) came out the other way round: their trades are no good where they went *against* the price, buying what fell and cutting what rose; where the price went along there is nothing to come back. And it is paid when the company reports. On the whole they buy what rose (rank correlation 0.11 with the return of the same year, and the lab finds #499 short of momentum, -0.45), and that costs them nothing; the part that leans against the price is the wrong one. Careful: that part is by its making short of losers and long of winners, so some of its 0.76 is plain momentum. The whole line is not: it is better with the styles taken out (1.39) and with past returns held constant (0.78 against 0.68 in cycle 16). The split by size failed by my own rule (0.88): all lists together are as good. (4) as expected, 1.98. #501 is 0.95 the same as #488; the difference (0.11, net 0.19) is small and one of two tries.
+
+**Results of cycle 18** (4 tests in the lab, as announced; then one table and regressions to understand (A)).
+
+| Lab (close) | Gross | 12-17 / 18-23 | 2020-23 | Turnover | Net at $1M |
+|---|---|---|---|---|---|
+| #476 cash as it is | 2.97 | 4.04 / 2.18 | 1.58 | 16% | 1.45 |
+| **#502 (A) given up where the opinion is against it** | **3.70** | 4.47 / **3.18** | **2.58** | 23% | **1.66** |
+| #503 control: given up where the opinion agrees | 2.36 | 3.80 / 1.22 | 0.45 | 23% | 0.10 |
+| #504 (B) move of the release, where the opinion agrees, 20 sessions | 0.63 | 1.06 / 0.36 | 0.57 | 25% | 0.74 (half-life 60) |
+| #505 control: the opinion alone, same stocks and sessions | 0.96 | 1.06 / 0.90 | 1.30 | 25% | 1.24 (half-life 60) |
+
+**(A) passes the rule written before, by much more than I expected (3.05).** But look at what it is. Dropping what the opinion is against also *leans the book towards the opinion* (correlation with #488 0.41). Fair comparison, gross, equal risk: cash fading fast (#478) and #488 side by side have 3.76 (18-23 3.08, 20-23 2.65). So the filter is **as good as holding both books**, not better. What it has beyond #476, #478 and #488 is 0.79 (t 2.7): nothing until 2017 (0.07), 1.43 (t 3.5) in 2018-23, 1.23 (t 2.5) in 2020-23.
+
+Where that comes from, own return of the next session, bp, 2018-23, worst / middle / best third of the opinion:
+
+| Age of the number | Good cash | Bad cash |
+|---|---|---|
+| 0 (first close) | 22 / 15 / 16 | -28 / -12 / -20 |
+| **1** | -2 / 2 / 3 | **-14** (t -3.2) / -11 / **+4** (t 1.3) |
+| 2 to 5 | -1 / 0 / 0 | 1 / 1 / 1 |
+| 6 to 20 | 0 / -1 / 1 | -2 / 0 / 0 |
+| 21 to 62 | -1 / 0 / 2 | -1 / 0 / 1 |
+
+On the second session the opinion decides whether a bad number goes on falling. From the third on the cash says nothing any more since 2018 and only the opinion is left. In 2012-17 the second session went on whatever the opinion was.
+**(B) fails:** the move of the release makes the opinion worse (0.63 against 0.96), and the opinion in the 20 sessions after a release is just #488 in fewer stocks (nothing left after it, -0.03). **So point 5 of my first report is taken back:** the opinion doesn't outlast the news in any special way, it is as good after a release as at any time, and the sign of the news says nothing.
+
+## The family of the second round
+
+7 entries in the lab (#499 to #505). Look-ahead on real data: #499, #501 and #502 pass; the controls #500, #503, #505 were still waiting when I stopped, #504 is below the bar and not checked. Besides: 42 scores with my own scorer, 6 regressions and 24 cells of the account of a quarter, one table of 30 cells by age of the cash number (times three periods), and regressions of the daily gains of #502, #503, #504, #505 on #476, #478, #488. Nothing was fetched from EDGAR.

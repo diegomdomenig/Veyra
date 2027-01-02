@@ -523,3 +523,28 @@ About 360 more cells and books (205, 67, 42, 43 by cycle) and 2 lab results: abo
 1. **Other statements of change.** If what counts is that a company states a change itself, the same should hold for stated changes of other plans: capital spending, store openings, savings targets, dividend policy, each as first stated or repeated. A plain word list, one family, all reported.
 2. **Who repeats?** The short side rests on 385 events a year and nearly all of it on 2018-2023. Is it the repeat, or the kind of company that repeats (late in the year, covered by few, paying dividends)? A control by matched companies with an outlook and no repeat.
 3. **Trading it dearer or cheaper**: the gain comes after day 22, so the trades could be spread over two or three weeks and taken only in the closing auction; what does #484 keep at $10M?
+
+---
+
+# Round 3
+
+The audit (`coordinator.md`, 10:10) did not refute the word alphas but says to expect gross 1.5 from the mean and 1.2 from #452, does not confirm "only the first raise pays", and finds that "repeated" rests on 2021-23. I take all three over.
+
+## Cycle 18: other changes of plan that a company states itself
+
+**Counted first, no prices.** Nineteen kinds of statement in the first 8,000 characters of a release, a year, new against the last release, and the share of these in the liquid third: dividend raised 348 (0.46), buyback program 365 (0.41), debt paid 326, long-term targets 204, price increases 171, closings 148, dividend started 132, layoffs 91, new savings program 86 (0.31), hiring 66, strategic review 49, special dividend 43, dividend stopped 33, production outlook raised 21 (0.58), capital spending lowered 16 and raised 11 (0.45), savings target raised 15 (0.45), margin target 12, openings raised 9. Then I read a few windows of nine kinds: price increases tell of the past quarter, long-term targets are mostly boilerplate, new programs are mostly "previously announced", openings are talk of growth, "dividend stopped" caught debt reductions. Raised dividends and buybacks are known from cycle 2.
+
+**Chosen, four kinds, patterns made tighter before any look at prices:**
+1. **Capital spending** of the year raised or lowered: stated in words, or the range in dollars changed against the last release (cycle 13's reader; 59 up and 70 down a year).
+2. **Savings or synergy target raised.**
+3. **Dividend policy**: started or taken up again; suspended or cut.
+4. **A new savings or restructuring program**, without "previously".
+
+**What this sample can show at all.** A stock's own move over two months has a spread of about 15 to 18%. With 20 events a year the error of the mean is about 110 bp, with 130 a year 45. So with few events only effects over 250 bp can be told from nothing.
+
+**Expected, before the look** (bp, days 22-63, close): spending up -20 and down +30 (companies that invest more do worse later, and restraint is believed late); savings target raised +60; dividend started +80, stopped 0, as bad news is taken at once; new program -20. In the liquid third the same signs and half the size. **Wrong if** stated good changes (target raised, dividend started) give nothing: then the raise of the outlook is special and "stating a change" is no rule.
+
+## Cycle 19: "repeated": the repeat, or the kind of company?
+
+**One design, one look.** For every repeat (first 1,500 characters) two controls. *The same company at another time*: its release nearest in time, within six quarters, that gives a range for the year but says neither raised nor repeated nor lowered. *An alike company at the same time*: a release of the last five sessions, same two-digit industry, with a range but none of these words, nearest in ranks of size, volatility, half-year return and the move on the release. Difference of own moves, days 22-63 and 2-63.
+**Expected.** Repeats -52 in days 22-63. Same company otherwise -20, so the repeat itself -30; alike company -5, so -45. In 2021-23 the difference to both -80 or more, before 2021 about -15. **Wrong, and the short side goes,** if the same companies do as badly when they do not repeat.
