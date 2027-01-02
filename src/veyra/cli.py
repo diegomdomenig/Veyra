@@ -380,6 +380,10 @@ def main(argv: list[str] | None = None) -> None:
         if args.check:
             out["point_in_time_check"] = universe.check_point_in_time(args.size, buffer)
         print(json.dumps(out, indent=2, default=str))
+        if args.size == universe.SIZE:
+            from veyra.intraday import gaps
+
+            print(gaps.warning(gaps.check()) or "minute bars: none missing for the members")
     elif args.command == "validate":
         from veyra.clean import validate
 
