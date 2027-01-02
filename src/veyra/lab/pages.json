@@ -308,6 +308,19 @@
    "signal": "On the day before results are due: against the share of short selling in the trading of the last 21 sessions.",
    "data": "Release days, short volume",
    "watch": "It earned almost nothing after costs in 2020 to 2023."
+  },
+  "lab_flows_last15_42_scaled": {
+   "title": "Undoing the last 15 minutes",
+   "idea": "The closing auction pushes prices a little every day. Over some weeks, this is undone.",
+   "signal": "Against the sum of the moves from 15:45 to the close over the last 42 sessions, measured against the stock's usual daily move.",
+   "data": "Price at 15:45 and closing price"
+  },
+  "lab_flows_after_index": {
+   "title": "Winners after the index funds have sold",
+   "idea": "Four times a year, funds that give every stock the same weight sell what has risen and buy what has fallen, at any price. Once they are done, the winners go on.",
+   "signal": "In the five sessions after the quarterly index day: last quarter's winners against its losers. Flat the rest of the time.",
+   "data": "Daily prices, the exchange's calendar",
+   "watch": "Trades in only four weeks a year, so the result rests on about 48 events."
   }
  }
 }

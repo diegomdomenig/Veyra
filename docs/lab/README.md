@@ -570,7 +570,7 @@ Paths are relative to `config.DATA_DIR`. Not every column is listed: ask `ctx.ev
 | `clean/alt/patents/weekly.parquet`, `patent_firms.parquet` | grants by stock: `patents, claims, xi_real` | `known`; `xi_*` the session after `xi_known`; `cites_total` is today's |
 | `clean/alt/fda/*.parquet` | `approvals`, `crls`, `recalls`, `device_510k`, `device_pma`, `faers_quarterly` | `known`; `status` and `termination_date` of recalls are today's |
 | `clean/alt/trials/events.parquet`, `studies.parquet` | clinical trials | `known`; the day after `first_post_date`. Most other columns are today's, see [The time rule](#the-time-rule) |
-| `clean/alt/gov/*.parquet` | `congress_trades`, `dod_contracts` (ends in December 2021), `usaspending_actions`, `lobbying`, `committee_membership`, `vv_votes` | `known` where the table has it, else *no date* |
+| `clean/alt/gov/*.parquet` | `congress_trades` (from 2014), `dod_contracts` (ends in December 2021), `usaspending_actions` (ends in early 2022), `lobbying`, `committee_membership`, `vv_votes` | `known` where the table has it, else *no date* |
 | `clean/alt/wikipedia/pageviews.parquet` | `security_id, date, views, views_desktop` | `known`; `known_lag2` is a day more careful |
 | `clean/alt/bea/io_links.parquet` | which industry buys from which: `supplier, customer, supplier_share, customer_share` | `known_est` |
 

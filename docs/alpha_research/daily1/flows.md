@@ -73,3 +73,77 @@ Calendar checked by hand: the 202 days come from the exchange's calendar, known 
 
 **Wrong.** Waiting costs more than the better price brings, also for the slowest. Only pressure gains against the control. The known days are a source of P&L for a book that is there already, no time table for its trades.
 *Fault of my kit, found here:* what my tables up to now call "liquid two thirds" was the liquid third.
+
+## Cycle 4: what must an index fund trade, and is it known beforehand?
+
+**Written before the looks.** The days are known, but also the trades: funds follow public rules.
+- *Number of shares.* S&P and others bring the share counts up to date at the third Friday of the quarter months and publish them about a week before. Who issued shares must be bought, who bought back is sold. Before the day issuers up, buyers-back down, undone after it; nothing at other third Fridays.
+- *Equal weight.* Funds that give each stock the same weight sell the winners of the quarter and buy the losers on that day. Losers better before, **winners better after it**.
+- *Momentum funds* change at the end of May and November: what comes into the top is bought before and falls back after.
+- *Russell lists* in June: who falls from the first to the second thousand is bought before, and back.
+- *S&P 500*: added stocks fall after the day, deleted ones come back.
+
+**Share counts: yes.** Own table (`a9`, `a10`; 75 looks), issuers (over 1% in 63 sessions) less buyers-back, bp: sessions -15 to -10: -12, -10 to -5: 6, **-5 to the day: 47 (t 3.1; 2012-17 38, 2018-23 57, 2020-23 73)**, 15 to 30 after: -50 (t -2.8); other third Fridays -2. Both legs (issuers 34, t 3.3; buyers-back -13, t -1.9), all three thirds (35, 47, 61), best June (89, t 4.6), 10 of 12 years. Not as written: stocks with large auctions on index days show less (11), not more, and measuring the demand in days of volume does not help.
+
+| Test (close) | What | Sharpe | t | 12-17 / 18-23 | 2020-23 | Turnover | Net $1M |
+|---|---|---|---|---|---|---|---|
+| #825 | share change, five sessions before the quarterly index day | 0.98 | 3.2 | 1.22 / 0.91 | 1.15 | 3% | 0.38 |
+| #827 | and before the Russell day | 0.98 | 3.1 | 1.28 / 0.87 | 1.23 | 4% | 0.28 |
+| #828 | the other way round afterwards (sessions 6 to 30) | 0.66 | 2.2 | 1.01 / 0.45 | 0.37 | 5% | 0.21 |
+| #826 | control: other third Fridays | -0.06 | -0.2 | -0.39 / 0.16 | 0.12 | | |
+
+It lives in 20 days of a year and is strongest in the liquid third (1.13).
+
+**S&P 500 and Russell** (own table, 35 looks): added stocks do nothing after the effective day, deleted ones don't come back. New: a stock added for its size **falls by 141 bp (t -3.4; 2020-23 -231) from the close of the first day after the news to the day the funds buy**: the jump on the news is too large. 64 cases in 12 years. Russell moves: nothing.
+
+**Why do the moves after 15:45 come back?** (`a12`, 18 looks, 21 sessions; base 1.40) I had four guesses and three were wrong: the part made with the signed flow (1.25) is not much better than the part against it (0.85), what the night undid at once counts as much as what it did not (0.84, 0.85), and the habit of a year (0.82) counts beside the deviation from it (1.22). So it is no one-day hurry that is undone; rather a slow stream of buyers at the close that lifts some stocks for months. In units of the stock's risk 1.45, and then there is something in the liquid third as well (0.84).
+
+**Equal weight: yes, and this is the best of the lot.** First look (`a13`, 14 series): losers less winners of 63 sessions, the 500: before the day 32 bp (t 1.9), after it -26 on the first day (t -4.5) and -38 in five (t -2.7); liquid stocks outside the 500 after it -74 (t -3.9); at the third Fridays of other months 20 and 4.
+Then, with the predictions written into the script before the second look (`a14`, 17 series), winners less losers (outer fifths), five sessions after the quarterly day, bp:
+
+| | (0,5) | t | 12-17 / 18-23 / 20-23 |
+|---|---|---|---|
+| **return of 63 sessions, all stocks** | **58** | 4.1 | 40 / 77 / 83 |
+| liquid / middle / least liquid third | 40 / 67 / 58 | 2.5 / 3.8 / 3.2 | |
+| return of 21 / 42 / 126 / 250 sessions | 14 / 44 / 48 / 39 | 1.0 / 3.0 / 3.3 / 2.6 | |
+| control: third Fridays of other months | -5 | -0.5 | 14 / -23 / -26 |
+| control: ends of other months / quarter ends / ten sessions later | 10 / -15 / -4 | 0.7 / -1.0 / -0.2 | |
+
+Winners +32 (t 4.9), losers -26 (t -3.1); 11 of 12 years; half of it (31, t 4.9) on the first day. Everything I had written came true, also that the window of a quarter, the time between two changes of these funds, is the best.
+
+**Momentum funds: half.** Before the day nothing, but what came into the top at the end of May and November falls by 56 bp against what left it in the five sessions after (t -2.7; since mid 2016 -76); end of February and August 0. 22 times only: too few to trade alone.
+
+## Cycle 5: the round of the index days as one book, and three more flows with a known day
+
+**Written before the test.** The three parts sit on different days: share changes in the five sessions before, the fade of the week on the day, the winners in the five after. They should add up like strangers: 0.98, 1.48 and about 1.3 make about 2.1. The control for the winners: 0.
+
+**Who sells the winners? The trades show it** (`a16`, 32 looks; prediction written before: pushed down late on the day, back in the night). Winners less losers of the quarter, own part, bp (t):
+
+| | day to 15:45 | 15:00-15:45 | 15:45-16:00 | auction | night after | next session | signed flow 15:45-16:00, bp of a day's volume |
+|---|---|---|---|---|---|---|---|
+| quarterly day (47) | -16 (-2.6) | -4.7 (-3.6) | -5.3 (-4.5) | -0.5 (-2.2) | **+8.5 (4.1)** | **+22 (4.5)** | **-47 (-6.2)** |
+| other third Fridays (95) | 5 (1.2) | -0.1 | 0.5 | 0.1 | 2 (1.2) | 5 (1.3) | -5 (-2.3) |
+
+On this day, and only on this day, somebody sells the winners and buys the losers, above all in the last minutes; the price gives way by about 22 bp and has it back a day later. That is the mechanism itself, not only its result. I am sure of this one. (Most of the way back is made in the session of Monday, not in the night, so it is slower than I thought.)
+For the share counts the flow of the day shows nothing (11 bp of a day's volume, t 1.2). That story stands on the returns alone: half sure.
+
+**Three more flows with a known day** (`a15`, 45 looks, expectations in the script):
+- *Dividends are put back into the stock on the pay day*: no rise on the day (-3 to 0 bp). But up in the five sessions before (9 to 32 bp) and down in the five after (11 to 19, t 2.0 to 3.4). Sent to the lab as a book.
+- *Companies may not buy back before their results*: nothing (Sharpe -0.4), and nothing for those who buy back much alone.
+- *Low-volatility funds* (February, May, August, November): nothing; the control has the larger number.
+
+**A general law? No.** (`a18`, 22 styles x 4 kinds of day, one test written before: the styles that are sold in the last 15 minutes of a known day do better in the five sessions after.) Correlation over the 88 pairs 0.0 for the next day, -0.2 for five days. So not every rule-bound sale is paid for; the market takes most of them without a lasting mark. What stands out is momentum on the quarterly Friday alone (flow -26, t -4.5; price -7.5; next day +30, t 4.1). One more piece for the share counts: companies whose shares grew over a year are bought in the last minutes of the quarterly day (+24, t 3.8; other month ends +11), the flow I missed above with the change of one quarter.
+
+**What the round is worth at $1M** (own copy of the book with the lab's costs, `a17`, 30 looks; gross 1 on about 40 to 57 active days a year, 0 on the others):
+
+| | Gross | 2020-23 | Net | 2020-23 | Net a year | bp per dollar traded / cost |
+|---|---|---|---|---|---|---|
+| winners after, all stocks | 0.94 | 0.90 | 0.56 | 0.64 | 0.6% | 12.5 / 5.2 |
+| winners after, 300 stocks of the liquid two thirds | 1.18 | 1.30 | 0.80 | 1.03 | 1.3% | 23.5 / 7.7 |
+| share changes before, liquid third | 1.12 | 1.43 | 0.79 | 1.15 | 0.8% | 13.0 / 3.9 |
+| fade of the week on the day, all | 1.46 | 1.54 | -0.30 | 0.30 | | 4.3 / 5.2 |
+| all three, liquid third | 1.57 | 1.68 | 0.79 | 1.08 | 1.4% | 6.6 / 3.3 |
+| all three, 300 stocks with one-way costs under 4 bp | 1.67 | 2.09 | 0.79 | 1.48 | 1.7% | 7.9 / 4.2 |
+| losers before the day added | 1.2 to 1.5 | | less | | | |
+
+The winners' gain in the book is lower than the table of fifths promised (I had expected 1.3): ranks spread the bet over the middle, where there is little.
