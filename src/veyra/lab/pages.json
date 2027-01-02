@@ -328,7 +328,7 @@
    "idea": "A company that keeps announcing deals and changing its directors and officers is in the middle of something, and what that costs shows in later results. Such stocks fall behind for about half a year, a good part of it in the session after the next results.",
    "signal": "Number of SEC filings (8-K) in half a year about contracts or money that the company also announced, and about changes of directors and officers. Many filings: short. Few: long. Companies with no such filing at all in a year and takeover targets are left out, and 15 styles are taken out.",
    "data": "SEC 8-K filings, takeover filings, style exposures",
-   "watch": "The form was improved on the same years. On 2009 to 2011, which nobody had looked at, it was weaker (gross 1.41) and a close relative much weaker (0.63). It needs many names."
+   "watch": "None of 19 reported numbers explains why these companies lose, so the reason is open. The form was improved on the same years. On 2009 to 2011, which nobody had looked at, it was weaker (gross 1.41) and a close relative much weaker (0.63). It needs many names."
   },
   "lab_events_busy_pure": {
    "title": "Busy companies do worse, with other news counted too",
