@@ -20,6 +20,22 @@ Two readers share these rules, so that they cannot drift apart: :func:`events` (
 gives an idea the rows with the session that may use them, and ``real_leak`` cuts its worlds with
 :func:`usable`.
 
+**Arrays that are there already.** ``ctx.fund``, ``ctx.news_count`` and ``ctx.macro`` give each kind
+what it knows (the end of this file). What the library's helpers return has on row t:
+
+- what was known at 15:30 of t: ``alphas.dx._fl_data.news_count`` (take ``ctx.news_count``),
+  ``macro.asof`` (``ctx.macro``), ``research.fund.load`` (``ctx.fund``), and the graphs of customers,
+  suppliers, competitors and similar reports (``relations.from_links`` of ``customer`` and
+  ``supplier``, ``alphas.rx``), which move with the 10-Ks of the day: for the open kind one session
+  later (``ctx.by_now``), which costs little as they change once a year. Or ``relations.from_edges``
+  with the session ``ctx.events`` gives;
+- what was out the evening before, right for both kinds: ``_fl_data.short_interest``, the other
+  links;
+- the whole day t (``_fl_data.finra``, ``svr``, ``trades``, ``ix._ix_data``): ``ops.delay(x, 1)`` in
+  both kinds.
+
+``real_leak`` finds the wrong use of any of them, if something came out in between on a day it cuts.
+
 **Odd stamps**, looked up in the data of 2008-2023 (2027-01-01):
 
 - EDGAR's ``accepted`` are true times (UTC). Accepted between 17:30 and 22:00, a filing gets the
