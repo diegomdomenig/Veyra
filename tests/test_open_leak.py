@@ -11,7 +11,8 @@ import polars as pl
 import pytest
 
 from veyra import config
-from veyra.research import leak, ops, timing
+from veyra.qa.nyse_calendar import cutoff_minute
+from veyra.research import fund_ontime, leak, ops, timing
 from veyra.research import real_leak as L
 from veyra.research.alphas.base import Alpha, Ctx, TooEarly
 
@@ -77,7 +78,11 @@ def data(tmp_path_factory):
     rows.write_parquet(root / "clean/benzinga/news_tickers.parquet")
     sec = rows.rename({"published": "accepted"}).with_columns(
         pl.col("known").alias("filed"), pl.lit("8-K").alias("form"), pl.lit("2.02,9.01").alias("items"))  # fmt: skip
-    sec.drop("known").write_parquet(root / "clean/sec/filings.parquet")
+    q = rows.sample(3000, seed=1).rename({"published": "accepted"}).with_columns(
+        pl.col("accepted").dt.convert_time_zone("America/New_York").dt.date().alias("filed"),
+        pl.lit("10-Q").alias("form"), pl.lit("").alias("items"), "Q" + pl.col("accn"))  # fmt: skip
+    pl.concat([sec.drop("known"), q.select(sec.drop("known").columns)]).write_parquet(
+        root / "clean/sec/filings.parquet")  # fmt: skip
     sec.with_columns(event_type=pl.lit("8k_2.02")).write_parquet(root / "clean/sec/events.parquet")
     rows.select("accn", "cik", "value", "id").join(sec.select("accn", "filed"), on="accn").write_parquet(
         root / "clean/sec/facts.parquet")  # fmt: skip
@@ -89,6 +94,10 @@ def data(tmp_path_factory):
     rep = rel.gather_every(4, 1).with_columns(
         item=pl.lit("eps_sue"), end=pl.col("known") - timedelta(days=30),
         filed=pl.col("known") - timedelta(days=1), avail=pl.col("known"))  # fmt: skip
+    rep = pl.concat([rep, q.group_by("cik", "filed").agg(pl.col("value").first()).select(
+        "cik", (pl.col("filed") + timedelta(days=1)).alias("known"), "value",
+        item=pl.lit("assets"), end=pl.col("filed") - timedelta(days=30), filed="filed",
+        avail=pl.col("filed") + timedelta(days=1)).cast(dict(rep.schema))])  # fmt: skip
     pl.concat([some, rep]).write_parquet(root / "clean/sec/fundamentals.parquet")
     pl.DataFrame({
         "security_id": p.ids * T, "date": np.repeat(p.dates, N),
@@ -99,7 +108,7 @@ def data(tmp_path_factory):
     config.DATA_DIR = root
     filings.FILINGS_PATH = root / "clean/sec/filings.parquet"
     filings.FILING_CIKS_PATH = root / "clean/sec/filing_ciks.parquet"  # not there
-    yield root, p, lambda: Ctx(p, fund=fund, snapshot=snap)
+    yield root, p, lambda: O.IdeaCtx(p, fund=fund, snapshot=snap)
     L.close_worlds()
     config.DATA_DIR = old
     filings.FILINGS_PATH, filings.FILING_CIKS_PATH = paths
@@ -167,52 +176,123 @@ def test_what_counts_this_morning(data):
     assert np.array_equal(today, session & (clock < 565))
 
 
+def _first_day(accepted, filed, at):
+    """The rule in plain words: the first day whose decision comes after the time, not before the
+    filing date."""
+    ny = accepted.astimezone(config.NY)
+    cutoff = 565 if at == "open" else cutoff_minute(ny.date())  # (12:30 on a half day)
+    after = ny.hour * 60 + ny.minute >= cutoff
+    return max(filed, ny.date() + timedelta(days=int(after)))
+
+
+@pytest.mark.parametrize("at", ["open", "close"])
+def test_a_report_counts_from_its_acceptance(data, at):
+    f = pl.read_parquet(config.DATA_DIR / "clean/sec/filings.parquet").filter(pl.col("form") == "10-Q")
+    last = f.group_by("cik", "filed").agg(pl.col("accepted").max())
+    last = {(c, d): a for c, d, a in last.iter_rows()}
+    got = fund_ontime.rows(["assets"], at)
+    assert got.height > 2000
+    want = [_first_day(last[c, d], d, at) for c, d in zip(got["cik"], got["filed"], strict=True)]
+    assert got["avail"].to_list() == want
+    assert set((got["avail"] - got["filed"]).dt.total_days()) == {0, 1}
+
+
+@pytest.mark.parametrize(("stamp", "filed", "close", "open_"), [
+    ((6, 16, 29), 6, 7, 7),  # after 15:30: both the day after
+    ((6, 10, 0), 6, 6, 7),
+    ((6, 9, 24), 6, 6, 6),
+    ((6, 18, 5), 7, 7, 7),  # after 17:30 it has the next day's date, and is out that morning
+    ((2, 21, 0), 5, 5, 5),  # on a Friday evening: Monday
+    ((7, 0, 0), 7, 8, 8),  # a date, not a time
+    ((1, 12, 0), 7, 8, 8),  # held back: four business days
+    ((9, 11, 0), 7, 9, 10),  # accepted after its date
+    (None, 7, 8, 8),
+])  # fmt: skip
+def test_odd_times_of_acceptance(monkeypatch, stamp, filed, close, open_):
+    """Days of March 2018 (the 5th is a Monday)."""
+    from veyra.sec import filings
+
+    day = date(2018, 3, filed)
+    a = None if stamp is None else _utc(date(2018, 3, stamp[0]), *stamp[1:])
+    root = config.DATA_DIR / "none"
+    f = pl.DataFrame({"accn": ["A"], "cik": ["1"], "filed": [day], "form": ["10-Q"], "items": [""],
+                      "accepted": pl.Series([a], dtype=pl.Datetime("us", "UTC"))})  # fmt: skip
+    monkeypatch.setattr(filings, "FILINGS_PATH", config.DATA_DIR)
+    monkeypatch.setattr(filings, "FILING_CIKS_PATH", root)
+    monkeypatch.setattr(pl, "scan_parquet", lambda *a, **k: f.lazy())
+    lf = pl.LazyFrame({"cik": ["1"], "item": ["assets"], "filed": [day],
+                       "avail": [day + timedelta(days=1)]})  # fmt: skip
+    for at, want in (("close", close), ("open", open_)):
+        assert fund_ontime.on_time(lf, at).collect()["_day"].to_list() == [date(2018, 3, want)]
+
+
 def test_a_release_counts_from_the_morning_it_came_out(data):
-    _, p, _ = data
-    rows = timing.fund_rows(["eps_sue"]).sort("cik", "end")
-    was = pl.read_parquet(config.DATA_DIR / timing.FUND).sort("cik", "end")
-    late = (rows["avail"] - was["avail"]).dt.total_days().to_numpy()
-    of = was.join(timing.releases(), left_on=["cik", "avail"], right_on=["cik", "known"], how="left",
-                  maintain_order="left")  # fmt: skip
-    ny = of["accepted"].dt.convert_time_zone("America/New_York")
-    after = ((ny.dt.date() == of["avail"]) & (ny.dt.hour().cast(pl.Int32) * 60 + ny.dt.minute() >= 565))
-    from_release = was["avail"] <= was["filed"]
-    assert np.array_equal(late, (after & from_release).cast(int).to_numpy())
-    assert 0 < late.sum() < len(late)
+    """Of two releases on a day the last one's time counts: it may be the one with the numbers."""
+    rows = fund_ontime.rows(["eps_sue"], "open")
+    f = pl.read_parquet(config.DATA_DIR / "clean/sec/filings.parquet").filter(pl.col("form") == "8-K")
+    last = {(c, d): a for c, d, a in f.group_by("cik", "filed").agg(pl.col("accepted").max()).iter_rows()}
+    was = pl.read_parquet(config.DATA_DIR / timing.FUND).filter(pl.col("item") == "eps_sue")
+    was = was.filter(pl.col("avail") <= pl.col("filed"))
+    got = {(c, e): a for c, e, a in rows.select("cik", "end", "avail").iter_rows()}
+    moved = 0
+    for c, e, d in was.select("cik", "end", "avail").iter_rows():
+        assert got[c, e] == _first_day(last[c, d], d, "open")
+        moved += got[c, e] != d
+    assert 0 < moved < was.height
 
 
-def test_days_with_two_releases_do_not_look_like_a_look_ahead(data):
-    """One before 09:25 and one after it: the first counts, in the world that ends there too."""
-    _, p, _ = data
+@pytest.mark.parametrize("item", ["eps_sue", "assets"])
+@pytest.mark.parametrize("at", ["open", "close"])
+def test_on_time_rows_pass_and_earlier_ones_are_found(data, item, at):
+    """Also on days with one release before 09:25 and one after it."""
 
     def idea(rows):
         def f(p, ctx):
-            e = rows().with_columns(pl.col("cik").cast(pl.Int64).alias("_i"))
-            return O._sum(p, O._rows(p, e["avail"]), e["_i"], e["value"])
+            e = rows().filter(pl.col("item") == item).with_columns(pl.col("cik").cast(pl.Int64).alias("_i"))
+            return O._sum(p, O._rows(p, e["day"]), e["_i"], e["value"])
 
         return f
 
-    got = pl.read_parquet(config.DATA_DIR / "clean/sec/filings.parquet")
-    d = got.with_columns(pl.col("accepted").dt.convert_time_zone("America/New_York").dt.time().alias("c"))
-    early = pl.col("c") < pl.time(9, 25)
-    two = d.group_by("cik", "filed").agg(early.any().alias("a"), early.all().alias("b"))
-    assert two.filter(pl.col("a") & ~pl.col("b")).height > 100
-    assert _check(data, idea(lambda: timing.fund_rows(["eps_sue"])), cuts=range(230, 242)) == []
-    raw = lambda: pl.read_parquet(config.DATA_DIR / timing.FUND)  # noqa: E731
-    assert O.was_found(_check(data, idea(raw), cuts=range(230, 242)))
+    cuts = range(230, 242)
+    honest = idea(lambda: fund_ontime.rows([item], at).with_columns(pl.col("avail").alias("day")))
+    assert _check(data, honest, at, cuts) == []
+    raw = pl.read_parquet(config.DATA_DIR / timing.FUND).clear()
+    early = "filed" if item == "assets" else "avail"  # on the day itself, whatever the hour
+    cheat = idea(lambda: pl.read_parquet(config.DATA_DIR / timing.FUND).select(
+        *raw.columns, pl.col(early).alias("day")))  # fmt: skip
+    if item == "assets" or at == "open":
+        assert O.was_found(_check(data, cheat, at, cuts))
 
 
-def test_the_open_kind_has_its_own_fundamentals():
+def test_each_kind_has_its_own_fundamentals():
     p, snap, fund = leak.synthetic(T=60, N=10)
     own = np.full(p.ret.shape, 7.0)
-    c = Ctx(p, fund=fund | {"eps_sue__open": own}, snapshot=snap)
-    o = c.view("open")
-    assert o.fund("eps_sue") is own and c.fund("eps_sue") is fund["eps_sue"]
-    assert np.array_equal(o.fund("eps_q"), ops.delay(fund["eps_q"], 1), equal_nan=True)
-    assert np.array_equal(o.fund("assets"), fund["assets"])
-    assert o.fund("mcap") is o.mcap_now
-    with pytest.raises(TooEarly):
-        _ = o.r_1530
+    fund = {k: v for k, v in fund.items() if not k.endswith("__open")}
+    for cls in (Ctx, O.IdeaCtx):
+        c = cls(p, fund=fund | {"assets__open": own, "assets__close": own + 1}, snapshot=snap)
+        o = c.view("open")
+        assert o.fund("assets") is own
+        assert (c.fund("assets")[0, 0] == 8) == c.on_time  # without the flag what it always was
+        assert np.array_equal(o.fund("equity"), ops.delay(fund["equity"], 1), equal_nan=True)
+        assert c.fund("equity") is fund["equity"]
+        assert o.fund("mcap") is o.mcap_now
+        assert np.array_equal(c.mcap_now, c.mcap_1530, equal_nan=True)
+        with pytest.raises(TooEarly):
+            _ = o.r_1530
+
+
+def test_the_library_keeps_its_fundamentals(monkeypatch):
+    """The evaluator's styles are computed by library code, with the idea's context or not."""
+    p, snap, fund = leak.synthetic(T=60, N=10)
+    c = O.IdeaCtx(p, fund=fund | {"assets__close": fund["assets"] * 2}, snapshot=snap)
+    library = {"__name__": "veyra.research.risk"}
+    exec("def f(c):\n    return c.fund('assets'), c.mcap_1530", library)  # noqa: S102
+    for x in (c, c.view("open")):
+        assert library["f"](c)[0] is fund["assets"]
+        assert x.fund("assets") is not fund["assets"]
+    assert "mcap_1530" in c._cache and "mcap_1530_on_time" not in c._cache
+    _ = c.mcap_1530
+    assert "mcap_1530_on_time" in c._cache
 
 
 def test_a_macro_value_replaced_at_ten_stays_until_the_next_morning(monkeypatch):

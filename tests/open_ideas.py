@@ -4,8 +4,8 @@ checks them all on the real panel of 2012-2023 (about ten minutes)::
 
     python tests/open_ideas.py [part of a name ...]
 
-Every function takes ``(p, ctx)``. ``CHEATS`` must be found, ``HONEST`` must pass in both kinds,
-``HONEST_OPEN`` in the open kind."""
+Every function takes ``(p, ctx)``. ``CHEATS`` must be found in the open kind, ``HONEST`` must
+pass in both; ``CHEATS_CLOSE``, ``HONEST_OPEN`` and ``HONEST_CLOSE`` are of one kind."""
 
 import sys
 import time
@@ -17,12 +17,20 @@ import polars as pl
 from veyra import config
 from veyra.research import fund as FUND
 from veyra.research import ops
-from veyra.research.alphas.base import Alpha
+from veyra.research.alphas.base import Alpha, Ctx
 
 EV = "clean/sec/events.parquet"
 NEWS = "clean/benzinga/news_tickers.parquet"
 FEATURES = "clean/intraday/daily_features.parquet"
-CHEATS, HONEST, HONEST_OPEN = {}, {}, {}
+CHEATS, CHEATS_CLOSE, HONEST, HONEST_OPEN, HONEST_CLOSE = {}, {}, {}, {}, {}
+
+
+class IdeaCtx(Ctx):
+    """As the lab gives it to ideas."""
+
+    on_time = True
+
+
 NO_TABLES = set()  # work on made-up prices, too
 
 
@@ -106,6 +114,11 @@ def surprise(p, ctx):
     return ctx.fund("eps_sue") + 0.01 * ctx.fund("revenue_sue")
 
 
+@_in(HONEST, tables=False)
+def reports(p, ctx):
+    return ctx.fund("assets") / ctx.fund("liabilities") + ctx.fund("net_income_ttm") / 1e12
+
+
 @_in(HONEST)
 def days_since_release(p, ctx):
     return ctx.fund("earnings_ann")
@@ -179,6 +192,14 @@ def before_the_open(p, ctx):
 @_in(HONEST_OPEN)
 def before_the_open_from_the_table(p, ctx):
     return _laid(p, "clean/intraday/premarket/*.parquet", "volume_0925")
+
+
+@_in(HONEST)
+def reports_from_the_table(p, ctx):
+    rel = "clean/sec/fundamentals_ext.parquet"
+    e = ctx.events(rel, ["cik", "item"]).unique(["cik", "_t"])
+    e = _by_cik(p, e, "cik")
+    return _sum(p, e["_t"], e["_i"], w=5)
 
 
 @_in(HONEST_OPEN)
@@ -262,6 +283,55 @@ def mcap_from_the_store(p, ctx):
 @_in(CHEATS)
 def release_from_the_store(p, ctx):
     return FUND.load(p, ["earnings_ann"])["earnings_ann"]
+
+
+def _reports_of(p, hours):
+    """10-K and 10-Q accepted at these hours, used on their filing date."""
+    ny = pl.col("accepted").dt.convert_time_zone("America/New_York").dt
+    f = pl.scan_parquet(config.DATA_DIR / "clean/sec/filings.parquet").filter(
+        pl.col("form").is_in(["10-K", "10-Q"]) & ny.hour().is_in(hours)
+        & (ny.date() == pl.col("filed")))  # fmt: skip
+    own = pl.scan_parquet(config.DATA_DIR / FUND_TABLE).filter(pl.col("item") == "assets")
+    e = own.join(f.select("cik", "filed").unique(), on=["cik", "filed"]).collect()
+    e = _by_cik(p, e, "cik")
+    return _sum(p, _rows(p, e["filed"]), e["_i"], w=5)
+
+
+@_in(CHEATS_CLOSE)
+def reports_of_1630(p, ctx):
+    return _reports_of(p, [16])
+
+
+@_in(CHEATS)
+def reports_of_ten_oclock(p, ctx):
+    return _reports_of(p, [10, 11, 12])
+
+
+@_in(HONEST_CLOSE)
+def reports_of_ten_oclock_at_the_close(p, ctx):
+    return _reports_of(p, [10, 11, 12])
+
+
+@_in(HONEST_OPEN)
+def reports_of_eight_oclock(p, ctx):
+    return _reports_of(p, [6, 7, 8])
+
+
+@_in(CHEATS)
+def reports_of_1530(p, ctx):
+    return ctx.view("close").fund("assets")
+
+
+@_in(CHEATS)
+def graph_of_1530(p, ctx):
+    return _peers(p, "customer")
+
+
+def _peers(p, kind):
+    """Yesterday's return of the firms that a 10-K links to each stock, with the graph of today."""
+    from veyra.research import relations as R
+
+    return R.peer_mean(R.from_links(p, kind), ops.delay(p.ret, 1))
 
 
 @_in(CHEATS)
@@ -354,15 +424,15 @@ def was_found(problems):
 
 
 def main(only):
-    from veyra.research import panel, real_leak, timing
-    from veyra.research.alphas import Ctx
+    from veyra.research import fund_ontime, panel, real_leak
 
     p = panel.cached()
-    timing.build(p)
-    ctx = Ctx(p)  # (keeps nothing on the disk)
+    fund_ontime.build(p)
+    ctx = IdeaCtx(p)  # (keeps nothing on the disk)
     bad = 0
     for book, at, found in ((HONEST, "close", False), (HONEST, "open", False),
-                            (HONEST_OPEN, "open", False), (CHEATS, "open", True)):  # fmt: skip
+                            (HONEST_OPEN, "open", False), (HONEST_CLOSE, "close", False),
+                            (CHEATS_CLOSE, "close", True), (CHEATS, "open", True)):  # fmt: skip
         for name, fn in book.items():
             if only and not any(o in name for o in only):
                 continue
